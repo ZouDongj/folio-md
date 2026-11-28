@@ -1,9 +1,16 @@
+# Dependencies
 node_modules/
+
+# Build & Release outputs
 dist/
 release/
-*.log
-npm-debug.log*
+out/
+
+# Local / OS / Editor artifacts
 .DS_Store
 Thumbs.db
+*.log
+npm-debug.log*
 .vscode/
 .idea/
+*.local

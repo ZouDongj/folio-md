@@ -12,9 +12,11 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react';
-import type { FileTreeNode, RecentFile, SidebarTab, TocItem } from '../types';
+import { getMessages } from '../lib/i18n';
+import type { FileTreeNode, Language, RecentFile, SidebarTab, TocItem } from '../types';
 
 interface SidebarProps {
+  language: Language;
   activeTab: SidebarTab;
   onSelectTab: (tab: SidebarTab) => void;
   folderPath: string | null;
@@ -55,6 +57,7 @@ function filterTree(nodes: FileTreeNode[], query: string): FileTreeNode[] {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
+  language,
   activeTab,
   onSelectTab,
   folderPath,
@@ -77,6 +80,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
   const [creatingFile, setCreatingFile] = useState(false);
   const [newFileName, setNewFileName] = useState('');
+  const msg = getMessages(language);
 
   const filteredTree = useMemo(() => filterTree(tree, filterText), [tree, filterText]);
 
@@ -165,9 +169,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             className="icon-btn"
+            data-action="collapse-sidebar"
             style={{ height: 26, minWidth: 26, padding: 0 }}
             onClick={onCollapse}
-            title="收起侧边栏 (Ctrl+\)"
+            title={msg.topbar.collapseSidebar}
           >
             <PanelLeftClose size={14.5} strokeWidth={1.6} />
           </button>
@@ -181,14 +186,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className={`sidebar-nav-tab ${activeTab === 'files' ? 'active' : ''}`}
           onClick={() => onSelectTab('files')}
         >
-          目录
+          {msg.sidebar.files}
         </button>
         <button
           type="button"
           className={`sidebar-nav-tab ${activeTab === 'outline' ? 'active' : ''}`}
           onClick={() => onSelectTab('outline')}
         >
-          大纲
+          {msg.sidebar.outline}
         </button>
       </div>
 
@@ -206,7 +211,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className="icon-btn"
                     style={{ height: 24, minWidth: 24, padding: 0 }}
                     onClick={() => setCreatingFile((v) => !v)}
-                    title="在当前目录新建文档"
+                    title={msg.sidebar.newFileInFolder}
                   >
                     <FilePlus2 size={13.5} strokeWidth={1.6} />
                   </button>
@@ -215,7 +220,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className="icon-btn"
                     style={{ height: 24, minWidth: 24, padding: 0 }}
                     onClick={onRefreshFolder}
-                    title="刷新"
+                    title={msg.common.refresh}
                   >
                     <RefreshCw size={12.5} strokeWidth={1.6} />
                   </button>
@@ -224,7 +229,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className="icon-btn"
                     style={{ height: 24, minWidth: 24, padding: 0 }}
                     onClick={onOpenFolder}
-                    title="切换目录"
+                    title={msg.sidebar.switchFolder}
                   >
                     <FolderOpen size={13.5} strokeWidth={1.6} />
                   </button>
@@ -236,7 +241,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <input
                     className="new-file-input"
                     autoFocus
-                    placeholder="文件名，例如 notes.md"
+                    placeholder={msg.sidebar.newFilePlaceholder}
                     value={newFileName}
                     onChange={(e) => setNewFileName(e.target.value)}
                     onKeyDown={(e) => {
@@ -254,7 +259,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <Search size={12.5} strokeWidth={1.65} className="sidebar-search-icon" />
                   <input
                     className="sidebar-search-input"
-                    placeholder="筛选文档…"
+                    placeholder={msg.sidebar.filterPlaceholder}
                     value={filterText}
                     onChange={(e) => setFilterText(e.target.value)}
                   />
@@ -269,22 +274,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 renderNodes(filteredTree)
               ) : (
                 <div className="sidebar-empty">
-                  {filterText.trim() ? '无匹配文档。' : '当前目录没有 Markdown 文件。'}
+                  {filterText.trim() ? msg.sidebar.noMatchingDocs : msg.sidebar.noMarkdownInFolder}
                 </div>
               )
             ) : (
               <div className="sidebar-empty">
-                <div className="sidebar-empty-title">未打开工作目录</div>
-                <div>拖入文件或文件夹即可开始阅读。</div>
+                <div className="sidebar-empty-title">{msg.sidebar.noFolderOpen}</div>
+                <div>{msg.sidebar.dropHint}</div>
                 <div className="sidebar-empty-actions">
                   <button type="button" className="sidebar-action-btn" onClick={onOpenFolder}>
                     <FolderOpen size={13.5} strokeWidth={1.6} />
-                    <span>打开文件夹</span>
+                    <span>{msg.sidebar.openFolder}</span>
                     <span className="shortcut-hint">Ctrl+Shift+O</span>
                   </button>
                   <button type="button" className="sidebar-action-btn" onClick={onOpenFile}>
                     <FileText size={13.5} strokeWidth={1.6} />
-                    <span>打开文档</span>
+                    <span>{msg.sidebar.openDocument}</span>
                     <span className="shortcut-hint">Ctrl+O</span>
                   </button>
                 </div>
@@ -293,7 +298,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
             {recentFiles.length > 0 && (
               <div>
-                <div className="sidebar-section-title">最近</div>
+                <div className="sidebar-section-title">{msg.sidebar.recent}</div>
                 {recentFiles.map((item) => {
                   const isActive =
                     activeFilePath && item.path.toLowerCase() === activeFilePath.toLowerCase();
@@ -319,7 +324,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ) : (
         <div className="sidebar-body">
           {toc.length === 0 ? (
-            <div className="toc-empty">无标题大纲</div>
+            <div className="toc-empty">{msg.sidebar.noOutline}</div>
           ) : (
             toc.map((item) => (
               <button
@@ -343,19 +348,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           className="sidebar-footer-btn"
           onClick={onOpenFile}
-          title="打开文件 (Ctrl+O)"
+          title={msg.sidebar.openFileTitle}
         >
           <FileText size={13} strokeWidth={1.6} />
-          <span>打开</span>
+          <span>{msg.sidebar.open}</span>
         </button>
         <button
           type="button"
           className="sidebar-footer-btn"
           onClick={onNewBlankTab}
-          title="新建文档 (Ctrl+N)"
+          title={msg.sidebar.newDocTitle}
         >
           <Plus size={13.5} strokeWidth={1.6} />
-          <span>新建</span>
+          <span>{msg.sidebar.newBtn}</span>
         </button>
       </div>
     </aside>

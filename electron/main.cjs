@@ -29,6 +29,54 @@ let folderWatcher = null;
 let watchedFolderPath = null;
 let selfWriteGuard = new Map(); // filePath -> timestamp
 let pendingInitialPath = extractPathFromArgv(process.argv);
+let currentLanguage = 'en';
+
+const MAIN_STRINGS = {
+  'zh-CN': {
+    openFileTitle: '打开 Markdown 文件',
+    markdownFilter: 'Markdown 文档',
+    textFilter: '文本文件',
+    allFilesFilter: '所有文件',
+    readFailed: '读取文件失败',
+    writeFailed: '保存文件失败',
+    saveAsTitle: '另存为 Markdown 文件',
+    saveFailed: '保存失败',
+    fileExists: '该文件名已存在',
+    createFailed: '创建文件失败',
+    openFolderTitle: '打开文档文件夹',
+    folderNotFound: '文件夹不存在',
+    exportHtmlTitle: '导出为独立 HTML',
+    htmlFilter: 'HTML 网页',
+    exportHtmlFailed: '导出 HTML 失败',
+    exportPdfTitle: '导出为 PDF 文档',
+    pdfFilter: 'PDF 文档',
+    exportPdfFailed: '导出 PDF 失败',
+  },
+  en: {
+    openFileTitle: 'Open Markdown File',
+    markdownFilter: 'Markdown Documents',
+    textFilter: 'Text Files',
+    allFilesFilter: 'All Files',
+    readFailed: 'Failed to read file',
+    writeFailed: 'Failed to save file',
+    saveAsTitle: 'Save As Markdown File',
+    saveFailed: 'Failed to save file',
+    fileExists: 'A file with this name already exists',
+    createFailed: 'Failed to create file',
+    openFolderTitle: 'Open Workspace Folder',
+    folderNotFound: 'Folder does not exist',
+    exportHtmlTitle: 'Export Standalone HTML',
+    htmlFilter: 'HTML Document',
+    exportHtmlFailed: 'Failed to export HTML',
+    exportPdfTitle: 'Export as PDF',
+    pdfFilter: 'PDF Document',
+    exportPdfFailed: 'Failed to export PDF',
+  },
+};
+
+function getMainStrings() {
+  return MAIN_STRINGS[currentLanguage] || MAIN_STRINGS.en;
+}
 
 const ALLOWED_MEDIA_EXTENSIONS = new Set([
   '.png',
@@ -217,6 +265,8 @@ if (!gotSingleLock) {
   });
 
   app.whenReady().then(() => {
+    currentLanguage = (app.getLocale() || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+
     protocol.handle('folio-file', (request) => {
       try {
         const parsed = new URL(request.url);
@@ -280,15 +330,22 @@ ipcMain.handle('shell:open-external', async (_event, url) => {
   return false;
 });
 
+ipcMain.handle('app:set-language', (_event, language) => {
+  if (language === 'zh-CN' || language === 'en') {
+    currentLanguage = language;
+  }
+});
+
 ipcMain.handle('file:open-dialog', async () => {
   if (!mainWindow) return null;
+  const t = getMainStrings();
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: '打开 Markdown 文件',
+    title: t.openFileTitle,
     properties: ['openFile', 'multiSelections'],
     filters: [
-      { name: 'Markdown 文档', extensions: ['md', 'markdown', 'mdown', 'mkd', 'mdx'] },
-      { name: '文本文件', extensions: ['txt'] },
-      { name: '所有文件', extensions: ['*'] },
+      { name: t.markdownFilter, extensions: ['md', 'markdown', 'mdown', 'mkd', 'mdx'] },
+      { name: t.textFilter, extensions: ['txt'] },
+      { name: t.allFilesFilter, extensions: ['*'] },
     ],
   });
   if (result.canceled || result.filePaths.length === 0) return null;
@@ -309,7 +366,7 @@ ipcMain.handle('file:read', async (_event, filePath) => {
       size: stat.size,
     };
   } catch (err) {
-    return { ok: false, error: err.message || '读取文件失败' };
+    return { ok: false, error: err.message || getMainStrings().readFailed };
   }
 });
 
@@ -320,18 +377,19 @@ ipcMain.handle('file:write', async (_event, { filePath, content }) => {
     const stat = await fs.promises.stat(filePath);
     return { ok: true, filePath, mtimeMs: stat.mtimeMs };
   } catch (err) {
-    return { ok: false, error: err.message || '保存文件失败' };
+    return { ok: false, error: err.message || getMainStrings().writeFailed };
   }
 });
 
 ipcMain.handle('file:save-as-dialog', async (_event, { defaultName, content }) => {
   if (!mainWindow) return { ok: false, canceled: true };
+  const t = getMainStrings();
   const result = await dialog.showSaveDialog(mainWindow, {
-    title: '另存为 Markdown 文件',
+    title: t.saveAsTitle,
     defaultPath: defaultName || 'untitled.md',
     filters: [
-      { name: 'Markdown 文档', extensions: ['md'] },
-      { name: '所有文件', extensions: ['*'] },
+      { name: t.markdownFilter, extensions: ['md'] },
+      { name: t.allFilesFilter, extensions: ['*'] },
     ],
   });
   if (result.canceled || !result.filePath) {
@@ -349,16 +407,17 @@ ipcMain.handle('file:save-as-dialog', async (_event, { defaultName, content }) =
       mtimeMs: stat.mtimeMs,
     };
   } catch (err) {
-    return { ok: false, error: err.message || '保存失败' };
+    return { ok: false, error: err.message || t.saveFailed };
   }
 });
 
 ipcMain.handle('file:create-in-folder', async (_event, { folderPath, fileName, initialContent }) => {
+  const t = getMainStrings();
   try {
     const cleanName = fileName.trim().endsWith('.md') ? fileName.trim() : `${fileName.trim()}.md`;
     const targetPath = path.join(folderPath, cleanName);
     if (fs.existsSync(targetPath)) {
-      return { ok: false, error: '该文件名已存在' };
+      return { ok: false, error: t.fileExists };
     }
     const content = initialContent ?? `# ${path.basename(cleanName, path.extname(cleanName))}\n\n`;
     await fs.promises.writeFile(targetPath, content, 'utf-8');
@@ -369,7 +428,7 @@ ipcMain.handle('file:create-in-folder', async (_event, { folderPath, fileName, i
       content,
     };
   } catch (err) {
-    return { ok: false, error: err.message || '创建文件失败' };
+    return { ok: false, error: err.message || t.createFailed };
   }
 });
 
@@ -383,8 +442,9 @@ ipcMain.handle('file:reveal-in-explorer', async (_event, targetPath) => {
 
 ipcMain.handle('folder:open-dialog', async () => {
   if (!mainWindow) return null;
+  const t = getMainStrings();
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: '打开文档文件夹',
+    title: t.openFolderTitle,
     properties: ['openDirectory'],
   });
   if (result.canceled || result.filePaths.length === 0) return null;
@@ -398,7 +458,7 @@ ipcMain.handle('folder:open-dialog', async () => {
 
 ipcMain.handle('folder:read-tree', async (_event, folderPath) => {
   try {
-    if (!fs.existsSync(folderPath)) return { ok: false, error: '文件夹不存在' };
+    if (!fs.existsSync(folderPath)) return { ok: false, error: getMainStrings().folderNotFound };
     return {
       ok: true,
       folderPath,
@@ -486,10 +546,11 @@ ipcMain.handle('watch:folder', async (_event, folderPath) => {
 
 ipcMain.handle('export:html', async (_event, { html, defaultName }) => {
   if (!mainWindow) return { ok: false, canceled: true };
+  const t = getMainStrings();
   const result = await dialog.showSaveDialog(mainWindow, {
-    title: '导出为独立 HTML',
+    title: t.exportHtmlTitle,
     defaultPath: (defaultName || 'document') + '.html',
-    filters: [{ name: 'HTML 网页', extensions: ['html'] }],
+    filters: [{ name: t.htmlFilter, extensions: ['html'] }],
   });
   if (result.canceled || !result.filePath) {
     return { ok: false, canceled: true };
@@ -498,16 +559,17 @@ ipcMain.handle('export:html', async (_event, { html, defaultName }) => {
     await fs.promises.writeFile(result.filePath, html, 'utf-8');
     return { ok: true, filePath: result.filePath };
   } catch (err) {
-    return { ok: false, error: err.message || '导出 HTML 失败' };
+    return { ok: false, error: err.message || t.exportHtmlFailed };
   }
 });
 
 ipcMain.handle('export:pdf', async (_event, { html, defaultName }) => {
   if (!mainWindow) return { ok: false, canceled: true };
+  const t = getMainStrings();
   const saveResult = await dialog.showSaveDialog(mainWindow, {
-    title: '导出为 PDF 文档',
+    title: t.exportPdfTitle,
     defaultPath: (defaultName || 'document') + '.pdf',
-    filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
+    filters: [{ name: t.pdfFilter, extensions: ['pdf'] }],
   });
   if (saveResult.canceled || !saveResult.filePath) {
     return { ok: false, canceled: true };
@@ -544,7 +606,7 @@ ipcMain.handle('export:pdf', async (_event, { html, defaultName }) => {
     await fs.promises.writeFile(saveResult.filePath, pdfBuffer);
     return { ok: true, filePath: saveResult.filePath };
   } catch (err) {
-    return { ok: false, error: err.message || '导出 PDF 失败' };
+    return { ok: false, error: err.message || t.exportPdfFailed };
   } finally {
     if (printWin && !printWin.isDestroyed()) {
       printWin.close();

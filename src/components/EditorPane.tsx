@@ -13,10 +13,11 @@ import {
   Sigma,
   Table,
 } from 'lucide-react';
-
-import type { EditorMode } from '../types';
+import { getMessages } from '../lib/i18n';
+import type { EditorMode, Language } from '../types';
 
 interface EditorPaneProps {
+  language: Language;
   value: string;
   solo: boolean;
   editorMode?: EditorMode;
@@ -26,6 +27,7 @@ interface EditorPaneProps {
 }
 
 export const EditorPane: React.FC<EditorPaneProps> = ({
+  language,
   value,
   solo,
   editorMode,
@@ -34,6 +36,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   onScrollRatio,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const msg = getMessages(language);
 
   const wrapSelection = (before: string, after = '', placeholder = '') => {
     const el = textareaRef.current;
@@ -80,13 +83,13 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       const k = e.key.toLowerCase();
       if (k === 'b') {
         e.preventDefault();
-        wrapSelection('**', '**', '加粗文字');
+        wrapSelection('**', '**', msg.editor.boldPlaceholder);
       } else if (k === 'i') {
         e.preventDefault();
-        wrapSelection('*', '*', '斜体文字');
+        wrapSelection('*', '*', msg.editor.italicPlaceholder);
       } else if (k === 'k') {
         e.preventDefault();
-        wrapSelection('[', '](https://)', '链接文字');
+        wrapSelection('[', '](https://)', msg.editor.linkPlaceholder);
       }
     }
   };
@@ -101,137 +104,139 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   };
 
   return (
-    <section className={`editor-pane ${solo ? 'solo' : ''}`} aria-label="Markdown 编辑器">
+    <section className={`editor-pane ${solo ? 'solo' : ''}`} aria-label={msg.editor.sourceAria}>
       <div className="editor-toolbar">
         <div className="editor-toolbar-group">
           <button
             type="button"
             className="editor-tool-btn"
             onClick={() => prefixLine('# ')}
-            title="一级标题"
+            title={msg.editor.h1}
           >
             <Heading1 size={14} />
           </button>
-        <button
-          type="button"
-          className="editor-tool-btn"
-          onClick={() => prefixLine('## ')}
-          title="二级标题"
-        >
-          <Heading2 size={14} />
-        </button>
-        <div className="toolbar-sep" />
-        <button
-          type="button"
-          className="editor-tool-btn"
-          onClick={() => wrapSelection('**', '**', '加粗文字')}
-          title="粗体 (Ctrl+B)"
-        >
-          <Bold size={14} />
-        </button>
-        <button
-          type="button"
-          className="editor-tool-btn"
-          onClick={() => wrapSelection('*', '*', '斜体文字')}
-          title="斜体 (Ctrl+I)"
-        >
-          <Italic size={14} />
-        </button>
-        <button
-          type="button"
-          className="editor-tool-btn"
-          onClick={() => wrapSelection('`', '`', 'code')}
-          title="行内代码"
-        >
-          <Code size={14} />
-        </button>
-        <button
-          type="button"
-          className="editor-tool-btn"
-          onClick={() => wrapSelection('[', '](https://)', '链接描述')}
-          title="插入链接 (Ctrl+K)"
-        >
-          <Link2 size={14} />
-        </button>
-        <div className="toolbar-sep" />
-        <button
-          type="button"
-          className="editor-tool-btn"
-          onClick={() => prefixLine('> ')}
-          title="引用块"
-        >
-          <Quote size={14} />
-        </button>
-        <button
-          type="button"
-          className="editor-tool-btn"
-          onClick={() => prefixLine('- [ ] ')}
-          title="任务清单"
-        >
-          <CheckSquare size={14} />
-        </button>
-        <button
-          type="button"
-          className="editor-tool-btn"
-          onClick={() => wrapSelection('\n```typescript\n', '\n```\n', '// 代码内容')}
-          title="代码块"
-        >
-          <FileCode size={14} />
-        </button>
-        <button
-          type="button"
-          className="editor-tool-btn"
-          onClick={() =>
-            wrapSelection(
-              '\n| 列 1 | 列 2 | 列 3 |\n| :--- | :--- | :--- |\n| ',
-              ' | 内容 | 内容 |\n',
-              '内容'
-            )
-          }
-          title="插入表格"
-        >
-          <Table size={14} />
-        </button>
-        <button
-          type="button"
-          className="editor-tool-btn"
-          onClick={() => wrapSelection('\n$$\n', '\n$$\n', 'E = mc^2')}
-          title="插入 LaTeX 公式块"
-        >
-          <Sigma size={14} />
-        </button>
-        <button
-          type="button"
-          className="editor-tool-btn"
-          onClick={() =>
-            wrapSelection(
-              '\n```mermaid\nflowchart LR\n    A[开始] --> B[处理] --> C[完成]\n```\n',
-              ''
-            )
-          }
-          title="插入 Mermaid 图表"
-        >
-          <GitBranch size={14} />
-        </button>
+          <button
+            type="button"
+            className="editor-tool-btn"
+            onClick={() => prefixLine('## ')}
+            title={msg.editor.h2}
+          >
+            <Heading2 size={14} />
+          </button>
+          <div className="toolbar-sep" />
+          <button
+            type="button"
+            className="editor-tool-btn"
+            onClick={() => wrapSelection('**', '**', msg.editor.boldPlaceholder)}
+            title={msg.editor.bold}
+          >
+            <Bold size={14} />
+          </button>
+          <button
+            type="button"
+            className="editor-tool-btn"
+            onClick={() => wrapSelection('*', '*', msg.editor.italicPlaceholder)}
+            title={msg.editor.italic}
+          >
+            <Italic size={14} />
+          </button>
+          <button
+            type="button"
+            className="editor-tool-btn"
+            onClick={() => wrapSelection('`', '`', 'code')}
+            title={msg.editor.inlineCode}
+          >
+            <Code size={14} />
+          </button>
+          <button
+            type="button"
+            className="editor-tool-btn"
+            onClick={() => wrapSelection('[', '](https://)', msg.editor.linkPlaceholder)}
+            title={msg.editor.insertLink}
+          >
+            <Link2 size={14} />
+          </button>
+          <div className="toolbar-sep" />
+          <button
+            type="button"
+            className="editor-tool-btn"
+            onClick={() => prefixLine('> ')}
+            title={msg.editor.blockquote}
+          >
+            <Quote size={14} />
+          </button>
+          <button
+            type="button"
+            className="editor-tool-btn"
+            onClick={() => prefixLine('- [ ] ')}
+            title={msg.editor.taskList}
+          >
+            <CheckSquare size={14} />
+          </button>
+          <button
+            type="button"
+            className="editor-tool-btn"
+            onClick={() => wrapSelection('\n```typescript\n', '\n```\n', msg.editor.codePlaceholder)}
+            title={msg.editor.codeBlock}
+          >
+            <FileCode size={14} />
+          </button>
+          <button
+            type="button"
+            className="editor-tool-btn"
+            onClick={() =>
+              wrapSelection(
+                `\n| ${msg.editor.tableCol1} | ${msg.editor.tableCol2} | ${msg.editor.tableCol3} |\n| :--- | :--- | :--- |\n| `,
+                ` | ${msg.editor.tableCell} | ${msg.editor.tableCell} |\n`,
+                msg.editor.tableCell
+              )
+            }
+            title={msg.editor.insertTable}
+          >
+            <Table size={14} />
+          </button>
+          <button
+            type="button"
+            className="editor-tool-btn"
+            onClick={() => wrapSelection('\n$$\n', '\n$$\n', 'E = mc^2')}
+            title={msg.editor.insertMath}
+          >
+            <Sigma size={14} />
+          </button>
+          <button
+            type="button"
+            className="editor-tool-btn"
+            onClick={() =>
+              wrapSelection(
+                `\n\`\`\`mermaid\nflowchart LR\n    A[${msg.editor.mermaidStart}] --> B[${msg.editor.mermaidProcess}] --> C[${msg.editor.mermaidDone}]\n\`\`\`\n`,
+                ''
+              )
+            }
+            title={msg.editor.insertMermaid}
+          >
+            <GitBranch size={14} />
+          </button>
         </div>
 
         {solo && onChangeEditorMode && (
-          <div className="editor-mode-switch" role="tablist" aria-label="编辑方式">
+          <div className="editor-mode-switch" role="tablist" aria-label={msg.modes.editorModeAria}>
             <button
               type="button"
+              data-editor-mode="wysiwyg"
               className={`editor-mode-btn ${editorMode === 'wysiwyg' ? 'active' : ''}`}
               onClick={() => onChangeEditorMode('wysiwyg')}
-              title="所见即所得排版编辑"
+              title={msg.modes.visualTitle}
             >
-              排版
+              {msg.modes.visual}
             </button>
             <button
               type="button"
+              data-editor-mode="source"
               className={`editor-mode-btn ${editorMode === 'source' ? 'active' : ''}`}
               onClick={() => onChangeEditorMode('source')}
-              title="原始 Markdown 源码编辑"
+              title={msg.modes.sourceTitle}
             >
-              源码
+              {msg.modes.source}
             </button>
           </div>
         )}
@@ -245,7 +250,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={handleKeyDown}
         onScroll={handleScroll}
-        placeholder="开始用 Markdown 写作…"
+        placeholder={msg.editor.sourcePlaceholder}
       />
     </section>
   );

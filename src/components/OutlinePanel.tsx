@@ -1,22 +1,26 @@
 import React from 'react';
-import type { TocItem } from '../types';
+import { getMessages } from '../lib/i18n';
+import type { Language, TocItem } from '../types';
 
 interface OutlinePanelProps {
+  language: Language;
   toc: TocItem[];
   activeHeadingId: string | null;
   onJumpToHeading: (id: string) => void;
 }
 
 export const OutlinePanel: React.FC<OutlinePanelProps> = ({
+  language,
   toc,
   activeHeadingId,
   onJumpToHeading,
 }) => {
   if (toc.length === 0) return null;
+  const msg = getMessages(language);
 
   return (
-    <aside className="outline-rail" aria-label="目录大纲">
-      <div className="outline-rail-title">目录</div>
+    <aside className="outline-rail" aria-label={msg.outline.ariaLabel}>
+      <div className="outline-rail-title">{msg.outline.title}</div>
       <div className="outline-rail-list">
         {toc.map((item) => (
           <button

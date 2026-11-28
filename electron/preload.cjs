@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('folioAPI', {
   // Window & system
   setThemeOverlay: (color, symbolColor) =>
     ipcRenderer.invoke('window:set-theme-overlay', { color, symbolColor }),
+  setLanguage: (language) => ipcRenderer.invoke('app:set-language', language),
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
   getInitialPath: () => ipcRenderer.invoke('app:get-initial-path'),
   getPathForFile: (file) => {

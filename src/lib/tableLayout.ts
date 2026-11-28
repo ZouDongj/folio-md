@@ -1,4 +1,5 @@
-import type { ContentWidth } from '../types';
+import { getMessages } from './i18n';
+import type { ContentWidth, Language } from '../types';
 
 export const MAX_COMPACT_TABLE_LINES = 3;
 const LINE_HEIGHT_TOLERANCE = 0.35;
@@ -191,8 +192,10 @@ function resetAndCollectCandidates(article: HTMLElement): TableCandidate[] {
  */
 function evaluateTablesStandardMode(
   candidates: TableCandidate[],
-  contentWidth: ContentWidth
+  contentWidth: ContentWidth,
+  language: Language
 ): void {
+  const msg = getMessages(language);
   for (const item of candidates) {
     const { wrap, colCount, btn } = item;
     if (contentWidth === 'full' || colCount < 4) {
@@ -213,7 +216,7 @@ function evaluateTablesStandardMode(
     }
 
     btn.hidden = false;
-    btn.textContent = isWide ? '收窄表格' : '宽屏展开';
+    btn.textContent = isWide ? msg.preview.tableCompact : msg.preview.tableExpand;
   }
 
   for (const item of candidates) {
@@ -235,8 +238,10 @@ function evaluateTablesStandardMode(
  */
 function evaluateTablesComfortableMode(
   candidates: TableCandidate[],
-  article: HTMLElement
+  article: HTMLElement,
+  language: Language
 ): void {
+  const msg = getMessages(language);
   // Pass 1: Measure every table in natural compact state in a single reflow
   const measurements: TableMeasurement[] = [];
   for (const item of candidates) {
@@ -300,7 +305,7 @@ function evaluateTablesComfortableMode(
       (shouldAutoExpand || userPref !== undefined || colCount >= 3 || maxCellLines >= 1.6);
     btn.hidden = !showToggle;
     if (showToggle) {
-      btn.textContent = isWide ? '收窄表格' : '宽屏展开';
+      btn.textContent = isWide ? msg.preview.tableCompact : msg.preview.tableExpand;
     }
   }
 
@@ -317,13 +322,17 @@ export function clearManualTableOverrides(article: HTMLElement): void {
   });
 }
 
-export function evaluateAllTables(article: HTMLElement, contentWidth: ContentWidth): void {
+export function evaluateAllTables(
+  article: HTMLElement,
+  contentWidth: ContentWidth,
+  language: Language = 'zh-CN'
+): void {
   const candidates = resetAndCollectCandidates(article);
   if (candidates.length === 0) return;
 
   if (contentWidth === 'comfortable') {
-    evaluateTablesComfortableMode(candidates, article);
+    evaluateTablesComfortableMode(candidates, article, language);
   } else {
-    evaluateTablesStandardMode(candidates, contentWidth);
+    evaluateTablesStandardMode(candidates, contentWidth, language);
   }
 }

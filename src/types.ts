@@ -4,6 +4,7 @@ export type ViewMode = 'read' | 'split' | 'edit';
 export type EditorMode = 'wysiwyg' | 'source';
 export type ContentWidth = 'narrow' | 'comfortable' | 'wide' | 'full';
 export type SidebarTab = 'files' | 'outline';
+export type Language = 'zh-CN' | 'en';
 
 export interface FileTreeNode {
   name: string;
@@ -42,6 +43,7 @@ export interface AppSettings {
   fontStyle: FontStyle;
   fontSize: number; // 14 - 22
   contentWidth: ContentWidth;
+  language: Language;
   showLeftSidebar: boolean;
   showRightOutline: boolean;
   leftSidebarTab: SidebarTab;
@@ -119,6 +121,7 @@ export interface FolioAPI {
   ) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }>;
 
   setThemeOverlay: (color: string, symbolColor: string) => Promise<void>;
+  setLanguage?: (language: Language) => Promise<void>;
   openExternal: (url: string) => Promise<boolean>;
   getInitialPath: () => Promise<string | null>;
   getPathForFile: (file: File) => string;

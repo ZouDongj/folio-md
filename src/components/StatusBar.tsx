@@ -1,7 +1,9 @@
 import React from 'react';
-import type { DocTab } from '../types';
+import { getMessages } from '../lib/i18n';
+import type { DocTab, Language } from '../types';
 
 interface StatusBarProps {
+  language: Language;
   tab: DocTab;
   isDirty: boolean;
   wordCount: number;
@@ -11,34 +13,37 @@ interface StatusBarProps {
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
+  language,
   tab,
   isDirty,
   wordCount,
   readingMinutes,
   onRevealPath,
 }) => {
+  const msg = getMessages(language);
+
   return (
     <footer className="quiet-footer">
       <div className="status-group">
         {tab.filePath ? (
           <span
             className="status-path"
-            title={`${tab.filePath}（点击在资源管理器中打开）`}
+            title={msg.status.revealTooltip(tab.filePath)}
             onClick={() => onRevealPath(tab.filePath!)}
           >
-            <span className="status-dot-live" title="已启用本地实时监听" />
+            <span className="status-dot-live" title={msg.status.liveWatchTooltip} />
             {tab.filePath}
           </span>
         ) : (
-          <span>{tab.isWelcome ? '示例文档' : '草稿'}</span>
+          <span>{tab.isWelcome ? msg.status.sampleDoc : msg.status.draft}</span>
         )}
-        {isDirty && <span style={{ color: 'var(--accent)' }}>未保存</span>}
+        {isDirty && <span style={{ color: 'var(--accent)' }}>{msg.common.unsaved}</span>}
       </div>
 
       <div className="status-group">
-        <span>{wordCount.toLocaleString()} 字</span>
+        <span>{msg.status.wordCount(wordCount)}</span>
         <span>·</span>
-        <span>约 {readingMinutes} 分钟</span>
+        <span>{msg.status.readingTime(readingMinutes)}</span>
       </div>
     </footer>
   );

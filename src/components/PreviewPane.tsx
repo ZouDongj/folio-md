@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import { getMessages } from '../lib/i18n';
 import { fromBase64 } from '../lib/markdown';
 import { clearManualTableOverrides, evaluateAllTables } from '../lib/tableLayout';
-import type { ContentWidth, FontStyle, ThemeId, TocItem } from '../types';
+import type { ContentWidth, FontStyle, Language, ThemeId, TocItem } from '../types';
 
 interface PreviewPaneProps {
+  language: Language;
   html: string;
   toc: TocItem[];
   theme: ThemeId;
@@ -147,6 +149,7 @@ function applyFindMarks(root: HTMLElement, query: string): HTMLElement[] {
 }
 
 export const PreviewPane: React.FC<PreviewPaneProps> = ({
+  language,
   html,
   toc,
   theme,
@@ -162,10 +165,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   scrollContainerRef,
   articleRef,
 }) => {
+  const msg = getMessages(language);
   const [zoomedSvg, setZoomedSvg] = useState<string | null>(null);
   const hitsRef = useRef<HTMLElement[]>([]);
   const contentWidthRef = useRef<ContentWidth>(contentWidth);
   contentWidthRef.current = contentWidth;
+  const languageRef = useRef<Language>(language);
+  languageRef.current = language;
   const findQueryRef = useRef(findQuery);
   findQueryRef.current = findQuery;
   const didMountTypographyRef = useRef(false);
@@ -188,7 +194,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     });
 
     // Smart wide-table layout (comfortable mode uses 3-line + overflow + doc consistency; other widths follow their own rules)
-    evaluateAllTables(article, contentWidthRef.current);
+    evaluateAllTables(article, contentWidthRef.current, languageRef.current);
 
     // Re-evaluate tables if an inline image inside a table finishes loading asynchronously
     article.querySelectorAll<HTMLImageElement>('.table-scroll table img').forEach((img) => {
@@ -197,7 +203,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         'load',
         () => {
           if (article.isConnected) {
-            evaluateAllTables(article, contentWidthRef.current);
+            evaluateAllTables(article, contentWidthRef.current, languageRef.current);
           }
         },
         { once: true }
@@ -246,8 +252,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           }
         } catch (err) {
           if (!cancelled) {
-            const msg = err instanceof Error ? err.message : String(err);
-            el.innerHTML = `<div class="mermaid-error">Mermaid 语法解析失败：\n${msg.replace(
+            const errMsg = err instanceof Error ? err.message : String(err);
+            const prefix = getMessages(languageRef.current).preview.mermaidErrorPrefix;
+            el.innerHTML = `<div class="mermaid-error">${prefix}\n${errMsg.replace(
               /</g,
               '&lt;'
             )}</div>`;
@@ -278,13 +285,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (!article) return;
 
     const rafId = requestAnimationFrame(() => {
-      evaluateAllTables(article, contentWidthRef.current);
+      evaluateAllTables(article, contentWidthRef.current, languageRef.current);
     });
 
     return () => {
       cancelAnimationFrame(rafId);
     };
-  }, [fontSize, fontStyle, contentWidth]);
+  }, [fontSize, fontStyle, contentWidth, language]);
 
   // Re-evaluate once after initial web fonts finish loading, and whenever container width changes
   useEffect(() => {
@@ -295,7 +302,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (document.fonts && document.fonts.status !== 'loaded') {
       document.fonts.ready.then(() => {
         if (!fontCancelled && article.isConnected) {
-          evaluateAllTables(article, contentWidthRef.current);
+          evaluateAllTables(article, contentWidthRef.current, languageRef.current);
         }
       });
     }
@@ -315,7 +322,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       lastWidth = nextWidth;
       if (rafId) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
-        evaluateAllTables(article, contentWidthRef.current);
+        evaluateAllTables(article, contentWidthRef.current, languageRef.current);
       });
     });
 
@@ -418,7 +425,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       if (wrap && article) {
         const currentlyWide = wrap.classList.contains('is-wide-table');
         wrap.dataset.userTableWidth = currentlyWide ? 'compact' : 'wide';
-        evaluateAllTables(article, contentWidthRef.current);
+        evaluateAllTables(article, contentWidthRef.current, languageRef.current);
       }
       return;
     }
@@ -428,12 +435,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (copyBtn) {
       const b64 = copyBtn.getAttribute('data-copy-b64') || '';
       const raw = fromBase64(b64);
+      const currentMsg = getMessages(languageRef.current);
       navigator.clipboard?.writeText(raw).then(() => {
         const orig = copyBtn.textContent;
-        copyBtn.textContent = '已复制 ✓';
+        copyBtn.textContent = currentMsg.common.copied;
         copyBtn.classList.add('copied');
         setTimeout(() => {
-          copyBtn.textContent = orig || '复制';
+          copyBtn.textContent = orig || currentMsg.common.copy;
           copyBtn.classList.remove('copied');
         }, 1500);
       });
@@ -487,7 +495,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       <section
         className="preview-pane"
         ref={scrollContainerRef}
-        aria-label="Markdown 预览"
+        aria-label={msg.preview.ariaLabel}
       >
         <div className="preview-container">
           <article
@@ -508,12 +516,12 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         >
           <div className="lightbox-modal" onClick={(e) => e.stopPropagation()}>
             <div className="lightbox-header">
-              <span>Mermaid 图表全屏视图</span>
+              <span>{msg.preview.mermaidLightboxTitle}</span>
               <button
                 type="button"
                 className="icon-btn"
                 onClick={() => setZoomedSvg(null)}
-                title="关闭"
+                title={msg.common.close}
               >
                 <X size={15} />
               </button>

@@ -12,7 +12,8 @@ import {
   Save,
   Search,
 } from 'lucide-react';
-import type { AppSettings, ContentWidth, FontStyle, ThemeId, ViewMode } from '../types';
+import { getMessages } from '../lib/i18n';
+import type { AppSettings, ContentWidth, FontStyle, Language, ThemeId, ViewMode } from '../types';
 
 interface TitleBarProps {
   settings: AppSettings;
@@ -31,24 +32,24 @@ interface TitleBarProps {
   onToggleFocus: () => void;
 }
 
-const THEMES: { id: ThemeId; label: string; bg: string; accent: string }[] = [
-  { id: 'claude-light', label: '暖白纸张', bg: '#FAF9F5', accent: '#C96442' },
-  { id: 'claude-dark', label: '深炭夜色', bg: '#242422', accent: '#D97757' },
-  { id: 'sepia', label: '羊皮古纸', bg: '#F5EFE1', accent: '#B85838' },
-  { id: 'midnight', label: '石墨墨黑', bg: '#161615', accent: '#D97757' },
+const THEMES: { id: ThemeId; bg: string; accent: string }[] = [
+  { id: 'claude-light', bg: '#FAF9F5', accent: '#C96442' },
+  { id: 'claude-dark', bg: '#242422', accent: '#D97757' },
+  { id: 'sepia', bg: '#F5EFE1', accent: '#B85838' },
+  { id: 'midnight', bg: '#161615', accent: '#D97757' },
 ];
 
-const FONTS: { id: FontStyle; label: string; previewFont: string }[] = [
-  { id: 'editorial', label: '混排', previewFont: 'var(--font-serif)' },
-  { id: 'serif', label: '衬线', previewFont: 'var(--font-serif)' },
-  { id: 'sans', label: '无衬线', previewFont: 'var(--font-sans)' },
+const FONTS: { id: FontStyle; previewFont: string }[] = [
+  { id: 'editorial', previewFont: 'var(--font-serif)' },
+  { id: 'serif', previewFont: 'var(--font-serif)' },
+  { id: 'sans', previewFont: 'var(--font-sans)' },
 ];
 
-const WIDTHS: { id: ContentWidth; label: string }[] = [
-  { id: 'narrow', label: '紧凑' },
-  { id: 'comfortable', label: '舒适' },
-  { id: 'wide', label: '宽幅' },
-  { id: 'full', label: '全宽' },
+const WIDTHS: ContentWidth[] = ['narrow', 'comfortable', 'wide', 'full'];
+
+const LANGUAGES: { id: Language; labelKey: 'langZh' | 'langEn' }[] = [
+  { id: 'zh-CN', labelKey: 'langZh' },
+  { id: 'en', labelKey: 'langEn' },
 ];
 
 export const TitleBar: React.FC<TitleBarProps> = ({
@@ -69,6 +70,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 }) => {
   const [openMenu, setOpenMenu] = useState<'appearance' | 'export' | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const msg = getMessages(settings.language);
 
   useEffect(() => {
     if (!openMenu) return;
@@ -91,12 +93,13 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <button
             type="button"
             className="icon-btn no-drag"
+            data-action="expand-sidebar"
             onClick={() =>
               settings.focusMode
                 ? onToggleFocus()
                 : onUpdateSettings({ showLeftSidebar: true })
             }
-            title="展开侧边栏 (Ctrl+\)"
+            title={msg.topbar.expandSidebar}
           >
             <PanelLeft size={15} strokeWidth={1.65} />
           </button>
@@ -104,41 +107,44 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
         {showSingleDocTitle ? (
           <div className="doc-title-crumb" title={docTitle}>
-            {isDirty && <span className="dirty-dot" title="有未保存更改" />}
+            {isDirty && <span className="dirty-dot" title={msg.topbar.unsavedChanges} />}
             <strong>{docTitle.replace(/\.(md|markdown)$/i, '')}</strong>
           </div>
         ) : (
-          <div className="doc-title-crumb" title={folderName || '已打开的文档'}>
-            <span>{folderName || '文档'}</span>
+          <div className="doc-title-crumb" title={folderName || msg.common.openDocuments}>
+            <span>{folderName || msg.common.documents}</span>
           </div>
         )}
       </div>
 
       <div className="topbar-center">
-        <div className="mode-pill no-drag" role="tablist" aria-label="视图模式">
+        <div className="mode-pill no-drag" role="tablist" aria-label={msg.modes.viewModeAria}>
           <button
             type="button"
+            data-view-mode="read"
             className={`mode-pill-btn ${settings.viewMode === 'read' ? 'active' : ''}`}
             onClick={() => setMode('read')}
-            title="阅读模式 (Ctrl+E)"
+            title={msg.modes.readTitle}
           >
-            阅读
+            {msg.modes.read}
           </button>
           <button
             type="button"
+            data-view-mode="split"
             className={`mode-pill-btn ${settings.viewMode === 'split' ? 'active' : ''}`}
             onClick={() => setMode('split')}
-            title="分屏预览"
+            title={msg.modes.splitTitle}
           >
-            分屏
+            {msg.modes.split}
           </button>
           <button
             type="button"
+            data-view-mode="edit"
             className={`mode-pill-btn ${settings.viewMode === 'edit' ? 'active' : ''}`}
             onClick={() => setMode('edit')}
-            title="排版与源码编辑"
+            title={msg.modes.editTitle}
           >
-            编辑
+            {msg.modes.edit}
           </button>
         </div>
       </div>
@@ -149,18 +155,19 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             type="button"
             className="icon-btn primary"
             onClick={onSave}
-            title="保存当前文档 (Ctrl+S)"
+            title={msg.topbar.saveCurrentTitle}
           >
             <Save size={13.5} strokeWidth={1.8} />
-            <span>保存</span>
+            <span>{msg.common.save}</span>
           </button>
         )}
 
         <button
           type="button"
           className="icon-btn"
+          data-action="find"
           onClick={onToggleFind}
-          title="查找 (Ctrl+F)"
+          title={msg.topbar.findTitle}
         >
           <Search size={14.5} strokeWidth={1.65} />
         </button>
@@ -169,9 +176,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         <div className="popover-anchor">
           <button
             type="button"
+            data-action="export-menu"
             className={`icon-btn ${openMenu === 'export' ? 'active' : ''}`}
             onClick={() => setOpenMenu(openMenu === 'export' ? null : 'export')}
-            title="导出文档"
+            title={msg.topbar.exportTitle}
             disabled={isExporting}
           >
             <Download size={14.5} strokeWidth={1.65} />
@@ -187,7 +195,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 }}
               >
                 <FileDown size={14.5} strokeWidth={1.65} />
-                <span>导出为 PDF</span>
+                <span>{msg.topbar.exportPdf}</span>
                 <span className="menu-item-hint">.pdf</span>
               </button>
               <button
@@ -199,7 +207,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 }}
               >
                 <FileCode2 size={14.5} strokeWidth={1.65} />
-                <span>导出独立 HTML</span>
+                <span>{msg.topbar.exportHtml}</span>
                 <span className="menu-item-hint">.html</span>
               </button>
               <button
@@ -211,7 +219,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 }}
               >
                 <Save size={14.5} strokeWidth={1.65} />
-                <span>另存为 Markdown</span>
+                <span>{msg.topbar.saveAsMd}</span>
                 <span className="menu-item-hint">.md</span>
               </button>
             </div>
@@ -222,21 +230,23 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         <div className="popover-anchor">
           <button
             type="button"
+            data-action="appearance-menu"
             className={`icon-btn ${openMenu === 'appearance' ? 'active' : ''}`}
             onClick={() => setOpenMenu(openMenu === 'appearance' ? null : 'appearance')}
-            title="外观与排版设置"
+            title={msg.topbar.appearanceTitle}
           >
             <span className="aa-glyph">Aa</span>
           </button>
           {openMenu === 'appearance' && (
             <div className="popover-menu">
               <div className="popover-section">
-                <div className="popover-label">纸张与主题</div>
+                <div className="popover-label">{msg.appearance.paperAndTheme}</div>
                 <div className="theme-grid">
                   {THEMES.map((t) => (
                     <button
                       key={t.id}
                       type="button"
+                      data-theme-id={t.id}
                       className={`theme-swatch ${settings.theme === t.id ? 'active' : ''}`}
                       onClick={() => onUpdateSettings({ theme: t.id })}
                     >
@@ -246,14 +256,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                           background: `linear-gradient(135deg, ${t.bg} 62%, ${t.accent} 62%)`,
                         }}
                       />
-                      <span>{t.label}</span>
+                      <span>{msg.appearance.themes[t.id]}</span>
                     </button>
                   ))}
                 </div>
               </div>
 
               <div className="popover-section">
-                <div className="popover-label">排版字体</div>
+                <div className="popover-label">{msg.appearance.typographyFont}</div>
                 <div className="choice-row">
                   {FONTS.map((f) => (
                     <button
@@ -263,14 +273,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                       style={{ fontFamily: f.previewFont }}
                       onClick={() => onUpdateSettings({ fontStyle: f.id })}
                     >
-                      {f.label}
+                      {msg.appearance.fonts[f.id]}
                     </button>
                   ))}
                 </div>
               </div>
 
               <div className="popover-section">
-                <div className="popover-label">正文字号</div>
+                <div className="popover-label">{msg.appearance.fontSize}</div>
                 <div className="font-size-control">
                   <button
                     type="button"
@@ -278,7 +288,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                     onClick={() =>
                       onUpdateSettings({ fontSize: Math.max(13, settings.fontSize - 1) })
                     }
-                    title="减小字号"
+                    title={msg.appearance.decreaseFont}
                   >
                     <Minus size={13} />
                   </button>
@@ -289,7 +299,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                     onClick={() =>
                       onUpdateSettings({ fontSize: Math.min(23, settings.fontSize + 1) })
                     }
-                    title="增大字号"
+                    title={msg.appearance.increaseFont}
                   >
                     <Plus size={13} />
                   </button>
@@ -297,16 +307,33 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               </div>
 
               <div className="popover-section">
-                <div className="popover-label">版心宽度</div>
+                <div className="popover-label">{msg.appearance.readingWidth}</div>
                 <div className="choice-row">
-                  {WIDTHS.map((w) => (
+                  {WIDTHS.map((widthId) => (
                     <button
-                      key={w.id}
+                      key={widthId}
                       type="button"
-                      className={`choice-btn ${settings.contentWidth === w.id ? 'active' : ''}`}
-                      onClick={() => onUpdateSettings({ contentWidth: w.id })}
+                      className={`choice-btn ${settings.contentWidth === widthId ? 'active' : ''}`}
+                      onClick={() => onUpdateSettings({ contentWidth: widthId })}
                     >
-                      {w.label}
+                      {msg.appearance.widths[widthId]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="popover-section">
+                <div className="popover-label">{msg.appearance.language}</div>
+                <div className="choice-row">
+                  {LANGUAGES.map((lang) => (
+                    <button
+                      key={lang.id}
+                      type="button"
+                      data-lang-id={lang.id}
+                      className={`choice-btn ${settings.language === lang.id ? 'active' : ''}`}
+                      onClick={() => onUpdateSettings({ language: lang.id })}
+                    >
+                      {msg.appearance[lang.labelKey]}
                     </button>
                   ))}
                 </div>
@@ -317,9 +344,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
         <button
           type="button"
+          data-action="focus-mode"
           className={`icon-btn ${settings.focusMode ? 'active' : ''}`}
           onClick={onToggleFocus}
-          title={settings.focusMode ? '退出专注模式 (Ctrl+Shift+F)' : '专注阅读模式 (Ctrl+Shift+F)'}
+          title={settings.focusMode ? msg.topbar.exitFocus : msg.topbar.enterFocus}
         >
           {settings.focusMode ? (
             <Minimize2 size={14} strokeWidth={1.65} />
@@ -331,9 +359,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         {!settings.focusMode && settings.viewMode !== 'edit' && (
           <button
             type="button"
+            data-action="toggle-outline"
             className={`icon-btn ${settings.showRightOutline ? 'active' : ''}`}
             onClick={() => onUpdateSettings({ showRightOutline: !settings.showRightOutline })}
-            title="目录大纲"
+            title={msg.topbar.outlineTitle}
           >
             <AlignRight size={15} strokeWidth={1.65} />
           </button>

@@ -6,7 +6,8 @@ import powershell from 'highlight.js/lib/languages/powershell';
 import dockerfile from 'highlight.js/lib/languages/dockerfile';
 import katex from 'katex';
 import DOMPurify from 'dompurify';
-import type { TocItem } from '../types';
+import { getMessages } from './i18n';
+import type { Language, TocItem } from '../types';
 
 hljs.registerLanguage('powershell', powershell);
 hljs.registerLanguage('dockerfile', dockerfile);
@@ -215,22 +216,15 @@ function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
 /**
  * GitHub-style Callout Alerts (> [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION])
  */
-const ALERT_META: Record<string, { label: string }> = {
-  note: { label: '说明' },
-  tip: { label: '提示' },
-  important: { label: '重要' },
-  warning: { label: '注意' },
-  caution: { label: '警示' },
-};
-
-function transformAlerts(html: string): string {
+function transformAlerts(html: string, language: Language): string {
+  const alerts = getMessages(language).preview.alerts;
   return html.replace(
     /<blockquote>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s*<br\s*\/?>|\s*\n|\s*)([\s\S]*?)<\/blockquote>/gi,
     (_match, rawType: string, rest: string) => {
-      const type = rawType.toLowerCase();
-      const meta = ALERT_META[type] || ALERT_META.note;
+      const type = rawType.toLowerCase() as keyof typeof alerts;
+      const label = alerts[type] || alerts.note;
       const body = rest.trim().startsWith('</p>') ? rest.replace(/^<\/p>/, '') : `<p>${rest}`;
-      return `<div class="folio-alert folio-alert-${type}"><div class="folio-alert-title"><span>${meta.label}</span></div>${body}</div>`;
+      return `<div class="folio-alert folio-alert-${type}"><div class="folio-alert-title"><span>${label}</span></div>${body}</div>`;
     }
   );
 }
@@ -258,6 +252,7 @@ interface RenderEnv {
   toc: TocItem[];
   slugCounter: Map<string, number>;
   dirPath: string | null;
+  language: Language;
 }
 
 function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
@@ -297,7 +292,9 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
   };
 
   // Code fence: Mermaid cards + Claude-style Highlighted Code Cards
-  md.renderer.rules.fence = (tokens, idx) => {
+  md.renderer.rules.fence = (tokens, idx, _options, env) => {
+    const renderEnv = env as RenderEnv | undefined;
+    const msg = getMessages(renderEnv?.language || 'zh-CN');
     const token = tokens[idx];
     const info = token.info ? token.info.trim() : '';
     const lang = info.split(/\s+/)[0].toLowerCase();
@@ -309,12 +306,12 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
         <div class="mermaid-card-header">
           <span class="code-block-lang">mermaid</span>
           <div style="display:flex;gap:4px;">
-            <button type="button" class="code-copy-btn mermaid-zoom-btn" title="放大查看">放大查看</button>
-            <button type="button" class="code-copy-btn" data-copy-b64="${b64}" title="复制源码">复制</button>
+            <button type="button" class="code-copy-btn mermaid-zoom-btn" title="${escapeHtml(msg.preview.zoomDiagramTitle)}">${escapeHtml(msg.common.zoom)}</button>
+            <button type="button" class="code-copy-btn" data-copy-b64="${b64}" title="${escapeHtml(msg.preview.copySourceTitle)}">${escapeHtml(msg.common.copy)}</button>
           </div>
         </div>
         <div class="mermaid-canvas" data-mermaid-b64="${b64}">
-          <span style="color:var(--text-muted);font-size:12px;">渲染图表中…</span>
+          <span style="color:var(--text-muted);font-size:12px;">${escapeHtml(msg.preview.mermaidRendering)}</span>
         </div>
       </div>\n`;
     }
@@ -335,7 +332,7 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
     return `<div class="code-block-card">
       <div class="code-block-header">
         <span class="code-block-lang">${escapeHtml(displayLang)}</span>
-        <button type="button" class="code-copy-btn" data-copy-b64="${b64}" title="复制代码">复制</button>
+        <button type="button" class="code-copy-btn" data-copy-b64="${b64}" title="${escapeHtml(msg.preview.copyCodeTitle)}">${escapeHtml(msg.common.copy)}</button>
       </div>
       <pre><code class="hljs language-${escapeHtml(displayLang)}">${highlighted}</code></pre>
     </div>\n`;
@@ -371,11 +368,16 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
 
 const mdEngine = createMarkdownEngine();
 
-export function renderMarkdown(source: string, dirPath: string | null = null): RenderedMarkdown {
+export function renderMarkdown(
+  source: string,
+  dirPath: string | null = null,
+  language: Language = 'zh-CN'
+): RenderedMarkdown {
   const env: RenderEnv = {
     toc: [],
     slugCounter: new Map<string, number>(),
     dirPath,
+    language,
   };
 
   // Track task list item indices and normalize checkbox attributes cleanly
@@ -392,7 +394,7 @@ export function renderMarkdown(source: string, dirPath: string | null = null): R
     }
   );
 
-  const withAlerts = transformAlerts(withTaskIdx);
+  const withAlerts = transformAlerts(withTaskIdx, language);
 
   const sanitized = DOMPurify.sanitize(withAlerts, {
     ADD_TAGS: [

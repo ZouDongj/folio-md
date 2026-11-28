@@ -1,7 +1,10 @@
 import React, { useEffect, useRef } from 'react';
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
+import { getMessages } from '../lib/i18n';
+import type { Language } from '../types';
 
 interface FindBarProps {
+  language: Language;
   query: string;
   matchCount: number;
   currentIndex: number;
@@ -12,6 +15,7 @@ interface FindBarProps {
 }
 
 export const FindBar: React.FC<FindBarProps> = ({
+  language,
   query,
   matchCount,
   currentIndex,
@@ -21,6 +25,7 @@ export const FindBar: React.FC<FindBarProps> = ({
   onClose,
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
+  const msg = getMessages(language);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -33,7 +38,7 @@ export const FindBar: React.FC<FindBarProps> = ({
       <input
         ref={inputRef}
         className="find-input"
-        placeholder="在当前文档中查找…"
+        placeholder={msg.find.placeholder}
         value={query}
         onChange={(e) => onChangeQuery(e.target.value)}
         onKeyDown={(e) => {
@@ -55,7 +60,7 @@ export const FindBar: React.FC<FindBarProps> = ({
         style={{ height: 24, minWidth: 24, padding: 0 }}
         onClick={onPrev}
         disabled={matchCount === 0}
-        title="上一个 (Shift+Enter)"
+        title={msg.find.prevTitle}
       >
         <ChevronUp size={14} />
       </button>
@@ -65,7 +70,7 @@ export const FindBar: React.FC<FindBarProps> = ({
         style={{ height: 24, minWidth: 24, padding: 0 }}
         onClick={onNext}
         disabled={matchCount === 0}
-        title="下一个 (Enter)"
+        title={msg.find.nextTitle}
       >
         <ChevronDown size={14} />
       </button>
@@ -74,7 +79,7 @@ export const FindBar: React.FC<FindBarProps> = ({
         className="icon-btn"
         style={{ height: 24, minWidth: 24, padding: 0 }}
         onClick={onClose}
-        title="关闭 (Esc)"
+        title={msg.find.closeTitle}
       >
         <X size={14} />
       </button>

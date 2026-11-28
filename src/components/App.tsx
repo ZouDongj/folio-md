@@ -1,7 +1,8 @@
 import React, { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { FileUp, Plus, X } from 'lucide-react';
+import { getMessages, resolveInitialLanguage } from '../lib/i18n';
 import { renderMarkdown } from '../lib/markdown';
-import { WELCOME_MARKDOWN } from '../lib/welcomeDoc';
+import { getWelcomeMarkdown } from '../lib/welcomeDoc';
 import { TitleBar } from './TitleBar';
 import { Sidebar } from './Sidebar';
 import { OutlinePanel } from './OutlinePanel';
@@ -20,6 +21,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   fontStyle: 'editorial',
   fontSize: 16,
   contentWidth: 'comfortable',
+  language: 'en',
   showLeftSidebar: true,
   showRightOutline: true,
   leftSidebarTab: 'files',
@@ -40,10 +42,17 @@ const THEME_OVERLAY_COLORS: Record<ThemeId, { color: string; symbol: string }> =
 function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return DEFAULT_SETTINGS;
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    if (!raw) {
+      return { ...DEFAULT_SETTINGS, language: resolveInitialLanguage() };
+    }
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      language: resolveInitialLanguage(parsed.language),
+    };
   } catch {
-    return DEFAULT_SETTINGS;
+    return { ...DEFAULT_SETTINGS, language: resolveInitialLanguage() };
   }
 }
 
@@ -84,7 +93,10 @@ interface ToastItem {
 
 export const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
+  const msg = useMemo(() => getMessages(settings.language), [settings.language]);
   const [tabs, setTabs] = useState<DocTab[]>(() => {
+    const initialLang = settings.language;
+    const initialMsg = getMessages(initialLang);
     if (typeof window !== 'undefined' && window.folioAPI) {
       // Avoid eagerly rendering the welcome doc + Mermaid diagram before checking if the OS launched a target .md file
       return [
@@ -99,14 +111,15 @@ export const App: React.FC = () => {
         },
       ];
     }
+    const welcomeContent = getWelcomeMarkdown(initialLang);
     return [
       {
         id: 'welcome-tab',
-        title: 'Folio 使用指南.md',
+        title: initialMsg.common.welcomeTitle,
         filePath: null,
         dirPath: null,
-        content: WELCOME_MARKDOWN,
-        savedContent: WELCOME_MARKDOWN,
+        content: welcomeContent,
+        savedContent: welcomeContent,
         isWelcome: true,
       },
     ];
@@ -142,8 +155,8 @@ export const App: React.FC = () => {
 
   const deferredContent = useDeferredValue(activeTab.content);
   const rendered = useMemo(
-    () => renderMarkdown(deferredContent, activeTab.dirPath),
-    [deferredContent, activeTab.dirPath]
+    () => renderMarkdown(deferredContent, activeTab.dirPath, settings.language),
+    [deferredContent, activeTab.dirPath, settings.language]
   );
 
   const pushToast = useCallback((message: string, isError = false) => {
@@ -183,10 +196,27 @@ export const App: React.FC = () => {
     root.setAttribute('data-theme', settings.theme);
     root.setAttribute('data-font', settings.fontStyle);
     root.setAttribute('data-width', settings.contentWidth);
+    root.lang = settings.language;
 
     const overlay = THEME_OVERLAY_COLORS[settings.theme];
     window.folioAPI?.setThemeOverlay(overlay.color, overlay.symbol);
-  }, [settings.theme, settings.fontStyle, settings.contentWidth]);
+    window.folioAPI?.setLanguage?.(settings.language);
+  }, [settings.theme, settings.fontStyle, settings.contentWidth, settings.language]);
+
+  // Keep unmodified welcome guide synced with active UI language
+  useEffect(() => {
+    const welcomeContent = getWelcomeMarkdown(settings.language);
+    const welcomeTitle = getMessages(settings.language).common.welcomeTitle;
+    setTabs((prev) =>
+      prev.map((t) => {
+        if (t.isWelcome && t.content !== '' && t.content === t.savedContent) {
+          if (t.content === welcomeContent && t.title === welcomeTitle) return t;
+          return { ...t, title: welcomeTitle, content: welcomeContent, savedContent: welcomeContent };
+        }
+        return t;
+      })
+    );
+  }, [settings.language]);
 
   useEffect(() => {
     document.title = `${isDirty ? '● ' : ''}${activeTab.title} — Folio`;
@@ -231,13 +261,13 @@ export const App: React.FC = () => {
       if (!window.folioAPI) return;
       const res = await window.folioAPI.readFile(filePath);
       if (!res.ok || res.content === undefined || !res.filePath) {
-        pushToast(res.error || '无法打开该文件', true);
+        pushToast(res.error || msg.toasts.cannotOpenFile, true);
         return;
       }
 
       const newTab: DocTab = {
         id: makeId(),
-        title: res.name || '未命名.md',
+        title: res.name || msg.common.untitledMd,
         filePath: res.filePath,
         dirPath: res.dir || null,
         content: res.content,
@@ -255,7 +285,7 @@ export const App: React.FC = () => {
       setIsScrolled(false);
       recordRecentFile(res.filePath, newTab.title);
     },
-    [tabs, recordRecentFile, pushToast]
+    [tabs, recordRecentFile, pushToast, msg]
   );
 
   useEffect(() => {
@@ -276,14 +306,16 @@ export const App: React.FC = () => {
 
       // Hydrate the welcome guide only if no file replaced the initial placeholder tab
       if (mounted) {
+        const welcomeContent = getWelcomeMarkdown(settings.language);
+        const welcomeTitle = getMessages(settings.language).common.welcomeTitle;
         setTabs((prev) =>
           prev.length === 1 && prev[0].isWelcome && prev[0].content === ''
             ? [
                 {
                   ...prev[0],
-                  title: 'Folio 使用指南.md',
-                  content: WELCOME_MARKDOWN,
-                  savedContent: WELCOME_MARKDOWN,
+                  title: welcomeTitle,
+                  content: welcomeContent,
+                  savedContent: welcomeContent,
                 },
               ]
             : prev
@@ -375,33 +407,33 @@ export const App: React.FC = () => {
   const handleRefreshFolder = useCallback(async () => {
     if (folderPath) {
       await loadFolder(folderPath);
-      pushToast('目录已刷新');
+      pushToast(msg.toasts.folderRefreshed);
     }
-  }, [folderPath, loadFolder, pushToast]);
+  }, [folderPath, loadFolder, pushToast, msg]);
 
   const handleCreateFileInFolder = useCallback(
     async (fileName: string) => {
       if (!folderPath || !window.folioAPI) return;
       const res = await window.folioAPI.createFileInFolder(folderPath, fileName);
       if (!res.ok || !res.filePath) {
-        pushToast(res.error || '新建失败', true);
+        pushToast(res.error || msg.toasts.createFailed, true);
         return;
       }
       await loadFolder(folderPath);
       await openFilePath(res.filePath);
       updateSettings({ viewMode: 'split' });
-      pushToast(`已创建 ${res.name}`);
+      pushToast(msg.toasts.createdFile(res.name || fileName));
     },
-    [folderPath, loadFolder, openFilePath, updateSettings, pushToast]
+    [folderPath, loadFolder, openFilePath, updateSettings, pushToast, msg]
   );
 
   const handleNewBlankTab = useCallback(() => {
     const newTab: DocTab = {
       id: makeId(),
-      title: '未命名.md',
+      title: msg.common.untitledMd,
       filePath: null,
       dirPath: folderPath,
-      content: '# 未命名\n\n',
+      content: `# ${msg.common.untitled}\n\n`,
       savedContent: '',
     };
     setTabs((prev) => [...prev, newTab]);
@@ -409,26 +441,27 @@ export const App: React.FC = () => {
     if (settings.viewMode === 'read') {
       updateSettings({ viewMode: 'split' });
     }
-  }, [folderPath, settings.viewMode, updateSettings]);
+  }, [folderPath, settings.viewMode, updateSettings, msg]);
 
   const handleCloseTab = useCallback(
     (tabId: string, e?: React.MouseEvent) => {
       e?.stopPropagation();
       const target = tabs.find((t) => t.id === tabId);
       if (target && target.content !== target.savedContent) {
-        const ok = window.confirm(`「${target.title}」有未保存的更改，确定关闭？`);
+        const ok = window.confirm(msg.toasts.confirmCloseUnsaved(target.title));
         if (!ok) return;
       }
 
       setTabs((prev) => {
         if (prev.length <= 1) {
+          const welcomeContent = getWelcomeMarkdown(settings.language);
           const fallback: DocTab = {
             id: makeId(),
-            title: 'Folio 使用指南.md',
+            title: msg.common.welcomeTitle,
             filePath: null,
             dirPath: null,
-            content: WELCOME_MARKDOWN,
-            savedContent: WELCOME_MARKDOWN,
+            content: welcomeContent,
+            savedContent: welcomeContent,
             isWelcome: true,
           };
           setActiveTabId(fallback.id);
@@ -443,7 +476,7 @@ export const App: React.FC = () => {
         return next;
       });
     },
-    [tabs, activeTabId]
+    [tabs, activeTabId, settings.language, msg]
   );
 
   const handleContentChange = useCallback(
@@ -463,7 +496,7 @@ export const App: React.FC = () => {
     const res = await window.folioAPI.saveAsDialog(defaultName, activeTab.content);
     if (res.canceled) return;
     if (!res.ok || !res.filePath) {
-      pushToast(res.error || '保存失败', true);
+      pushToast(res.error || msg.toasts.saveFailed, true);
       return;
     }
 
@@ -484,8 +517,8 @@ export const App: React.FC = () => {
       )
     );
     recordRecentFile(res.filePath, res.name || defaultName);
-    pushToast(`已保存 ${res.name}`);
-  }, [activeTab, recordRecentFile, pushToast]);
+    pushToast(msg.toasts.savedFile(res.name || defaultName));
+  }, [activeTab, recordRecentFile, pushToast, msg]);
 
   const handleSave = useCallback(async () => {
     if (!window.folioAPI) return;
@@ -495,7 +528,7 @@ export const App: React.FC = () => {
     }
     const res = await window.folioAPI.writeFile(activeTab.filePath, activeTab.content);
     if (!res.ok) {
-      pushToast(res.error || '保存失败', true);
+      pushToast(res.error || msg.toasts.saveFailed, true);
       return;
     }
     setTabs((prev) =>
@@ -505,8 +538,8 @@ export const App: React.FC = () => {
           : t
       )
     );
-    pushToast(`已保存 ${activeTab.title}`);
-  }, [activeTab, handleSaveAs, pushToast]);
+    pushToast(msg.toasts.savedFile(activeTab.title));
+  }, [activeTab, handleSaveAs, pushToast, msg]);
 
   const handleExportPdf = useCallback(async () => {
     if (!window.folioAPI || isExporting) return;
@@ -523,12 +556,12 @@ export const App: React.FC = () => {
       );
       const res = await window.folioAPI.exportPdf(html, baseName);
       if (res.canceled) return;
-      if (res.ok) pushToast('PDF 已导出');
-      else pushToast(res.error || '导出 PDF 失败', true);
+      if (res.ok) pushToast(msg.toasts.pdfExported);
+      else pushToast(res.error || msg.toasts.pdfExportFailed, true);
     } finally {
       setIsExporting(false);
     }
-  }, [activeTab.title, rendered.html, settings, isExporting, pushToast]);
+  }, [activeTab.title, rendered.html, settings, isExporting, pushToast, msg]);
 
   const handleExportHtml = useCallback(async () => {
     if (!window.folioAPI || isExporting) return;
@@ -545,12 +578,12 @@ export const App: React.FC = () => {
       );
       const res = await window.folioAPI.exportHtml(html, baseName);
       if (res.canceled) return;
-      if (res.ok) pushToast('HTML 已导出');
-      else pushToast(res.error || '导出 HTML 失败', true);
+      if (res.ok) pushToast(msg.toasts.htmlExported);
+      else pushToast(res.error || msg.toasts.htmlExportFailed, true);
     } finally {
       setIsExporting(false);
     }
-  }, [activeTab.title, rendered.html, settings, isExporting, pushToast]);
+  }, [activeTab.title, rendered.html, settings, isExporting, pushToast, msg]);
 
   const handleJumpToHeading = useCallback(
     (id: string) => {
@@ -721,6 +754,7 @@ export const App: React.FC = () => {
     >
       {showSidebar && (
         <Sidebar
+          language={settings.language}
           activeTab={settings.leftSidebarTab}
           onSelectTab={(tab) => updateSettings({ leftSidebarTab: tab })}
           folderPath={folderPath}
@@ -772,7 +806,7 @@ export const App: React.FC = () => {
                   onClick={() => setActiveTabId(tab.id)}
                   title={tab.filePath || tab.title}
                 >
-                  {tabDirty && <span className="dirty-dot" title="未保存" />}
+                  {tabDirty && <span className="dirty-dot" title={msg.common.unsaved} />}
                   <span className="doc-tab-title">
                     {tab.title.replace(/\.(md|markdown)$/i, '')}
                   </span>
@@ -780,7 +814,7 @@ export const App: React.FC = () => {
                     type="button"
                     className="tab-close"
                     onClick={(e) => handleCloseTab(tab.id, e)}
-                    title="关闭 (Ctrl+W)"
+                    title={msg.common.closeTabTitle}
                   >
                     <X size={11.5} />
                   </button>
@@ -791,7 +825,7 @@ export const App: React.FC = () => {
               type="button"
               className="tab-add-btn"
               onClick={handleNewBlankTab}
-              title="新建文档 (Ctrl+N)"
+              title={msg.sidebar.newDocTitle}
             >
               <Plus size={13.5} />
             </button>
@@ -800,7 +834,7 @@ export const App: React.FC = () => {
 
         {activeTab.externalConflict !== null && activeTab.externalConflict !== undefined && (
           <div className="conflict-banner">
-            <span>磁盘文件已由外部程序更新。</span>
+            <span>{msg.conflict.message}</span>
             <div className="conflict-actions">
               <button
                 type="button"
@@ -814,10 +848,10 @@ export const App: React.FC = () => {
                         : t
                     )
                   );
-                  pushToast('已重新加载');
+                  pushToast(msg.conflict.reloaded);
                 }}
               >
-                重新加载
+                {msg.conflict.reload}
               </button>
               <button
                 type="button"
@@ -830,7 +864,7 @@ export const App: React.FC = () => {
                   );
                 }}
               >
-                保留本地
+                {msg.conflict.keepLocal}
               </button>
             </div>
           </div>
@@ -839,6 +873,7 @@ export const App: React.FC = () => {
         <div className="stage-body">
           {findOpen && (
             <FindBar
+              language={settings.language}
               query={findQuery}
               matchCount={findMatchCount}
               currentIndex={findIndex}
@@ -866,10 +901,11 @@ export const App: React.FC = () => {
               (settings.viewMode === 'edit' && settings.editorMode === 'wysiwyg' ? (
                 <Suspense
                   fallback={
-                    <div className="rich-editor-loading">正在加载排版编辑器…</div>
+                    <div className="rich-editor-loading">{msg.editor.loadingRichEditor}</div>
                   }
                 >
                   <RichEditorPane
+                    language={settings.language}
                     tabId={activeTab.id}
                     value={activeTab.content}
                     dirPath={activeTab.dirPath}
@@ -881,6 +917,7 @@ export const App: React.FC = () => {
                 </Suspense>
               ) : (
                 <EditorPane
+                  language={settings.language}
                   value={activeTab.content}
                   solo={settings.viewMode === 'edit'}
                   editorMode={settings.editorMode}
@@ -892,6 +929,7 @@ export const App: React.FC = () => {
 
             {showPreview && (
               <PreviewPane
+                language={settings.language}
                 html={rendered.html}
                 toc={rendered.toc}
                 theme={settings.theme}
@@ -915,6 +953,7 @@ export const App: React.FC = () => {
 
           {showOutlineRail && (
             <OutlinePanel
+              language={settings.language}
               toc={rendered.toc}
               activeHeadingId={activeHeadingId}
               onJumpToHeading={handleJumpToHeading}
@@ -923,6 +962,7 @@ export const App: React.FC = () => {
         </div>
 
         <StatusBar
+          language={settings.language}
           tab={activeTab}
           isDirty={isDirty}
           wordCount={rendered.wordCount}
@@ -936,8 +976,8 @@ export const App: React.FC = () => {
         <div className="drop-overlay">
           <div className="drop-card">
             <FileUp size={28} strokeWidth={1.5} style={{ color: 'var(--text-secondary)' }} />
-            <div className="drop-card-title">松开以打开</div>
-            <div className="drop-card-sub">支持单个 Markdown 文件或整个文件夹</div>
+            <div className="drop-card-title">{msg.drop.title}</div>
+            <div className="drop-card-sub">{msg.drop.subtitle}</div>
           </div>
         </div>
       )}

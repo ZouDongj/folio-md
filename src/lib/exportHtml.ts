@@ -87,7 +87,7 @@ export function buildStandaloneHtml(
   `;
 
   return `<!DOCTYPE html>
-<html lang="zh-CN" data-theme="${exportTheme}" data-font="${settings.fontStyle}" data-width="comfortable">
+<html lang="${settings.language || 'en'}" data-theme="${exportTheme}" data-font="${settings.fontStyle}" data-width="comfortable">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
