@@ -1,7 +1,7 @@
 {
   "name": "folio-md",
   "productName": "Folio",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Claude-inspired local Markdown desktop reader & editor",
   "license": "MIT",
   "author": "amber616314-byte",

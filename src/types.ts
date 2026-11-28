@@ -30,6 +30,7 @@ export interface DocTab {
   mtimeMs?: number;
   isWelcome?: boolean;
   externalConflict?: string | null;
+  externalConflictMtimeMs?: number | null;
 }
 
 export interface RecentFile {
@@ -68,8 +69,17 @@ export interface FolioAPI {
   }>;
   writeFile: (
     filePath: string,
-    content: string
-  ) => Promise<{ ok: boolean; filePath?: string; mtimeMs?: number; error?: string }>;
+    content: string,
+    options?: { expectedMtimeMs?: number; force?: boolean }
+  ) => Promise<{
+    ok: boolean;
+    filePath?: string;
+    mtimeMs?: number;
+    conflict?: boolean;
+    diskContent?: string;
+    diskMtimeMs?: number;
+    error?: string;
+  }>;
   saveAsDialog: (
     defaultName: string,
     content: string
@@ -122,6 +132,9 @@ export interface FolioAPI {
 
   setThemeOverlay: (color: string, symbolColor: string) => Promise<void>;
   setLanguage?: (language: Language) => Promise<void>;
+  confirmUnsavedClose?: (titles: string[]) => Promise<'save' | 'discard' | 'cancel'>;
+  confirmOverwriteConflict?: (title: string) => Promise<boolean>;
+  confirmClose?: () => Promise<void>;
   openExternal: (url: string) => Promise<boolean>;
   getInitialPath: () => Promise<string | null>;
   getPathForFile: (file: File) => string;
@@ -133,6 +146,7 @@ export interface FolioAPI {
     cb: (payload: { folderPath: string; tree: FileTreeNode[] }) => void
   ) => () => void;
   onOpenPathFromOS: (cb: (targetPath: string) => void) => () => void;
+  onRequestClose?: (cb: () => void) => () => void;
 }
 
 declare global {

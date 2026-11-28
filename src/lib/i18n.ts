@@ -197,6 +197,7 @@ export interface Messages {
     reload: string;
     reloaded: string;
     keepLocal: string;
+    confirmOverwrite: (title: string) => string;
   };
   drop: {
     title: string;
@@ -404,6 +405,8 @@ const ZH_CN: Messages = {
     reload: '重新加载',
     reloaded: '已重新加载',
     keepLocal: '保留本地',
+    confirmOverwrite: (title) =>
+      `「${title}」在磁盘上已被外部程序修改。继续保存将覆盖外部版本，确定覆盖吗？`,
   },
   drop: {
     title: '松开以打开',
@@ -611,6 +614,8 @@ const EN: Messages = {
     reload: 'Reload',
     reloaded: 'Reloaded from disk',
     keepLocal: 'Keep Local',
+    confirmOverwrite: (title) =>
+      `"${title}" was modified externally on disk. Saving now will overwrite the external changes. Overwrite anyway?`,
   },
   drop: {
     title: 'Drop to open',

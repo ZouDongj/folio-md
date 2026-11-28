@@ -23,6 +23,7 @@ const IGNORED_DIRS = new Set([
 ]);
 
 let mainWindow = null;
+let isQuittingConfirmed = false;
 let fileWatcher = null;
 let watchedFilePath = null;
 let folderWatcher = null;
@@ -30,6 +31,18 @@ let watchedFolderPath = null;
 let selfWriteGuard = new Map(); // filePath -> timestamp
 let pendingInitialPath = extractPathFromArgv(process.argv);
 let currentLanguage = 'en';
+
+const IMAGE_MIME_TYPES = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
+  '.avif': 'image/avif',
+};
 
 const MAIN_STRINGS = {
   'zh-CN': {
@@ -51,6 +64,16 @@ const MAIN_STRINGS = {
     exportPdfTitle: '导出为 PDF 文档',
     pdfFilter: 'PDF 文档',
     exportPdfFailed: '导出 PDF 失败',
+    unsavedCloseTitle: '未保存的更改',
+    unsavedCloseMessage: (count) =>
+      count === 1 ? '当前有 1 篇文档尚未保存，退出前是否保存？' : `当前有 ${count} 篇文档尚未保存，退出前是否保存？`,
+    btnSaveAndClose: '保存并退出',
+    btnDiscardAndClose: '不保存退出',
+    btnCancel: '取消',
+    conflictOverwriteTitle: '外部修改冲突',
+    conflictOverwriteMessage: (name) => `「${name}」在磁盘上已被外部程序修改。`,
+    conflictOverwriteDetail: '继续保存将覆盖磁盘上的外部版本。你可以选择取消，然后在顶部横幅点击「重新加载」查看最新内容。',
+    btnOverwrite: '覆盖磁盘文件',
   },
   en: {
     openFileTitle: 'Open Markdown File',
@@ -71,11 +94,74 @@ const MAIN_STRINGS = {
     exportPdfTitle: 'Export as PDF',
     pdfFilter: 'PDF Document',
     exportPdfFailed: 'Failed to export PDF',
+    unsavedCloseTitle: 'Unsaved Changes',
+    unsavedCloseMessage: (count) =>
+      count === 1
+        ? 'You have 1 unsaved document. Save changes before closing?'
+        : `You have ${count} unsaved documents. Save changes before closing?`,
+    btnSaveAndClose: 'Save & Close',
+    btnDiscardAndClose: "Don't Save",
+    btnCancel: 'Cancel',
+    conflictOverwriteTitle: 'External File Conflict',
+    conflictOverwriteMessage: (name) => `"${name}" was modified externally on disk.`,
+    conflictOverwriteDetail:
+      'Saving now will overwrite the newer version on disk. You can cancel and click Reload in the banner to inspect the external changes.',
+    btnOverwrite: 'Overwrite Disk File',
   },
 };
 
 function getMainStrings() {
   return MAIN_STRINGS[currentLanguage] || MAIN_STRINGS.en;
+}
+
+/**
+ * Convert local folio-file:// and file:/// <img src="..."> URLs in exported HTML
+ * into self-contained Base64 data URIs so the standalone .html file renders images
+ * cleanly on any computer without broken local paths.
+ */
+async function inlineLocalImagesInHtml(html) {
+  const imgSrcRegex = /(<img\b[^>]*?\bsrc=["'])((?:folio-file:\/\/local\?path=|file:\/\/\/?)[^"']+)(["'])/gi;
+  const matches = Array.from(html.matchAll(imgSrcRegex));
+  if (matches.length === 0) return html;
+
+  const replacementCache = new Map();
+
+  for (const m of matches) {
+    const rawUrl = m[2];
+    if (replacementCache.has(rawUrl)) continue;
+
+    let localPath = null;
+    try {
+      if (rawUrl.startsWith('folio-file://local?path=')) {
+        const decodedParam = rawUrl.slice('folio-file://local?path='.length).replace(/&amp;/g, '&');
+        localPath = path.normalize(decodeURIComponent(decodedParam));
+      } else if (/^file:\/\//i.test(rawUrl)) {
+        let p = decodeURIComponent(rawUrl.replace(/^file:\/\//i, ''));
+        if (/^\/[a-zA-Z]:/.test(p)) p = p.slice(1);
+        localPath = path.normalize(p);
+      }
+    } catch {
+      localPath = null;
+    }
+
+    if (!localPath) continue;
+    const ext = path.extname(localPath).toLowerCase();
+    const mime = IMAGE_MIME_TYPES[ext];
+    if (!mime) continue;
+
+    try {
+      const buf = await fs.promises.readFile(localPath);
+      replacementCache.set(rawUrl, `data:${mime};base64,${buf.toString('base64')}`);
+    } catch {
+      // If file is missing or unreadable, leave src unchanged
+    }
+  }
+
+  if (replacementCache.size === 0) return html;
+  return html.replace(imgSrcRegex, (full, prefix, rawUrl, suffix) => {
+    const dataUri = replacementCache.get(rawUrl);
+    return dataUri ? `${prefix}${dataUri}${suffix}` : full;
+  });
 }
 
 const ALLOWED_MEDIA_EXTENSIONS = new Set([
@@ -203,6 +289,7 @@ function stopFolderWatcher() {
 
 function createWindow() {
   Menu.setApplicationMenu(null);
+  isQuittingConfirmed = false;
 
   const iconPath = path.join(__dirname, '..', 'build', 'icon.png');
 
@@ -242,7 +329,15 @@ function createWindow() {
     return { action: 'deny' };
   });
 
+  mainWindow.on('close', (event) => {
+    if (isQuittingConfirmed || !mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.webContents.isCrashed()) return;
+    event.preventDefault();
+    mainWindow.webContents.send('app:request-close');
+  });
+
   mainWindow.on('closed', () => {
+    isQuittingConfirmed = false;
     stopFileWatcher();
     stopFolderWatcher();
     mainWindow = null;
@@ -336,6 +431,51 @@ ipcMain.handle('app:set-language', (_event, language) => {
   }
 });
 
+ipcMain.handle('app:confirm-close', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  isQuittingConfirmed = true;
+  mainWindow.close();
+});
+
+ipcMain.handle('dialog:confirm-unsaved-close', async (_event, titles) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return 'cancel';
+  const t = getMainStrings();
+  const list = Array.isArray(titles) ? titles : [];
+  const detail =
+    list.length > 0
+      ? list.slice(0, 8).map((name) => `• ${name}`).join('\n') + (list.length > 8 ? '\n…' : '')
+      : '';
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    title: t.unsavedCloseTitle,
+    message: t.unsavedCloseMessage(list.length || 1),
+    detail,
+    buttons: [t.btnSaveAndClose, t.btnDiscardAndClose, t.btnCancel],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+  });
+  if (response === 0) return 'save';
+  if (response === 1) return 'discard';
+  return 'cancel';
+});
+
+ipcMain.handle('dialog:confirm-overwrite-conflict', async (_event, title) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const t = getMainStrings();
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    title: t.conflictOverwriteTitle,
+    message: t.conflictOverwriteMessage(String(title || 'document')),
+    detail: t.conflictOverwriteDetail,
+    buttons: [t.btnCancel, t.btnOverwrite],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+  return response === 1;
+});
+
 ipcMain.handle('file:open-dialog', async () => {
   if (!mainWindow) return null;
   const t = getMainStrings();
@@ -370,8 +510,22 @@ ipcMain.handle('file:read', async (_event, filePath) => {
   }
 });
 
-ipcMain.handle('file:write', async (_event, { filePath, content }) => {
+ipcMain.handle('file:write', async (_event, { filePath, content, expectedMtimeMs, force }) => {
   try {
+    if (!force && typeof expectedMtimeMs === 'number' && fs.existsSync(filePath)) {
+      const existingStat = await fs.promises.stat(filePath);
+      if (Math.abs(existingStat.mtimeMs - expectedMtimeMs) > 50) {
+        const diskContent = await fs.promises.readFile(filePath, 'utf-8');
+        if (diskContent !== content) {
+          return {
+            ok: false,
+            conflict: true,
+            diskContent,
+            diskMtimeMs: existingStat.mtimeMs,
+          };
+        }
+      }
+    }
     selfWriteGuard.set(filePath, Date.now());
     await fs.promises.writeFile(filePath, content, 'utf-8');
     const stat = await fs.promises.stat(filePath);
@@ -556,7 +710,8 @@ ipcMain.handle('export:html', async (_event, { html, defaultName }) => {
     return { ok: false, canceled: true };
   }
   try {
-    await fs.promises.writeFile(result.filePath, html, 'utf-8');
+    const standaloneHtml = await inlineLocalImagesInHtml(html);
+    await fs.promises.writeFile(result.filePath, standaloneHtml, 'utf-8');
     return { ok: true, filePath: result.filePath };
   } catch (err) {
     return { ok: false, error: err.message || t.exportHtmlFailed };

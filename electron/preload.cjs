@@ -4,7 +4,8 @@ contextBridge.exposeInMainWorld('folioAPI', {
   // File operations
   openFileDialog: () => ipcRenderer.invoke('file:open-dialog'),
   readFile: (filePath) => ipcRenderer.invoke('file:read', filePath),
-  writeFile: (filePath, content) => ipcRenderer.invoke('file:write', { filePath, content }),
+  writeFile: (filePath, content, options) =>
+    ipcRenderer.invoke('file:write', { filePath, content, ...(options || {}) }),
   saveAsDialog: (defaultName, content) =>
     ipcRenderer.invoke('file:save-as-dialog', { defaultName, content }),
   createFileInFolder: (folderPath, fileName, initialContent) =>
@@ -28,6 +29,9 @@ contextBridge.exposeInMainWorld('folioAPI', {
   setThemeOverlay: (color, symbolColor) =>
     ipcRenderer.invoke('window:set-theme-overlay', { color, symbolColor }),
   setLanguage: (language) => ipcRenderer.invoke('app:set-language', language),
+  confirmUnsavedClose: (titles) => ipcRenderer.invoke('dialog:confirm-unsaved-close', titles),
+  confirmOverwriteConflict: (title) => ipcRenderer.invoke('dialog:confirm-overwrite-conflict', title),
+  confirmClose: () => ipcRenderer.invoke('app:confirm-close'),
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
   getInitialPath: () => ipcRenderer.invoke('app:get-initial-path'),
   getPathForFile: (file) => {
@@ -53,5 +57,10 @@ contextBridge.exposeInMainWorld('folioAPI', {
     const handler = (_event, targetPath) => cb(targetPath);
     ipcRenderer.on('app:open-path', handler);
     return () => ipcRenderer.removeListener('app:open-path', handler);
+  },
+  onRequestClose: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('app:request-close', handler);
+    return () => ipcRenderer.removeListener('app:request-close', handler);
   },
 });

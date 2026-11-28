@@ -1,55 +1,117 @@
 import tokensCss from '../styles/tokens.css?inline';
 import markdownCss from '../styles/markdown.css?inline';
 import katexCss from 'katex/dist/katex.min.css?inline';
-import type { AppSettings } from '../types';
+import { fromBase64 } from './markdown';
+import { getMermaidConfig, loadMermaid } from './mermaidRuntime';
+import type { AppSettings, ThemeId } from '../types';
 
 function escapeTitle(str: string): string {
   return str.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+let exportMermaidCounter = 0;
+
 /**
- * Build a complete, self-contained HTML document from the rendered preview DOM
- * (preserving rendered KaTeX and inline Mermaid SVGs) for HTML or PDF export.
+ * Render any Mermaid diagram blocks that have not yet been rendered to SVG
+ * (e.g., when exporting directly from pure Edit mode where PreviewPane is unmounted).
  */
-export function buildStandaloneHtml(
+async function ensureMermaidRendered(root: HTMLElement, exportTheme: ThemeId): Promise<void> {
+  const unrendered = Array.from(
+    root.querySelectorAll<HTMLElement>('.mermaid-canvas[data-mermaid-b64]')
+  ).filter((el) => !el.querySelector('svg'));
+
+  if (unrendered.length === 0) return;
+
+  const { default: mermaid } = await loadMermaid();
+  mermaid.initialize(getMermaidConfig(exportTheme));
+
+  const runId = ++exportMermaidCounter;
+  for (let i = 0; i < unrendered.length; i++) {
+    const el = unrendered[i];
+    const b64 = el.getAttribute('data-mermaid-b64') || '';
+    const code = fromBase64(b64);
+    try {
+      const { svg } = await mermaid.render(`folio-export-mmd-${runId}-${i}`, code);
+      el.innerHTML = svg;
+    } catch {
+      // Leave graceful fallback if user's diagram syntax is invalid
+    }
+  }
+}
+
+/**
+ * Build a complete, self-contained HTML document regardless of the active view mode
+ * (Read, Split, or pure Edit). Renders any pending Mermaid diagrams off-screen and
+ * prepares local images (file:/// for Electron PDF print, folio-file:// for main-process
+ * Base64 data-URI inlining in standalone HTML export).
+ */
+export async function buildStandaloneHtml(
   previewElement: HTMLElement | null,
   fallbackHtml: string,
   title: string,
   settings: AppSettings,
   forPdf: boolean
-): string {
-  let bodyHtml = fallbackHtml;
+): Promise<string> {
+  // For PDF, default to light print-friendly Claude Light unless user already chose a light theme
+  const exportTheme: ThemeId =
+    forPdf && (settings.theme === 'claude-dark' || settings.theme === 'midnight')
+      ? 'claude-light'
+      : settings.theme;
 
+  let workingRoot: HTMLElement;
   if (previewElement) {
-    const clone = previewElement.cloneNode(true) as HTMLElement;
-    // Strip interactive copy/zoom/width controls for clean publication export
-    clone
-      .querySelectorAll('.code-copy-btn, .mermaid-zoom-btn, .table-width-btn')
-      .forEach((el) => el.remove());
-    // Strip find highlights if any
-    clone.querySelectorAll('mark.folio-find-hit').forEach((mark) => {
-      const parent = mark.parentNode;
-      if (parent) {
-        parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
-      }
-    });
-    // Rewrite folio-file:// URLs to file:/// so standalone HTML / PDF print window can load local images
-    clone.querySelectorAll('img').forEach((img) => {
+    workingRoot = previewElement.cloneNode(true) as HTMLElement;
+  } else {
+    workingRoot = document.createElement('article');
+    workingRoot.innerHTML = fallbackHtml;
+  }
+
+  // Ensure task-list checkboxes carry clean checked attributes for static HTML / PDF rendering
+  workingRoot.querySelectorAll<HTMLInputElement>('input.task-list-item-checkbox').forEach((cb) => {
+    const isChecked = cb.checked || cb.getAttribute('data-checked') === 'true' || cb.hasAttribute('checked');
+    cb.type = 'checkbox';
+    if (isChecked) {
+      cb.setAttribute('checked', 'checked');
+      cb.classList.add('is-checked');
+    } else {
+      cb.removeAttribute('checked');
+      cb.classList.remove('is-checked');
+    }
+  });
+
+  // Render Mermaid diagrams if PreviewPane was unmounted (Edit mode) or still rendering
+  await ensureMermaidRendered(workingRoot, exportTheme);
+
+  // Strip interactive copy/zoom/width controls for clean publication export
+  workingRoot
+    .querySelectorAll('.code-copy-btn, .mermaid-zoom-btn, .table-width-btn')
+    .forEach((el) => el.remove());
+
+  // Strip find highlights if any
+  workingRoot.querySelectorAll('mark.folio-find-hit').forEach((mark) => {
+    const parent = mark.parentNode;
+    if (parent) {
+      parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
+    }
+  });
+
+  // Rewrite folio-file:// URLs to file:/// for PDF printing;
+  // for standalone HTML, Electron main process replaces both folio-file:// and file:/// with embedded Base64 data URIs.
+  if (forPdf) {
+    workingRoot.querySelectorAll('img').forEach((img) => {
       const src = img.getAttribute('src') || '';
       if (src.startsWith('folio-file://local?path=')) {
         const decoded = decodeURIComponent(src.slice('folio-file://local?path='.length));
         const normalized = decoded.replace(/\\/g, '/');
-        img.setAttribute('src', normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`);
+        img.setAttribute(
+          'src',
+          normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`
+        );
       }
     });
-    bodyHtml = clone.innerHTML;
   }
 
-  // For PDF, default to light print-friendly Claude Light unless user explicitly wants dark;
-  // keeping current theme with printBackground:true looks faithful to what the user sees!
-  const exportTheme = forPdf && (settings.theme === 'claude-dark' || settings.theme === 'midnight')
-    ? 'claude-light'
-    : settings.theme;
+  const bodyHtml = workingRoot.innerHTML;
 
   const extraExportCss = `
     html, body {

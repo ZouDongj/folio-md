@@ -145,6 +145,9 @@ export const App: React.FC = () => {
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const previewArticleRef = useRef<HTMLElement>(null);
   const dragCounterRef = useRef(0);
+  const tabsRef = useRef<DocTab[]>(tabs);
+  tabsRef.current = tabs;
+  const closingInProgressRef = useRef(false);
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) || tabs[0],
@@ -350,9 +353,16 @@ export const App: React.FC = () => {
           if (tab.content === content) return tab;
           const tabDirty = tab.content !== tab.savedContent;
           if (!tabDirty) {
-            return { ...tab, content, savedContent: content, mtimeMs, externalConflict: null };
+            return {
+              ...tab,
+              content,
+              savedContent: content,
+              mtimeMs,
+              externalConflict: null,
+              externalConflictMtimeMs: null,
+            };
           }
-          return { ...tab, externalConflict: content };
+          return { ...tab, externalConflict: content, externalConflictMtimeMs: mtimeMs };
         })
       );
     });
@@ -488,58 +498,166 @@ export const App: React.FC = () => {
     [activeTab.id]
   );
 
-  const handleSaveAs = useCallback(async () => {
-    if (!window.folioAPI) return;
-    const defaultName = activeTab.title.endsWith('.md')
-      ? activeTab.title
-      : `${activeTab.title}.md`;
-    const res = await window.folioAPI.saveAsDialog(defaultName, activeTab.content);
-    if (res.canceled) return;
-    if (!res.ok || !res.filePath) {
-      pushToast(res.error || msg.toasts.saveFailed, true);
-      return;
-    }
+  const confirmOverwrite = useCallback(
+    async (title: string): Promise<boolean> => {
+      if (window.folioAPI?.confirmOverwriteConflict) {
+        return window.folioAPI.confirmOverwriteConflict(title);
+      }
+      return window.confirm(msg.conflict.confirmOverwrite(title));
+    },
+    [msg]
+  );
 
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.id === activeTab.id
-          ? {
-              ...t,
-              title: res.name || t.title,
-              filePath: res.filePath!,
-              dirPath: res.dir || null,
-              savedContent: activeTab.content,
-              mtimeMs: res.mtimeMs,
-              isWelcome: false,
-              externalConflict: null,
-            }
-          : t
-      )
-    );
-    recordRecentFile(res.filePath, res.name || defaultName);
-    pushToast(msg.toasts.savedFile(res.name || defaultName));
-  }, [activeTab, recordRecentFile, pushToast, msg]);
+  const saveTabAs = useCallback(
+    async (targetTab: DocTab): Promise<boolean> => {
+      if (!window.folioAPI) return false;
+      const defaultName = targetTab.title.endsWith('.md')
+        ? targetTab.title
+        : `${targetTab.title}.md`;
+      const res = await window.folioAPI.saveAsDialog(defaultName, targetTab.content);
+      if (res.canceled) return false;
+      if (!res.ok || !res.filePath) {
+        pushToast(res.error || msg.toasts.saveFailed, true);
+        return false;
+      }
+
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === targetTab.id
+            ? {
+                ...t,
+                title: res.name || t.title,
+                filePath: res.filePath!,
+                dirPath: res.dir || null,
+                savedContent: targetTab.content,
+                mtimeMs: res.mtimeMs,
+                isWelcome: false,
+                externalConflict: null,
+              }
+            : t
+        )
+      );
+      recordRecentFile(res.filePath, res.name || defaultName);
+      pushToast(msg.toasts.savedFile(res.name || defaultName));
+      return true;
+    },
+    [recordRecentFile, pushToast, msg]
+  );
+
+  const saveTab = useCallback(
+    async (targetTab: DocTab): Promise<boolean> => {
+      if (!window.folioAPI) return false;
+      if (!targetTab.filePath) {
+        return saveTabAs(targetTab);
+      }
+
+      let forceWrite = false;
+      if (targetTab.externalConflict !== null && targetTab.externalConflict !== undefined) {
+        const ok = await confirmOverwrite(targetTab.title);
+        if (!ok) return false;
+        forceWrite = true;
+      }
+
+      let res = await window.folioAPI.writeFile(targetTab.filePath, targetTab.content, {
+        expectedMtimeMs: targetTab.mtimeMs,
+        force: forceWrite,
+      });
+
+      if (res.conflict) {
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === targetTab.id
+              ? {
+                  ...t,
+                  externalConflict: res.diskContent ?? t.externalConflict,
+                  externalConflictMtimeMs: res.diskMtimeMs ?? t.externalConflictMtimeMs,
+                }
+              : t
+          )
+        );
+        const ok = await confirmOverwrite(targetTab.title);
+        if (!ok) return false;
+        res = await window.folioAPI.writeFile(targetTab.filePath, targetTab.content, {
+          force: true,
+        });
+      }
+
+      if (!res.ok) {
+        pushToast(res.error || msg.toasts.saveFailed, true);
+        return false;
+      }
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === targetTab.id
+            ? { ...t, savedContent: targetTab.content, mtimeMs: res.mtimeMs, externalConflict: null }
+            : t
+        )
+      );
+      pushToast(msg.toasts.savedFile(targetTab.title));
+      return true;
+    },
+    [saveTabAs, confirmOverwrite, pushToast, msg]
+  );
+
+  const handleSaveAs = useCallback(async () => {
+    await saveTabAs(activeTab);
+  }, [activeTab, saveTabAs]);
 
   const handleSave = useCallback(async () => {
-    if (!window.folioAPI) return;
-    if (!activeTab.filePath) {
-      await handleSaveAs();
-      return;
-    }
-    const res = await window.folioAPI.writeFile(activeTab.filePath, activeTab.content);
-    if (!res.ok) {
-      pushToast(res.error || msg.toasts.saveFailed, true);
-      return;
-    }
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.id === activeTab.id
-          ? { ...t, savedContent: activeTab.content, mtimeMs: res.mtimeMs, externalConflict: null }
-          : t
-      )
-    );
-    pushToast(msg.toasts.savedFile(activeTab.title));
-  }, [activeTab, handleSaveAs, pushToast, msg]);
+    await saveTab(activeTab);
+  }, [activeTab, saveTab]);
+
+  // Guard main window close against losing unsaved changes
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (window.folioAPI?.onRequestClose) return; // Handled via native Electron close dialog
+      const hasDirty = tabsRef.current.some((t) => t.content !== t.savedContent);
+      if (hasDirty) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+
+    const unsubClose = window.folioAPI?.onRequestClose?.(async () => {
+      if (closingInProgressRef.current) return;
+      closingInProgressRef.current = true;
+      try {
+        const dirtyTabs = tabsRef.current.filter((t) => t.content !== t.savedContent);
+        if (dirtyTabs.length === 0) {
+          await window.folioAPI?.confirmClose?.();
+          return;
+        }
+
+        const choice = window.folioAPI?.confirmUnsavedClose
+          ? await window.folioAPI.confirmUnsavedClose(dirtyTabs.map((t) => t.title))
+          : window.confirm(msg.toasts.confirmCloseUnsaved(dirtyTabs[0].title))
+            ? 'discard'
+            : 'cancel';
+
+        if (choice === 'cancel') return;
+        if (choice === 'discard') {
+          await window.folioAPI?.confirmClose?.();
+          return;
+        }
+
+        // choice === 'save': save every dirty tab in order; abort close if any save is canceled or fails
+        for (const tab of dirtyTabs) {
+          setActiveTabId(tab.id);
+          const saved = await saveTab(tab);
+          if (!saved) return;
+        }
+        await window.folioAPI?.confirmClose?.();
+      } finally {
+        closingInProgressRef.current = false;
+      }
+    });
+
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      unsubClose?.();
+    };
+  }, [saveTab, msg]);
 
   const handleExportPdf = useCallback(async () => {
     if (!window.folioAPI || isExporting) return;
@@ -547,9 +665,12 @@ export const App: React.FC = () => {
     try {
       const { buildStandaloneHtml } = await import('../lib/exportHtml');
       const baseName = activeTab.title.replace(/\.(md|markdown|mdx|txt)$/i, '');
-      const html = buildStandaloneHtml(
+      const freshHtml = previewArticleRef.current
+        ? rendered.html
+        : renderMarkdown(activeTab.content, activeTab.dirPath, settings.language).html;
+      const html = await buildStandaloneHtml(
         previewArticleRef.current,
-        rendered.html,
+        freshHtml,
         baseName,
         settings,
         true
@@ -561,7 +682,7 @@ export const App: React.FC = () => {
     } finally {
       setIsExporting(false);
     }
-  }, [activeTab.title, rendered.html, settings, isExporting, pushToast, msg]);
+  }, [activeTab.title, activeTab.content, activeTab.dirPath, rendered.html, settings, isExporting, pushToast, msg]);
 
   const handleExportHtml = useCallback(async () => {
     if (!window.folioAPI || isExporting) return;
@@ -569,9 +690,12 @@ export const App: React.FC = () => {
     try {
       const { buildStandaloneHtml } = await import('../lib/exportHtml');
       const baseName = activeTab.title.replace(/\.(md|markdown|mdx|txt)$/i, '');
-      const html = buildStandaloneHtml(
+      const freshHtml = previewArticleRef.current
+        ? rendered.html
+        : renderMarkdown(activeTab.content, activeTab.dirPath, settings.language).html;
+      const html = await buildStandaloneHtml(
         previewArticleRef.current,
-        rendered.html,
+        freshHtml,
         baseName,
         settings,
         false
@@ -583,7 +707,7 @@ export const App: React.FC = () => {
     } finally {
       setIsExporting(false);
     }
-  }, [activeTab.title, rendered.html, settings, isExporting, pushToast, msg]);
+  }, [activeTab.title, activeTab.content, activeTab.dirPath, rendered.html, settings, isExporting, pushToast, msg]);
 
   const handleJumpToHeading = useCallback(
     (id: string) => {
@@ -841,10 +965,18 @@ export const App: React.FC = () => {
                 className="icon-btn primary"
                 onClick={() => {
                   const latest = activeTab.externalConflict!;
+                  const latestMtime = activeTab.externalConflictMtimeMs ?? activeTab.mtimeMs;
                   setTabs((prev) =>
                     prev.map((t) =>
                       t.id === activeTab.id
-                        ? { ...t, content: latest, savedContent: latest, externalConflict: null }
+                        ? {
+                            ...t,
+                            content: latest,
+                            savedContent: latest,
+                            mtimeMs: latestMtime,
+                            externalConflict: null,
+                            externalConflictMtimeMs: null,
+                          }
                         : t
                     )
                   );
