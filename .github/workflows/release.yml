@@ -30,7 +30,9 @@ jobs:
         run: npm run typecheck
 
       - name: Build Windows NSIS installer
-        run: npm run dist:setup
+        run: |
+          npm run build:web
+          npx electron-builder --win nsis --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
 
