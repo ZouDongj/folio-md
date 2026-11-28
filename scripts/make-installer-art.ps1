@@ -4,10 +4,9 @@ Add-Type -AssemblyName System.Drawing
 
 $root = Split-Path -Parent $PSScriptRoot
 $iconPath = Join-Path $root "build\icon.png"
-$sidebarOut = Join-Path $root "build\installerSidebar.bmp"
+$sidebarEnOut = Join-Path $root "build\installerSidebar.bmp"
+$sidebarZhOut = Join-Path $root "build\installerSidebar-zh.bmp"
 $headerOut = Join-Path $root "build\installerHeader.bmp"
-$sidebarPreview = Join-Path $root "build\installerSidebar.png"
-$headerPreview = Join-Path $root "build\installerHeader.png"
 
 if (-not (Test-Path -LiteralPath $iconPath)) {
   Write-Error "Missing build/icon.png"
@@ -23,12 +22,7 @@ function Save-Bmp24([System.Drawing.Bitmap]$src, [string]$outPath) {
   $bmp24.Dispose()
 }
 
-$iconImg = [System.Drawing.Image]::FromFile($iconPath)
-
-try {
-  # =====================================================================
-  # 1. Installer Sidebar (164 x 314, rendered at 2x then high-quality downsampled)
-  # =====================================================================
+function Render-Sidebar([System.Drawing.Image]$iconImg, [string]$outPath, [bool]$isChinese) {
   $sw = 164; $sh = 314; $scale = 2
   $hiSide = New-Object System.Drawing.Bitmap(($sw * $scale), ($sh * $scale), [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
   $g = [System.Drawing.Graphics]::FromImage($hiSide)
@@ -37,7 +31,7 @@ try {
   $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
   $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
 
-  # Warm archival paper vertical gradient (#FAF8F3 -> #EFECE2)
+  # Warm archival paper vertical gradient (#FAF8F3 -> #EEEADF)
   $bgRect = New-Object System.Drawing.Rectangle(0, 0, ($sw * $scale), ($sh * $scale))
   $bgBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
     $bgRect,
@@ -52,12 +46,12 @@ try {
   $accentBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(201, 100, 66))
   $g.FillRectangle($accentBrush, 0, 0, ($sw * $scale), (4 * $scale))
 
-  # Subtle editorial page frame inset lines for quiet archival texture
+  # Subtle editorial page frame inset lines
   $framePen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(22, 20, 20, 19), (1 * $scale))
   $g.DrawRectangle($framePen, (12 * $scale), (16 * $scale), (($sw - 24) * $scale), (($sh - 32) * $scale))
   $framePen.Dispose()
 
-  # Right edge crisp 1px separator meeting the wizard pane
+  # Right edge crisp 1px separator
   $sepPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(218, 212, 198), (1 * $scale))
   $g.DrawLine($sepPen, (($sw * $scale) - 1), 0, (($sw * $scale) - 1), ($sh * $scale))
   $sepPen.Dispose()
@@ -73,10 +67,10 @@ try {
   $iconY = 66 * $scale
   $g.DrawImage($iconImg, $iconX, $iconY, $iconSize, $iconSize)
 
-  # Serif wordmark "Folio"
   $centerFmt = New-Object System.Drawing.StringFormat
   $centerFmt.Alignment = [System.Drawing.StringAlignment]::Center
 
+  # Serif wordmark "Folio"
   $titleFont = New-Object System.Drawing.Font("Georgia", (21 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
   $titleBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(20, 20, 19))
   $g.DrawString("Folio", $titleFont, $titleBrush, ($sw * $scale / 2.0), (150 * $scale), $centerFmt)
@@ -87,24 +81,35 @@ try {
   $g.FillRectangle($accentBrush, (70 * $scale), (186 * $scale), (24 * $scale), (2 * $scale))
   $accentBrush.Dispose()
 
-  # Chinese editorial tagline
-  $subFont = New-Object System.Drawing.Font("Microsoft YaHei UI", (11.5 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
   $subBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(104, 101, 94))
-  $g.DrawString("安静阅读 · 专注书写", $subFont, $subBrush, ($sw * $scale / 2.0), (199 * $scale), $centerFmt)
-  $subFont.Dispose()
-  $subBrush.Dispose()
-
-  # Quiet bottom caption
-  $metaFont = New-Object System.Drawing.Font("Segoe UI", (9.5 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
   $metaBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(148, 143, 134))
-  $g.DrawString("Local Markdown Studio", $metaFont, $metaBrush, ($sw * $scale / 2.0), (264 * $scale), $centerFmt)
-  $g.DrawString("v1.0.0", $metaFont, $metaBrush, ($sw * $scale / 2.0), (279 * $scale), $centerFmt)
-  $metaFont.Dispose()
+
+  if ($isChinese) {
+    $subFont = New-Object System.Drawing.Font("Microsoft YaHei UI", (11.5 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+    $g.DrawString("安静阅读 · 专注书写", $subFont, $subBrush, ($sw * $scale / 2.0), (200 * $scale), $centerFmt)
+    $subFont.Dispose()
+
+    $metaFont = New-Object System.Drawing.Font("Microsoft YaHei UI", (9.5 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+    $g.DrawString("本地优先 Markdown 工具", $metaFont, $metaBrush, ($sw * $scale / 2.0), (263 * $scale), $centerFmt)
+    $g.DrawString("MIT 开源免费", $metaFont, $metaBrush, ($sw * $scale / 2.0), (279 * $scale), $centerFmt)
+    $metaFont.Dispose()
+  } else {
+    $subFont = New-Object System.Drawing.Font("Georgia", (11.5 * $scale), [System.Drawing.FontStyle]::Italic, [System.Drawing.GraphicsUnit]::Pixel)
+    $g.DrawString("Quiet reading.", $subFont, $subBrush, ($sw * $scale / 2.0), (198 * $scale), $centerFmt)
+    $g.DrawString("Focused writing.", $subFont, $subBrush, ($sw * $scale / 2.0), (215 * $scale), $centerFmt)
+    $subFont.Dispose()
+
+    $metaFont = New-Object System.Drawing.Font("Segoe UI", (9.5 * $scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+    $g.DrawString("Local Markdown Studio", $metaFont, $metaBrush, ($sw * $scale / 2.0), (264 * $scale), $centerFmt)
+    $g.DrawString("Open Source · MIT", $metaFont, $metaBrush, ($sw * $scale / 2.0), (279 * $scale), $centerFmt)
+    $metaFont.Dispose()
+  }
+
+  $subBrush.Dispose()
   $metaBrush.Dispose()
   $centerFmt.Dispose()
   $g.Dispose()
 
-  # Downsample cleanly to exact 164 x 314
   $finalSide = New-Object System.Drawing.Bitmap($sw, $sh, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
   $gs = [System.Drawing.Graphics]::FromImage($finalSide)
   $gs.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
@@ -114,13 +119,18 @@ try {
   $gs.Dispose()
   $hiSide.Dispose()
 
-  Save-Bmp24 $finalSide $sidebarOut
+  Save-Bmp24 $finalSide $outPath
   $finalSide.Dispose()
+}
 
-  # =====================================================================
-  # 2. Installer Header (150 x 57, rendered at 2x then high-quality downsampled)
-  # =====================================================================
-  $hw = 150; $hh = 57
+$iconImg = [System.Drawing.Image]::FromFile($iconPath)
+
+try {
+  Render-Sidebar $iconImg $sidebarEnOut $false
+  Render-Sidebar $iconImg $sidebarZhOut $true
+
+  # Installer Header (150 x 57)
+  $hw = 150; $hh = 57; $scale = 2
   $hiHead = New-Object System.Drawing.Bitmap(($hw * $scale), ($hh * $scale), [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
   $gh = [System.Drawing.Graphics]::FromImage($hiHead)
   $gh.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
@@ -128,10 +138,7 @@ try {
   $gh.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
   $gh.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
 
-  # Pure white background seamlessly blending into MUI2 header strip (no partial top rule)
   $gh.Clear([System.Drawing.Color]::White)
-
-  # Crisp Folio icon + serif wordmark right-aligned with breathing room
   $hIconSize = 32 * $scale
   $gh.DrawImage($iconImg, (44 * $scale), (12 * $scale), $hIconSize, $hIconSize)
 
@@ -154,7 +161,7 @@ try {
   Save-Bmp24 $finalHead $headerOut
   $finalHead.Dispose()
 
-  Write-Host "Generated installerSidebar.bmp (164x314) and installerHeader.bmp (150x57)"
+  Write-Host "Generated installerSidebar.bmp (EN), installerSidebar-zh.bmp (ZH), and installerHeader.bmp"
 } finally {
   $iconImg.Dispose()
 }

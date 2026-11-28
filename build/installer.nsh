@@ -7,6 +7,7 @@
   Var ChkAssocTxt
   Var OptAssocMd
   Var OptAssocTxt
+  Var FolioZhSidebarHandle
 
   ; Bilingual installer strings (1033 = English, 2052 = Simplified Chinese)
   LangString FOLIO_WELCOME_TITLE 1033 "Welcome to Folio Setup"
@@ -59,18 +60,66 @@
   !ifndef BUILD_UNINSTALLER
     StrCpy $OptAssocMd "1"
     StrCpy $OptAssocTxt "0"
+    StrCpy $FolioZhSidebarHandle "0"
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\sidebar-zh.bmp" "${BUILD_RESOURCES_DIR}\installerSidebar-zh.bmp"
   !endif
 !macroend
 
 !macro customWelcomePage
   !ifndef BUILD_UNINSTALLER
+    !define MUI_PAGE_CUSTOMFUNCTION_SHOW FolioShowWelcomeSidebar
     !define MUI_WELCOMEPAGE_TITLE "$(FOLIO_WELCOME_TITLE)"
     !define MUI_WELCOMEPAGE_TEXT "$(FOLIO_WELCOME_TEXT)"
     !insertmacro MUI_PAGE_WELCOME
 
+    Function FolioShowWelcomeSidebar
+      ${If} $LANGUAGE == 2052
+        ${If} $FolioZhSidebarHandle == 0
+          System::Call 'user32::LoadImage(p 0, t "$PLUGINSDIR\sidebar-zh.bmp", i 0, i 0, i 0, i 0x0010) p.s'
+          Pop $FolioZhSidebarHandle
+        ${EndIf}
+        ${If} $FolioZhSidebarHandle != 0
+          SendMessage $mui.WelcomePage.Image 0x0172 0 $FolioZhSidebarHandle
+        ${EndIf}
+      ${EndIf}
+    FunctionEnd
+  !endif
+!macroend
+
+!macro customFinishPage
+  !ifndef BUILD_UNINSTALLER
+    !ifndef HIDE_RUN_AFTER_FINISH
+      Function StartApp
+        ${if} ${isUpdated}
+          StrCpy $1 "--updated"
+        ${else}
+          StrCpy $1 ""
+        ${endif}
+        ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"
+      FunctionEnd
+
+      !define MUI_FINISHPAGE_RUN
+      !define MUI_FINISHPAGE_RUN_FUNCTION "StartApp"
+    !endif
+
+    !define MUI_PAGE_CUSTOMFUNCTION_SHOW FolioShowFinishSidebar
     !define MUI_FINISHPAGE_TITLE "$(FOLIO_FINISH_TITLE)"
     !define MUI_FINISHPAGE_TEXT "$(FOLIO_FINISH_TEXT)"
     !define MUI_FINISHPAGE_RUN_TEXT "$(FOLIO_FINISH_RUN)"
+    !insertmacro MUI_PAGE_FINISH
+
+    Function FolioShowFinishSidebar
+      ${If} $LANGUAGE == 2052
+        ${If} $FolioZhSidebarHandle == 0
+          System::Call 'user32::LoadImage(p 0, t "$PLUGINSDIR\sidebar-zh.bmp", i 0, i 0, i 0, i 0x0010) p.s'
+          Pop $FolioZhSidebarHandle
+        ${EndIf}
+        ${If} $FolioZhSidebarHandle != 0
+          SendMessage $mui.FinishPage.Image 0x0172 0 $FolioZhSidebarHandle
+        ${EndIf}
+      ${EndIf}
+    FunctionEnd
   !endif
 !macroend
 

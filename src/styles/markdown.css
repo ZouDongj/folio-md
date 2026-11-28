@@ -496,6 +496,13 @@
   word-break: break-word;
 }
 
+.md-body .table-scroll.is-wide-table td,
+.md-body .table-scroll.is-compact-override td,
+.md-body .table-scroll.is-many-cols td {
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
 .md-body tbody tr:last-child td {
   border-bottom-color: var(--border-strong);
 }
@@ -515,7 +522,7 @@
 }
 
 .md-body .table-scroll.has-hscroll tbody tr:hover td:first-child {
-  background: color-mix(in srgb, var(--bg-canvas) 92%, var(--text-primary) 4%);
+  background: color-mix(in srgb, var(--bg-canvas) 96%, var(--text-primary) 4%);
 }
 
 /* Images */

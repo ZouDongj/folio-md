@@ -286,13 +286,69 @@ function createMarkdownSerializer(): TurndownService {
 const markdownSerializer = createMarkdownSerializer();
 
 /**
+ * Extracts leading YAML frontmatter (`---\n...\n---`) so WYSIWYG editing only parses
+ * the Markdown body and preserves the exact frontmatter bytes untouched on save.
+ */
+export function splitYamlFrontmatter(source: string): { frontmatter: string; body: string } {
+  const match = source.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n)*/);
+  if (!match) return { frontmatter: '', body: source };
+  const inner = match[1];
+  // Guard against matching a horizontal rule block that isn't YAML frontmatter
+  if (!/^[ \t]*[A-Za-z0-9_.-]+[ \t]*:/m.test(inner)) {
+    return { frontmatter: '', body: source };
+  }
+  return {
+    frontmatter: match[0],
+    body: source.slice(match[0].length),
+  };
+}
+
+/**
+ * Collapses runs of 3+ consecutive newlines into 2 newlines ONLY outside fenced code blocks,
+ * preserving intentional blank lines inside Python triple-quoted strings, heredocs, etc.
+ */
+function collapseBlankLinesOutsideFences(md: string): string {
+  const lines = md.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  let fenceChar = '';
+  let fenceLen = 0;
+  let blankRun = 0;
+
+  for (const line of lines) {
+    const trimmed = line.trimStart();
+    if (!fenceChar) {
+      const openMatch = trimmed.match(/^(`{3,}|~{3,})/);
+      if (openMatch) {
+        fenceChar = openMatch[1][0];
+        fenceLen = openMatch[1].length;
+        blankRun = 0;
+        out.push(line);
+        continue;
+      }
+      if (line.trim() === '') {
+        blankRun += 1;
+        if (blankRun <= 1) out.push('');
+      } else {
+        blankRun = 0;
+        out.push(line);
+      }
+    } else {
+      out.push(line);
+      const closeMatch = trimmed.match(/^(`{3,}|~{3,})[ \t]*$/);
+      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+    }
+  }
+  return out.join('\n');
+}
+
+/**
  * Serializes TipTap's editor HTML cleanly back into standard GFM Markdown.
  */
 export function editorHtmlToMarkdown(html: string): string {
   const md = markdownSerializer.turndown(html);
-  return md
-    .replace(/\r\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trimEnd()
-    .concat(md.trim() ? '\n' : '');
+  const normalized = collapseBlankLinesOutsideFences(md).trimEnd();
+  return normalized ? `${normalized}\n` : '';
 }

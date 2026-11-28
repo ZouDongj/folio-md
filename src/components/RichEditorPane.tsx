@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { EditorContent, Extension, useEditor } from '@tiptap/react';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { DOMParser as ProseMirrorDOMParser } from '@tiptap/pm/model';
+import { EditorState, Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import StarterKit from '@tiptap/starter-kit';
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
@@ -33,7 +34,11 @@ import {
 } from 'lucide-react';
 import { getMessages } from '../lib/i18n';
 import { SAFE_URI_REGEXP } from '../lib/markdown';
-import { editorHtmlToMarkdown, markdownToEditorHtml } from '../lib/wysiwygMarkdown';
+import {
+  editorHtmlToMarkdown,
+  markdownToEditorHtml,
+  splitYamlFrontmatter,
+} from '../lib/wysiwygMarkdown';
 import type { EditorMode, Language } from '../types';
 
 interface FindState {
@@ -41,8 +46,46 @@ interface FindState {
   index: number;
 }
 
+interface CachedTabEditorState {
+  state: EditorState;
+  markdown: string;
+  frontmatter: string;
+}
+
+// Per-tab ProseMirror EditorState cache preserving isolated undo/redo history across tab switches
+const tabEditorStateCache = new Map<string, CachedTabEditorState>();
+
+export function clearRichEditorTabState(tabId: string): void {
+  tabEditorStateCache.delete(tabId);
+}
+
 const findHighlightKey = new PluginKey('folioFindHighlight');
 
+/**
+ * Normalizes a link entered in the toolbar without turning relative document paths
+ * like `beta.md` or `./docs/ch2.md` into `https://beta.md`.
+ */
+function normalizeLinkHref(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^(?:https?:|mailto:|tel:|#|\/|\.\.?\/)/i.test(trimmed)) return trimmed;
+  if (
+    /\.(?:md|markdown|mdown|mkd|mdx|txt|html?|pdf|png|jpe?g|gif|webp|svg)(?:[?#].*)?$/i.test(
+      trimmed
+    )
+  ) {
+    return trimmed;
+  }
+  if (/^(?:www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?:[/:?#]|$)/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
+
+/**
+ * Finds all case-insensitive phrase matches across formatting boundaries (e.g. `alpha **beta**`)
+ * by concatenating each textblock's inline text and mapping character offsets to exact ProseMirror positions.
+ */
 function collectDocMatches(
   doc: Parameters<typeof DecorationSet.create>[0],
   rawQuery: string
@@ -50,15 +93,42 @@ function collectDocMatches(
   const q = rawQuery.trim().toLowerCase();
   if (!q) return [];
   const matches: Array<{ from: number; to: number }> = [];
+
   doc.descendants((node, pos) => {
-    if (!node.isText || !node.text) return;
-    const lower = node.text.toLowerCase();
+    if (!node.isTextblock) return;
+
+    let blockText = '';
+    const posMap: number[] = [];
+    let offset = pos + 1;
+
+    node.forEach((child) => {
+      if (child.isText && child.text) {
+        for (let i = 0; i < child.text.length; i++) {
+          blockText += child.text[i];
+          posMap.push(offset + i);
+        }
+      } else {
+        // Non-text inline leaf (e.g. hardBreak or inline image) acts as a boundary separator
+        blockText += '\u0000';
+        posMap.push(offset);
+      }
+      offset += child.nodeSize;
+    });
+
+    const lower = blockText.toLowerCase();
     let idx = lower.indexOf(q);
     while (idx !== -1) {
-      matches.push({ from: pos + idx, to: pos + idx + q.length });
+      const from = posMap[idx];
+      const to = posMap[idx + q.length - 1] + 1;
+      if (from !== undefined && to !== undefined && to > from) {
+        matches.push({ from, to });
+      }
       idx = lower.indexOf(q, idx + q.length);
     }
+
+    return false;
   });
+
   return matches;
 }
 
@@ -157,7 +227,9 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
   onChange,
 }) => {
   const msg = getMessages(language);
+  const initialSplit = splitYamlFrontmatter(value);
   const lastTabIdRef = useRef<string>(tabId);
+  const frontmatterRef = useRef<string>(initialSplit.frontmatter);
   const lastEmittedRef = useRef<string>(value);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -166,6 +238,7 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
   const findStateRef = useRef<FindState>({ query: findQuery, index: findIndex });
   findStateRef.current = { query: findQuery, index: findIndex };
   const findExtensionRef = useRef(createFindHighlightExtension(findStateRef));
+  const [, forceToolbarSync] = useState(0);
 
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
@@ -202,7 +275,7 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       }),
       findExtensionRef.current,
     ],
-    content: markdownToEditorHtml(value, dirPath),
+    content: markdownToEditorHtml(initialSplit.body, dirPath),
     editorProps: {
       attributes: {
         class: 'md-body rich-editor-prosemirror',
@@ -210,13 +283,41 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       },
     },
     onUpdate: ({ editor: ed }) => {
-      const nextMd = editorHtmlToMarkdown(ed.getHTML());
+      const bodyMd = editorHtmlToMarkdown(ed.getHTML());
+      const nextMd = frontmatterRef.current ? `${frontmatterRef.current}${bodyMd}` : bodyMd;
+      tabEditorStateCache.set(lastTabIdRef.current, {
+        state: ed.state,
+        markdown: nextMd,
+        frontmatter: frontmatterRef.current,
+      });
       if (nextMd !== lastEmittedRef.current) {
         lastEmittedRef.current = nextMd;
         onChangeRef.current(nextMd);
       }
     },
   });
+
+  // Restore cached per-tab EditorState on initial mount (e.g. after switching Edit -> Read -> Edit)
+  useEffect(() => {
+    if (!editor) return;
+    const cached = tabEditorStateCache.get(tabId);
+    if (cached && cached.markdown === value) {
+      frontmatterRef.current = cached.frontmatter;
+      lastEmittedRef.current = cached.markdown;
+      editor.view.updateState(cached.state);
+      forceToolbarSync((v) => v + 1);
+    }
+    return () => {
+      if (!editor.isDestroyed) {
+        tabEditorStateCache.set(lastTabIdRef.current, {
+          state: editor.state,
+          markdown: lastEmittedRef.current,
+          frontmatter: frontmatterRef.current,
+        });
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor]);
 
   // Refresh find highlights, match count, and smooth-scroll to active hit in WYSIWYG mode
   useEffect(() => {
@@ -239,7 +340,7 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
         }
       });
     }
-  }, [editor, findQuery, findIndex, value, onFindMatchCount]);
+  }, [editor, findQuery, findIndex, value, tabId, onFindMatchCount]);
 
   // Refresh placeholder decoration if UI language changes while editor is open
   useEffect(() => {
@@ -247,16 +348,55 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
     editor.view.dispatch(editor.state.tr);
   }, [editor, language]);
 
-  // Sync external document updates or tab switches without firing false onUpdate / dirty state
+  // Swap isolated per-tab EditorState on tab switch or rebuild fresh EditorState on external reload
   useEffect(() => {
     if (!editor) return;
-    if (tabId === lastTabIdRef.current && value === lastEmittedRef.current) {
+    const prevTabId = lastTabIdRef.current;
+    if (tabId === prevTabId && value === lastEmittedRef.current) {
       return;
     }
+
+    // Save outgoing tab's EditorState (preserving its undo/redo stack & cursor)
+    if (tabId !== prevTabId) {
+      tabEditorStateCache.set(prevTabId, {
+        state: editor.state,
+        markdown: lastEmittedRef.current,
+        frontmatter: frontmatterRef.current,
+      });
+    }
+
     lastTabIdRef.current = tabId;
+
+    // If incoming tab has a cached state matching current content, restore its exact undo history
+    const cached = tabEditorStateCache.get(tabId);
+    if (tabId !== prevTabId && cached && cached.markdown === value) {
+      frontmatterRef.current = cached.frontmatter;
+      lastEmittedRef.current = cached.markdown;
+      editor.view.updateState(cached.state);
+      forceToolbarSync((v) => v + 1);
+      return;
+    }
+
+    // Otherwise create a brand-new ProseMirror EditorState with an isolated fresh history stack
+    const { frontmatter, body } = splitYamlFrontmatter(value);
+    frontmatterRef.current = frontmatter;
     lastEmittedRef.current = value;
-    const html = markdownToEditorHtml(value, dirPath);
-    editor.commands.setContent(html, { emitUpdate: false });
+
+    const html = markdownToEditorHtml(body, dirPath);
+    const dom = document.createElement('div');
+    dom.innerHTML = html;
+    const newDoc = ProseMirrorDOMParser.fromSchema(editor.schema).parse(dom);
+    const freshState = EditorState.create({
+      doc: newDoc,
+      plugins: editor.state.plugins,
+    });
+    editor.view.updateState(freshState);
+    tabEditorStateCache.set(tabId, {
+      state: freshState,
+      markdown: value,
+      frontmatter,
+    });
+    forceToolbarSync((v) => v + 1);
   }, [editor, tabId, value, dirPath]);
 
   useEffect(() => {
@@ -274,11 +414,10 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
 
   const applyLink = () => {
     if (!editor) return;
-    const trimmed = linkUrl.trim();
-    if (!trimmed) {
+    const normalized = normalizeLinkHref(linkUrl);
+    if (!normalized) {
       editor.chain().focus().extendMarkRange('link').unsetLink().run();
     } else {
-      const normalized = /^(https?:|mailto:|#|\/)/i.test(trimmed) ? trimmed : `https://${trimmed}`;
       editor.chain().focus().extendMarkRange('link').setLink({ href: normalized }).run();
     }
     setLinkOpen(false);

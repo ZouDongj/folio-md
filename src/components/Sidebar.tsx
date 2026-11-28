@@ -135,7 +135,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       }
 
       const isActive =
-        activeFilePath && node.path.toLowerCase() === activeFilePath.toLowerCase();
+        activeFilePath &&
+        node.path.replace(/\\/g, '/').toLowerCase() ===
+          activeFilePath.replace(/\\/g, '/').toLowerCase();
       return (
         <button
           key={node.path}
@@ -301,7 +303,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="sidebar-section-title">{msg.sidebar.recent}</div>
                 {recentFiles.map((item) => {
                   const isActive =
-                    activeFilePath && item.path.toLowerCase() === activeFilePath.toLowerCase();
+                    activeFilePath &&
+                    item.path.replace(/\\/g, '/').toLowerCase() ===
+                      activeFilePath.replace(/\\/g, '/').toLowerCase();
                   return (
                     <button
                       key={item.path}

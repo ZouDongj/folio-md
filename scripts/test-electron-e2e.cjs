@@ -144,20 +144,37 @@ async function runTests() {
 
     const setupScript = `(() => {
       const dir = ${JSON.stringify(tmpDirUnix)};
+      const winDir = ${JSON.stringify(tmpDir)};
+      const normKey = (p) => String(p || '').replace(/\\\\/g, '/').toLowerCase();
       const files = {
-        [dir + '/alpha.md']: {
+        [normKey(dir + '/alpha.md')]: {
+          filePath: winDir + '\\\\alpha.md',
           name: 'alpha.md',
           encoding: 'utf-8',
           content: [
+            '---',
+            'title: Alpha Spec',
+            'draft: false',
+            '---',
+            '',
             '# Alpha Document',
             '',
             'Read [Next Chapter](beta.md) or [Unsafe](javascript:alert(1)).',
+            '',
+            'Cross format phrase: alpha **beta** works.',
             '',
             '> - [ ] Quoted Task',
             '',
             '- [ ] Normal Task',
             '',
             '![Figure](<figure #1.png>)',
+            '',
+            '\`\`\`python',
+            's = """line1',
+            '',
+            '',
+            'line2"""',
+            '\`\`\`',
             '',
             '$$E = mc^2$$',
             '',
@@ -167,12 +184,14 @@ async function runTests() {
             '\`\`\`',
           ].join('\\n'),
         },
-        [dir + '/beta.md']: {
+        [normKey(dir + '/beta.md')]: {
+          filePath: winDir + '\\\\beta.md',
           name: 'beta.md',
           encoding: 'utf-8',
-          content: '# Beta Document\\n\\nUniqueBetaToken stays safe here.\\n',
+          content: '# Beta Document\\n\\nUniqueBetaToken stays safe here. Back to [Alpha](alpha.md).\\n',
         },
-        [dir + '/legacy-gbk.txt']: {
+        [normKey(dir + '/legacy-gbk.txt')]: {
+          filePath: winDir + '\\\\legacy-gbk.txt',
           name: 'legacy-gbk.txt',
           encoding: 'gb18030',
           content: '中文',
@@ -192,23 +211,23 @@ async function runTests() {
         encodingChoice: 'cancel',
         requestCloseCb: null,
         openPathCb: null,
+        externalChangeCb: null,
       };
 
       window.folioAPI = {
-        getInitialPath: async () => dir + '/alpha.md',
+        getInitialPath: async () => winDir + '\\\\alpha.md',
         statPath: async (p) => {
-          const norm = p.replace(/\\\\/g, '/');
-          return { ok: Boolean(files[norm]), isDirectory: false, isFile: Boolean(files[norm]), ext: '.md' };
+          const f = files[normKey(p)];
+          return { ok: Boolean(f), isDirectory: false, isFile: Boolean(f), ext: '.md' };
         },
         readFile: async (p) => {
-          const norm = p.replace(/\\\\/g, '/');
-          const f = files[norm];
+          const f = files[normKey(p)];
           if (!f) return { ok: false, error: 'not found' };
           return {
             ok: true,
-            filePath: norm,
+            filePath: f.filePath,
             name: f.name,
-            dir,
+            dir: winDir,
             content: f.content,
             encoding: f.encoding,
             mtimeMs: 1000,
@@ -216,10 +235,10 @@ async function runTests() {
           };
         },
         writeFile: async (filePath, content, options) => {
-          const norm = filePath.replace(/\\\\/g, '/');
-          if (files[norm]) files[norm].content = content;
-          window.__E2E__.writes.push({ filePath: norm, content, options });
-          return { ok: true, filePath: norm, mtimeMs: 2000 };
+          const key = normKey(filePath);
+          if (files[key]) files[key].content = content;
+          window.__E2E__.writes.push({ filePath, content, options });
+          return { ok: true, filePath, mtimeMs: 2000 };
         },
         openFileDialog: async () => null,
         saveAsDialog: async () => ({ ok: false, canceled: true }),
@@ -256,7 +275,10 @@ async function runTests() {
         },
         openExternal: async () => true,
         getPathForFile: () => '',
-        onFileExternalChange: () => () => {},
+        onFileExternalChange: (cb) => {
+          window.__E2E__.externalChangeCb = cb;
+          return () => {};
+        },
         onFolderChanged: () => () => {},
         onOpenPathFromOS: (cb) => {
           window.__E2E__.openPathCb = cb;
@@ -315,18 +337,19 @@ async function runTests() {
     );
     console.log('PASS [3/8] Blockquote task checkbox toggles exact line without offsetting');
 
-    // Click [Next Chapter](beta.md) -> opens beta.md in a second tab!
+    // Click [Next Chapter](beta.md) -> opens beta.md; click [Alpha](alpha.md) -> MUST NOT open duplicate alpha tab!
     await evalJS(`document.querySelector('.md-body a[href="beta.md"]').click()`);
     await sleep(300);
     const betaTitle = await evalJS(`document.querySelector('.md-body h1')?.textContent`);
     assert.equal(betaTitle, 'Beta Document', 'Clicking relative beta.md link must open Beta Document in tab');
-    console.log('PASS [4/8] Clicking relative .md link opens target document in tab');
 
-    // TEST 5: WYSIWYG mode preserves relative link [Next Chapter](beta.md) AND isolates Ctrl+Z undo across tabs!
-    // Switch back to alpha tab
-    await evalJS(`Array.from(document.querySelectorAll('.doc-tab')).find(el => el.textContent.includes('alpha')).click()`);
-    await sleep(200);
-    // Enter Edit mode (WYSIWYG)
+    await evalJS(`document.querySelector('.md-body a[href="alpha.md"]').click()`);
+    await sleep(250);
+    const tabCountAfterRoundTrip = await evalJS(`document.querySelectorAll('.doc-tab').length`);
+    assert.equal(tabCountAfterRoundTrip, 2, 'Clicking A -> B -> A on Windows paths must dedup and keep exactly 2 tabs');
+    console.log('PASS [4/12] Relative .md links open target tabs and deduplicate Windows slash variants');
+
+    // TEST 5: WYSIWYG preserves YAML frontmatter, Python code blank lines, relative links & link dialog edit!
     await evalJS(`document.querySelector('button[data-view-mode="edit"]').click()`);
     for (let i = 0; i < 40; i++) {
       const ok = await evalJS(`Boolean(document.querySelector('.rich-editor-prosemirror'))`);
@@ -335,9 +358,23 @@ async function runTests() {
     }
     await sleep(250);
 
-    // Verify alpha link href="beta.md" is intact inside TipTap ProseMirror DOM
+    // Open link edit dialog on existing beta.md link and press Apply -> MUST stay beta.md (NOT https://beta.md)
+    await evalJS(`(() => {
+      const a = document.querySelector('.rich-editor-prosemirror a');
+      const range = document.createRange();
+      range.selectNodeContents(a);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      a.click();
+    })()`);
+    await sleep(150);
+    await evalJS(`document.querySelector('button[title="Insert or edit link"]').click()`);
+    await sleep(150);
+    await evalJS(`document.querySelector('.editor-link-bar button[title="Apply link"]').click()`);
+    await sleep(200);
     const wysiwygHref = await evalJS(`document.querySelector('.rich-editor-prosemirror a')?.getAttribute('href')`);
-    assert.equal(wysiwygHref, 'beta.md', 'TipTap WYSIWYG must preserve relative href="beta.md"');
+    assert.equal(wysiwygHref, 'beta.md', 'Confirming link dialog on beta.md must keep beta.md (not https://beta.md)');
 
     // Edit alpha heading inside WYSIWYG and save
     await evalJS(`(() => {
@@ -350,30 +387,66 @@ async function runTests() {
     await sleep(250);
     const savedAlphaMd = await evalJS(`window.__E2E__.writes.at(-1)?.content || ''`);
     assert.ok(
+      savedAlphaMd.startsWith('---\ntitle: Alpha Spec\ndraft: false\n---'),
+      `WYSIWYG save must preserve YAML frontmatter byte-for-byte, got:\n${savedAlphaMd.slice(0, 120)}`
+    );
+    assert.ok(
+      savedAlphaMd.includes('s = """line1\n\n\nline2"""'),
+      `WYSIWYG save must preserve consecutive blank lines inside Python code block, got:\n${savedAlphaMd}`
+    );
+    assert.ok(
       savedAlphaMd.includes('[Next Chapter](beta.md)'),
       `Saving after WYSIWYG edit must preserve [Next Chapter](beta.md), got:\n${savedAlphaMd}`
     );
+    console.log('PASS [5/12] WYSIWYG preserves YAML frontmatter, code blank lines, and relative links');
 
-    // Switch to beta tab while still in WYSIWYG, press Ctrl+Z -> MUST NOT pull Alpha's text into Beta!
+    // TEST 6: Cross-format phrase search in WYSIWYG ("alpha beta" across `alpha **beta**`)
+    await evalJS(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }))`);
+    await sleep(150);
+    await evalJS(`(() => {
+      const input = document.querySelector('.find-input');
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+      setter.call(input, 'alpha beta');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await sleep(200);
+    const crossFormatCount = await evalJS(`document.querySelector('.find-count')?.textContent?.trim()`);
+    assert.equal(crossFormatCount, '1 / 1', `Cross-format search "alpha beta" in WYSIWYG must find 1 / 1, got: ${crossFormatCount}`);
+    console.log('PASS [6/12] WYSIWYG Ctrl+F finds cross-format phrases across bold spans');
+
+    // TEST 7: Isolated AND preserved per-tab undo history (A -> B -> Ctrl+Z in B safe; B -> A -> Undo still enabled!)
     await evalJS(`Array.from(document.querySelectorAll('.doc-tab')).find(el => el.textContent.includes('beta')).click()`);
-    await sleep(350);
+    await sleep(300);
+    const betaUndoDisabled = await evalJS(`document.querySelector('button[title="Undo (Ctrl+Z)"]').disabled`);
+    assert.equal(betaUndoDisabled, true, 'Fresh Beta tab must have empty undo history (cannot undo Alpha into Beta)');
     await evalJS(`(() => {
       const pm = document.querySelector('.rich-editor-prosemirror');
       pm.focus();
       pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
-      document.execCommand('undo');
     })()`);
-    await sleep(250);
+    await sleep(200);
     const betaAfterUndo = await evalJS(`document.querySelector('.rich-editor-prosemirror')?.textContent || ''`);
     assert.ok(
       betaAfterUndo.includes('UniqueBetaToken') && !betaAfterUndo.includes('Alpha Edited Title'),
       `Ctrl+Z in Beta tab must NEVER leak Alpha's content, got: ${betaAfterUndo}`
     );
-    console.log('PASS [5/8] WYSIWYG preserves relative links and isolates undo history per tab');
 
-    // TEST 6: Pure Edit mode Ctrl+F works in BOTH WYSIWYG and Source modes!
-    await evalJS(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }))`);
-    await sleep(150);
+    // Switch BACK to Alpha tab -> Alpha's own Undo button MUST still be enabled and undo the edit!
+    await evalJS(`Array.from(document.querySelectorAll('.doc-tab')).find(el => el.textContent.includes('alpha')).click()`);
+    await sleep(300);
+    const alphaUndoDisabled = await evalJS(`document.querySelector('button[title="Undo (Ctrl+Z)"]').disabled`);
+    assert.equal(alphaUndoDisabled, false, 'Switching B -> A must preserve Alpha tab undo history');
+    await evalJS(`document.querySelector('button[title="Undo (Ctrl+Z)"]').click()`);
+    await sleep(200);
+    const alphaH1AfterUndo = await evalJS(`document.querySelector('.rich-editor-prosemirror h1')?.textContent || ''`);
+    assert.equal(alphaH1AfterUndo, 'Alpha Document', `Undo in Alpha after returning from Beta must restore original heading, got: ${alphaH1AfterUndo}`);
+    console.log('PASS [7/12] Per-tab undo history is both isolated (A->B) and preserved (A->B->A)');
+
+    // TEST 8: Source Edit mode Ctrl+F
+    await evalJS(`Array.from(document.querySelectorAll('.doc-tab')).find(el => el.textContent.includes('beta')).click()`);
+    await sleep(200);
+    await evalJS(`document.querySelector('button[data-editor-mode="source"]').click()`);
+    await sleep(200);
     await evalJS(`(() => {
       const input = document.querySelector('.find-input');
       const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
@@ -381,17 +454,34 @@ async function runTests() {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await sleep(200);
-    const wysiwygFindCount = await evalJS(`document.querySelector('.find-count')?.textContent?.trim()`);
-    assert.equal(wysiwygFindCount, '1 / 1', `Find in WYSIWYG Edit mode must show 1 / 1, got: ${wysiwygFindCount}`);
-
-    // Switch to Source Edit mode and check Find still reports 1 / 1
-    await evalJS(`document.querySelector('button[data-editor-mode="source"]').click()`);
-    await sleep(250);
     const sourceFindCount = await evalJS(`document.querySelector('.find-count')?.textContent?.trim()`);
     assert.equal(sourceFindCount, '1 / 1', `Find in Source Edit mode must show 1 / 1, got: ${sourceFindCount}`);
-    console.log('PASS [6/8] Pure Edit mode Ctrl+F finds & highlights matches in WYSIWYG and Source');
+    console.log('PASS [8/12] Source Edit mode Ctrl+F finds & highlights matches');
 
-    // TEST 7: Opening legacy GBK file + unmodified Ctrl+S MUST NOT write to disk!
+    // TEST 9: External encoding change (UTF-8 -> GBK) syncs encoding banner & prompts confirmation on save!
+    await evalJS(`window.__E2E__.externalChangeCb({
+      filePath: ${JSON.stringify(tmpDir + '\\beta.md')},
+      content: '# Beta 中文 GBK\\n',
+      encoding: 'gb18030',
+      mtimeMs: 3000,
+    })`);
+    await sleep(250);
+    const extGbkBanner = await evalJS(`Boolean(document.querySelector('.encoding-banner'))`);
+    assert.ok(extGbkBanner, 'External change from UTF-8 to GBK must show legacy encoding banner');
+    await evalJS(`(() => {
+      const ta = document.querySelector('.editor-textarea');
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(ta, '# Beta 中文 GBK Edited\\n');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await sleep(150);
+    await evalJS(`window.__E2E__.encodingChoice = 'cancel'; window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }));`);
+    await sleep(200);
+    const encPromptCount = await evalJS(`window.__E2E__.encodingPrompts.length`);
+    assert.equal(encPromptCount, 1, 'Saving externally-converted GBK file must trigger encoding conversion confirmation');
+    console.log('PASS [9/12] External UTF-8 -> GBK encoding change triggers banner & save confirmation');
+
+    // TEST 10: Opening legacy GBK file + unmodified Ctrl+S MUST NOT write to disk!
     await evalJS(`window.__E2E__.openPathCb(${JSON.stringify(tmpDirUnix + '/legacy-gbk.txt')})`);
     await sleep(300);
     const bannerPresent = await evalJS(`Boolean(document.querySelector('.encoding-banner'))`);
@@ -405,12 +495,11 @@ async function runTests() {
       writesBeforeGbkCtrlS,
       'Unmodified Ctrl+S on legacy GBK file must NOT rewrite disk file'
     );
-    console.log('PASS [7/8] Legacy GBK file shows banner and skips unmodified Ctrl+S disk write');
+    console.log('PASS [10/12] Legacy GBK file shows banner and skips unmodified Ctrl+S disk write');
 
-    // TEST 8: Export PDF & Standalone HTML from pure Edit mode (with # filename image, Mermaid, and KaTeX fonts!)
+    // TEST 11: Export PDF & Standalone HTML from pure Edit mode (with # filename image, Mermaid, and KaTeX fonts!)
     await evalJS(`Array.from(document.querySelectorAll('.doc-tab')).find(el => el.textContent.includes('alpha')).click()`);
     await sleep(250);
-    // Export PDF
     await evalJS(`document.querySelector('button[data-action="export-menu"]').click()`);
     await sleep(100);
     await evalJS(`Array.from(document.querySelectorAll('.menu-item')).find(el => el.textContent.includes('PDF')).click()`);
@@ -423,7 +512,6 @@ async function runTests() {
     assert.ok(pdfHtml && pdfHtml.includes('figure%20%231.png'), 'PDF HTML must percent-encode # in file:/// image URL');
     assert.ok(pdfHtml.includes('<svg'), 'PDF HTML from pure Edit mode must contain rendered Mermaid SVG');
 
-    // Export Standalone HTML
     await evalJS(`document.querySelector('button[data-action="export-menu"]').click()`);
     await sleep(100);
     await evalJS(`Array.from(document.querySelectorAll('.menu-item')).find(el => el.textContent.includes('HTML')).click()`);
@@ -446,9 +534,14 @@ async function runTests() {
       0,
       `Standalone HTML must have ZERO external/local font URLs, found ${externalFontUrls.length}: ${externalFontUrls.slice(0, 3)}`
     );
-    console.log('PASS [8/8] Exported PDF (# filename) & standalone HTML (Mermaid + Base64 images + Base64 KaTeX fonts) 100% self-contained');
+    console.log('PASS [11/12] Exported PDF (# filename) & standalone HTML (Mermaid + Base64 images + Base64 KaTeX fonts) 100% self-contained');
 
-    console.log('\nALL 8 REGRESSION TESTS PASSED!');
+    // TEST 12: Verify bilingual NSIS installer assets exist
+    assert.ok(fs.existsSync(path.join(REPO_DIR, 'build', 'installerSidebar.bmp')), 'English installerSidebar.bmp must exist');
+    assert.ok(fs.existsSync(path.join(REPO_DIR, 'build', 'installerSidebar-zh.bmp')), 'Chinese installerSidebar-zh.bmp must exist');
+    console.log('PASS [12/12] Bilingual EN + ZH NSIS installer sidebar bitmaps verified');
+
+    console.log('\nALL 12 REGRESSION TESTS PASSED!');
   } finally {
     if (win && !win.isDestroyed()) win.destroy();
     server.close();

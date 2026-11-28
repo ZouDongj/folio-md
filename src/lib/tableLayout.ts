@@ -28,6 +28,10 @@ interface TableMeasurement extends TableCandidate {
   userPref: 'wide' | 'compact' | undefined;
 }
 
+const CELL_HORIZONTAL_PAD_PX = 28;
+const VISUAL_CHAR_PX = 8.4;
+const MAX_PROTECTED_TOKEN_LEN = 20;
+
 function visualLength(txt: string): number {
   const t = txt.trim();
   let len = 0;
@@ -35,6 +39,17 @@ function visualLength(txt: string): number {
     len += t.charCodeAt(i) > 255 ? 1.85 : 1;
   }
   return len;
+}
+
+function longestTokenVisualLength(txt: string): number {
+  const tokens = txt.trim().split(/\s+/);
+  let maxLen = 0;
+  for (const token of tokens) {
+    if (!token) continue;
+    const len = visualLength(token);
+    if (len > maxLen) maxLen = len;
+  }
+  return maxLen;
 }
 
 function getCellMetrics(cell: HTMLTableCellElement): CellMetrics {
@@ -109,27 +124,42 @@ function computeColumnMinWidths(
   colCount: number
 ): string[] {
   const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
-  const colScores: number[] = new Array(colCount).fill(0);
+  const minWidths: string[] = new Array(colCount).fill('68px');
 
   for (let c = 0; c < colCount; c++) {
     const hLen = headerCells[c] ? visualLength(headerCells[c].textContent || '') : 0;
-    const lengths = bodyRows
-      .map((row) => {
-        const cell = row.children[c];
-        return cell ? visualLength(cell.textContent || '') : 0;
-      })
-      .sort((a, b) => a - b);
+    const lengths: number[] = [];
+    let maxToken = 0;
+
+    for (const row of bodyRows) {
+      const cell = row.children[c];
+      const text = cell?.textContent || '';
+      lengths.push(visualLength(text));
+      const tokenLen = longestTokenVisualLength(text);
+      if (tokenLen > maxToken) maxToken = tokenLen;
+    }
+
+    lengths.sort((a, b) => a - b);
     const p80 = lengths.length > 0 ? lengths[Math.floor(lengths.length * 0.8)] : 0;
-    colScores[c] = Math.max(hLen * 0.9, p80);
+    const score = Math.max(hLen * 0.95, p80);
+
+    // Protect short tokens and hyphenated identifiers (e.g. "42,800", "99.99%", "us-east-1", "CockroachDB")
+    // from splitting mid-word inside scrollable wide tables, while capping absurdly long URLs/hashes.
+    const protectedLen = Math.min(Math.max(maxToken, score <= 13 ? score : 0), MAX_PROTECTED_TOKEN_LEN);
+    const tokenFloorPx = Math.ceil(protectedLen * VISUAL_CHAR_PX + CELL_HORIZONTAL_PAD_PX);
+
+    let bucketPx: number;
+    if (score <= 10) bucketPx = 72;
+    else if (score <= 22) bucketPx = 116;
+    else if (score <= 40) bucketPx = 156;
+    else if (score <= 72) bucketPx = 196;
+    else bucketPx = 240;
+
+    const finalPx = Math.min(240, Math.max(68, bucketPx, tokenFloorPx));
+    minWidths[c] = `${finalPx}px`;
   }
 
-  return colScores.map((score) => {
-    if (score <= 10) return '64px';
-    if (score <= 20) return '104px';
-    if (score <= 38) return '142px';
-    if (score <= 70) return '185px';
-    return '235px';
-  });
+  return minWidths;
 }
 
 function hasHorizontalOverflow(wrap: HTMLElement, table: HTMLTableElement): boolean {
@@ -172,7 +202,7 @@ function resetAndCollectCandidates(article: HTMLElement): TableCandidate[] {
 
     const prevScrollLeft = wrap.scrollLeft;
 
-    wrap.classList.remove('is-wide-table', 'is-compact-override', 'has-hscroll');
+    wrap.classList.remove('is-wide-table', 'is-compact-override', 'is-many-cols', 'has-hscroll');
     headerCells.forEach((th) => {
       th.style.minWidth = '';
     });
@@ -199,6 +229,10 @@ function evaluateTablesStandardMode(
   for (const item of candidates) {
     const { wrap, colCount, btn } = item;
     if (contentWidth === 'full' || colCount < 4) {
+      if (contentWidth === 'full' && colCount >= 5) {
+        wrap.classList.add('is-many-cols');
+        applyColumnMinWidths(item);
+      }
       btn.hidden = true;
       continue;
     }
@@ -298,6 +332,9 @@ function evaluateTablesComfortableMode(
       }
     } else if (userPref === 'compact') {
       wrap.classList.add('is-compact-override');
+      if (colCount >= 4) {
+        applyColumnMinWidths(m);
+      }
     }
 
     const showToggle =

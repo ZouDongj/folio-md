@@ -60,6 +60,10 @@ function makeId() {
   return `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function normalizePathKey(p: string | null | undefined): string {
+  return p ? p.replace(/\\/g, '/').toLowerCase() : '';
+}
+
 function toggleNthTaskInMarkdown(source: string, targetIndex: number): string {
   const lines = source.split('\n');
   let inFence = false;
@@ -183,9 +187,8 @@ export const App: React.FC = () => {
 
   const recordRecentFile = useCallback((filePath: string, name: string) => {
     setSettings((prev) => {
-      const filtered = prev.recentFiles.filter(
-        (r) => r.path.toLowerCase() !== filePath.toLowerCase()
-      );
+      const targetKey = normalizePathKey(filePath);
+      const filtered = prev.recentFiles.filter((r) => normalizePathKey(r.path) !== targetKey);
       const nextRecent = [{ path: filePath, name, openedAt: Date.now() }, ...filtered].slice(0, 12);
       const next = { ...prev, recentFiles: nextRecent };
       try {
@@ -254,8 +257,9 @@ export const App: React.FC = () => {
 
   const openFilePath = useCallback(
     async (filePath: string) => {
-      const existing = tabs.find(
-        (t) => t.filePath && t.filePath.toLowerCase() === filePath.toLowerCase()
+      const targetKey = normalizePathKey(filePath);
+      const existing = tabsRef.current.find(
+        (t) => t.filePath && normalizePathKey(t.filePath) === targetKey
       );
       if (existing) {
         setActiveTabId(existing.id);
@@ -348,30 +352,43 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!window.folioAPI) return;
 
-    const unsubFile = window.folioAPI.onFileExternalChange(({ filePath, content, mtimeMs }) => {
-      setTabs((prev) =>
-        prev.map((tab) => {
-          if (!tab.filePath || tab.filePath.toLowerCase() !== filePath.toLowerCase()) return tab;
-          if (tab.content === content) return tab;
-          const tabDirty = tab.content !== tab.savedContent;
-          if (!tabDirty) {
+    const unsubFile = window.folioAPI.onFileExternalChange(
+      ({ filePath, content, encoding, mtimeMs }) => {
+        const targetKey = normalizePathKey(filePath);
+        setTabs((prev) =>
+          prev.map((tab) => {
+            if (!tab.filePath || normalizePathKey(tab.filePath) !== targetKey) return tab;
+            const nextEncoding = encoding ?? tab.sourceEncoding;
+            const encodingChanged = Boolean(encoding && encoding !== tab.sourceEncoding);
+            if (tab.content === content && !encodingChanged) return tab;
+            const tabDirty = tab.content !== tab.savedContent;
+            if (!tabDirty) {
+              return {
+                ...tab,
+                content,
+                savedContent: content,
+                mtimeMs,
+                sourceEncoding: nextEncoding,
+                encodingBannerDismissed: encodingChanged && nextEncoding !== 'utf-8' ? false : tab.encodingBannerDismissed,
+                externalConflict: null,
+                externalConflictMtimeMs: null,
+                externalConflictEncoding: null,
+              };
+            }
             return {
               ...tab,
-              content,
-              savedContent: content,
-              mtimeMs,
-              externalConflict: null,
-              externalConflictMtimeMs: null,
+              externalConflict: content,
+              externalConflictMtimeMs: mtimeMs,
+              externalConflictEncoding: nextEncoding ?? null,
             };
-          }
-          return { ...tab, externalConflict: content, externalConflictMtimeMs: mtimeMs };
-        })
-      );
-    });
+          })
+        );
+      }
+    );
 
     const unsubFolder = window.folioAPI.onFolderChanged(({ folderPath: changedPath, tree }) => {
       setFolderPath((curr) => {
-        if (curr && curr.toLowerCase() === changedPath.toLowerCase()) {
+        if (curr && normalizePathKey(curr) === normalizePathKey(changedPath)) {
           setFolderTree(tree);
         }
         return curr;
@@ -1036,6 +1053,7 @@ export const App: React.FC = () => {
                 onClick={() => {
                   const latest = activeTab.externalConflict!;
                   const latestMtime = activeTab.externalConflictMtimeMs ?? activeTab.mtimeMs;
+                  const latestEncoding = activeTab.externalConflictEncoding ?? activeTab.sourceEncoding;
                   setTabs((prev) =>
                     prev.map((t) =>
                       t.id === activeTab.id
@@ -1044,8 +1062,12 @@ export const App: React.FC = () => {
                             content: latest,
                             savedContent: latest,
                             mtimeMs: latestMtime,
+                            sourceEncoding: latestEncoding,
+                            encodingBannerDismissed:
+                              latestEncoding && latestEncoding !== 'utf-8' ? false : t.encodingBannerDismissed,
                             externalConflict: null,
                             externalConflictMtimeMs: null,
+                            externalConflictEncoding: null,
                           }
                         : t
                     )
@@ -1137,7 +1159,6 @@ export const App: React.FC = () => {
                   }
                 >
                   <RichEditorPane
-                    key={activeTab.id}
                     language={settings.language}
                     tabId={activeTab.id}
                     value={activeTab.content}

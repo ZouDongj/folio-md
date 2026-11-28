@@ -845,6 +845,7 @@ ipcMain.handle('watch:file', async (_event, filePath) => {
             mainWindow.webContents.send('file:external-change', {
               filePath,
               content: decoded.content,
+              encoding: decoded.encoding,
               mtimeMs: stat.mtimeMs,
             });
           }

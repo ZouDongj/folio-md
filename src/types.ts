@@ -35,6 +35,7 @@ export interface DocTab {
   isWelcome?: boolean;
   externalConflict?: string | null;
   externalConflictMtimeMs?: number | null;
+  externalConflictEncoding?: FileEncoding | null;
 }
 
 export interface RecentFile {
@@ -146,7 +147,7 @@ export interface FolioAPI {
   getPathForFile: (file: File) => string;
 
   onFileExternalChange: (
-    cb: (payload: { filePath: string; content: string; mtimeMs: number }) => void
+    cb: (payload: { filePath: string; content: string; encoding?: FileEncoding; mtimeMs: number }) => void
   ) => () => void;
   onFolderChanged: (
     cb: (payload: { folderPath: string; tree: FileTreeNode[] }) => void
