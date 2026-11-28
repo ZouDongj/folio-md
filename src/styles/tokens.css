@@ -1,0 +1,322 @@
+/* ==========================================================================
+   Folio — Authentic Anthropic / Editorial Design Tokens
+   Restrained warmth, hairline ink rings, zero generic SaaS chrome.
+   ========================================================================== */
+
+:root {
+  --font-sans: 'Figtree Variable', 'Noto Sans SC', 'PingFang SC', 'Segoe UI Variable Text',
+    'Microsoft YaHei UI', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-serif: 'Source Serif 4 Variable', 'Noto Serif SC', 'Source Han Serif SC',
+    'Songti SC', 'Georgia', serif;
+  --font-mono: 'JetBrains Mono Variable', 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+
+  /* Default: Claude Editorial Pairing (Serif headings + Humanist Sans prose) */
+  --heading-font: var(--font-serif);
+  --reading-font: var(--font-sans);
+  --reading-size: 16px;
+  --reading-width: 720px;
+
+  --radius-xs: 5px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  --topbar-height: 44px;
+  --subbar-height: 36px;
+  --transition-fast: 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-med: 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ---------- 1. Claude Light (Ivory Paper + Warm Oatmeal Sidebar) ---------- */
+[data-theme='claude-light'] {
+  color-scheme: light;
+  --bg-canvas: #faf9f5;
+  --bg-sidebar: #f0eee6;
+  --bg-elevated: #ffffff;
+  --bg-hover: rgba(20, 20, 19, 0.048);
+  --bg-active: rgba(20, 20, 19, 0.082);
+  --bg-pill-track: rgba(20, 20, 19, 0.045);
+  --bg-code: #f3f1e9;
+  --bg-code-header: rgba(20, 20, 19, 0.025);
+  --bg-inline-code: rgba(20, 20, 19, 0.052);
+  --bg-blockquote: transparent;
+  --bg-selection: rgba(201, 100, 66, 0.18);
+
+  --text-heading: #141413;
+  --text-primary: #2d2c28;
+  --text-secondary: #68655e;
+  --text-muted: #9a968d;
+
+  /* Rare punctuation accent */
+  --accent: #c96442;
+  --accent-hover: #b45434;
+  --accent-soft: rgba(201, 100, 66, 0.1);
+  --accent-border: rgba(201, 100, 66, 0.28);
+
+  /* Checkmark neutral ink */
+  --check-fill: #292724;
+  --check-mark: #faf9f5;
+
+  /* Hairline ink rings */
+  --border-subtle: rgba(20, 20, 19, 0.075);
+  --border-strong: rgba(20, 20, 19, 0.145);
+  --ring-popover: 0 0 0 1px rgba(20, 20, 19, 0.075), 0 18px 42px -10px rgba(20, 20, 19, 0.14),
+    0 4px 12px -2px rgba(20, 20, 19, 0.05);
+  --shadow-subtle: 0 1px 2px rgba(20, 20, 19, 0.06), 0 0 0 1px rgba(20, 20, 19, 0.05);
+
+  /* Syntax palette (subdued archival ink) */
+  --syn-comment: #8e897f;
+  --syn-keyword: #a6462b;
+  --syn-string: #3d6947;
+  --syn-number: #9c5b1e;
+  --syn-title: #38557d;
+  --syn-attr: #744c82;
+  --syn-builtin: #8f4933;
+  --syn-meta: #756e62;
+
+  /* Quiet editorial callouts */
+  --note-bg: rgba(56, 85, 125, 0.045);
+  --note-border: #4d709e;
+  --tip-bg: rgba(61, 105, 71, 0.048);
+  --tip-border: #487854;
+  --important-bg: rgba(116, 76, 130, 0.048);
+  --important-border: #7d558c;
+  --warning-bg: rgba(168, 112, 36, 0.055);
+  --warning-border: #ad7628;
+  --caution-bg: rgba(176, 68, 52, 0.05);
+  --caution-border: #b34a3a;
+}
+
+/* ---------- 2. Claude Dark (Olive-Tinted Warm Charcoal) ---------- */
+[data-theme='claude-dark'] {
+  color-scheme: dark;
+  --bg-canvas: #242422;
+  --bg-sidebar: #1b1a18;
+  --bg-elevated: #2e2d2a;
+  --bg-hover: rgba(250, 249, 245, 0.055);
+  --bg-active: rgba(250, 249, 245, 0.095);
+  --bg-pill-track: rgba(0, 0, 0, 0.22);
+  --bg-code: #1c1b19;
+  --bg-code-header: rgba(250, 249, 245, 0.025);
+  --bg-inline-code: rgba(250, 249, 245, 0.075);
+  --bg-blockquote: transparent;
+  --bg-selection: rgba(217, 119, 87, 0.28);
+
+  --text-heading: #f2f0e8;
+  --text-primary: #dcd9cf;
+  --text-secondary: #9c988e;
+  --text-muted: #6c6960;
+
+  --accent: #d97757;
+  --accent-hover: #e58a6b;
+  --accent-soft: rgba(217, 119, 87, 0.14);
+  --accent-border: rgba(217, 119, 87, 0.32);
+
+  --check-fill: #e5e2d8;
+  --check-mark: #1b1a18;
+
+  --border-subtle: rgba(250, 249, 245, 0.075);
+  --border-strong: rgba(250, 249, 245, 0.15);
+  --ring-popover: 0 0 0 1px rgba(250, 249, 245, 0.09), 0 22px 48px -8px rgba(0, 0, 0, 0.56),
+    0 4px 12px rgba(0, 0, 0, 0.3);
+  --shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(250, 249, 245, 0.07);
+
+  --syn-comment: #767268;
+  --syn-keyword: #e08b6e;
+  --syn-string: #90b58a;
+  --syn-number: #d4a66e;
+  --syn-title: #89aed4;
+  --syn-attr: #bc98c9;
+  --syn-builtin: #d99b79;
+  --syn-meta: #9c968b;
+
+  --note-bg: rgba(137, 174, 212, 0.065);
+  --note-border: #7da2c9;
+  --tip-bg: rgba(144, 181, 138, 0.065);
+  --tip-border: #82aa7c;
+  --important-bg: rgba(188, 152, 201, 0.068);
+  --important-border: #ad88bd;
+  --warning-bg: rgba(212, 166, 110, 0.072);
+  --warning-border: #cca064;
+  --caution-bg: rgba(214, 108, 94, 0.072);
+  --caution-border: #cf6b5d;
+}
+
+/* ---------- 3. Warm Paper (Archival Linen) ---------- */
+[data-theme='sepia'] {
+  color-scheme: light;
+  --bg-canvas: #f5efe1;
+  --bg-sidebar: #eae1ce;
+  --bg-elevated: #faf6eb;
+  --bg-hover: rgba(48, 38, 28, 0.052);
+  --bg-active: rgba(48, 38, 28, 0.09);
+  --bg-pill-track: rgba(48, 38, 28, 0.055);
+  --bg-code: #ede5d3;
+  --bg-code-header: rgba(48, 38, 28, 0.028);
+  --bg-inline-code: rgba(48, 38, 28, 0.06);
+  --bg-blockquote: transparent;
+  --bg-selection: rgba(186, 90, 56, 0.2);
+
+  --text-heading: #231d16;
+  --text-primary: #3b3228;
+  --text-secondary: #706353;
+  --text-muted: #9a8b78;
+
+  --accent: #b85838;
+  --accent-hover: #a0492b;
+  --accent-soft: rgba(184, 88, 56, 0.11);
+  --accent-border: rgba(184, 88, 56, 0.3);
+
+  --check-fill: #3b3228;
+  --check-mark: #f5efe1;
+
+  --border-subtle: rgba(48, 38, 28, 0.085);
+  --border-strong: rgba(48, 38, 28, 0.165);
+  --ring-popover: 0 0 0 1px rgba(48, 38, 28, 0.09), 0 18px 42px -10px rgba(48, 38, 28, 0.16);
+  --shadow-subtle: 0 1px 2px rgba(48, 38, 28, 0.07), 0 0 0 1px rgba(48, 38, 28, 0.06);
+
+  --syn-comment: #8c7e6c;
+  --syn-keyword: #9e4024;
+  --syn-string: #3b6642;
+  --syn-number: #945218;
+  --syn-title: #36527a;
+  --syn-attr: #724780;
+  --syn-builtin: #8c452d;
+  --syn-meta: #736556;
+
+  --note-bg: rgba(54, 82, 122, 0.05);
+  --note-border: #496b96;
+  --tip-bg: rgba(59, 102, 66, 0.055);
+  --tip-border: #46754e;
+  --important-bg: rgba(114, 71, 128, 0.055);
+  --important-border: #764c85;
+  --warning-bg: rgba(164, 106, 28, 0.06);
+  --warning-border: #a66c1e;
+  --caution-bg: rgba(168, 60, 44, 0.055);
+  --caution-border: #a84030;
+}
+
+/* ---------- 4. Deep Ink (Matte Obsidian) ---------- */
+[data-theme='midnight'] {
+  color-scheme: dark;
+  --bg-canvas: #161615;
+  --bg-sidebar: #10100f;
+  --bg-elevated: #20201e;
+  --bg-hover: rgba(250, 249, 245, 0.055);
+  --bg-active: rgba(250, 249, 245, 0.095);
+  --bg-pill-track: rgba(250, 249, 245, 0.045);
+  --bg-code: #111110;
+  --bg-code-header: rgba(250, 249, 245, 0.025);
+  --bg-inline-code: rgba(250, 249, 245, 0.075);
+  --bg-blockquote: transparent;
+  --bg-selection: rgba(217, 119, 87, 0.28);
+
+  --text-heading: #f0eee6;
+  --text-primary: #d6d3c9;
+  --text-secondary: #928e84;
+  --text-muted: #625f57;
+
+  --accent: #d97757;
+  --accent-hover: #e68a6b;
+  --accent-soft: rgba(217, 119, 87, 0.14);
+  --accent-border: rgba(217, 119, 87, 0.32);
+
+  --check-fill: #e2dfd5;
+  --check-mark: #10100f;
+
+  --border-subtle: rgba(250, 249, 245, 0.072);
+  --border-strong: rgba(250, 249, 245, 0.145);
+  --ring-popover: 0 0 0 1px rgba(250, 249, 245, 0.09), 0 22px 48px -8px rgba(0, 0, 0, 0.65);
+  --shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(250, 249, 245, 0.07);
+
+  --syn-comment: #6c6960;
+  --syn-keyword: #e08b6e;
+  --syn-string: #8eb388;
+  --syn-number: #d1a36b;
+  --syn-title: #86abd1;
+  --syn-attr: #b895c4;
+  --syn-builtin: #d69977;
+  --syn-meta: #948f85;
+
+  --note-bg: rgba(134, 171, 209, 0.065);
+  --note-border: #769cc2;
+  --tip-bg: rgba(142, 179, 136, 0.065);
+  --tip-border: #7ca376;
+  --important-bg: rgba(184, 149, 196, 0.068);
+  --important-border: #a682b5;
+  --warning-bg: rgba(209, 163, 107, 0.07);
+  --warning-border: #c4985e;
+  --caution-bg: rgba(212, 106, 92, 0.07);
+  --caution-border: #c96658;
+}
+
+/* Typography pairings */
+[data-font='editorial'] {
+  --heading-font: var(--font-serif);
+  --reading-font: var(--font-sans);
+}
+[data-font='serif'] {
+  --heading-font: var(--font-serif);
+  --reading-font: var(--font-serif);
+}
+[data-font='sans'] {
+  --heading-font: var(--font-sans);
+  --reading-font: var(--font-sans);
+}
+
+/* Reading measure */
+[data-width='narrow'] {
+  --reading-width: 640px;
+}
+[data-width='comfortable'] {
+  --reading-width: 760px;
+}
+[data-width='wide'] {
+  --reading-width: 980px;
+}
+[data-width='full'] {
+  --reading-width: 100%;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-feature-settings: 'kern' 1, 'liga' 1;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+::selection {
+  background: var(--bg-selection);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-muted) 26%, transparent);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-muted) 52%, transparent);
+}

@@ -1,0 +1,459 @@
+import MarkdownIt from 'markdown-it';
+import taskLists from 'markdown-it-task-lists';
+import footnote from 'markdown-it-footnote';
+import hljs from 'highlight.js/lib/common';
+import powershell from 'highlight.js/lib/languages/powershell';
+import dockerfile from 'highlight.js/lib/languages/dockerfile';
+import katex from 'katex';
+import DOMPurify from 'dompurify';
+import type { TocItem } from '../types';
+
+hljs.registerLanguage('powershell', powershell);
+hljs.registerLanguage('dockerfile', dockerfile);
+
+function toBase64(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+export function fromBase64(b64: string): string {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function resolveLocalPath(baseDir: string, relPath: string): string {
+  const cleanRel = decodeURIComponent(relPath.split(/[?#]/)[0]).replace(/\\/g, '/');
+  if (/^[a-zA-Z]:\//.test(cleanRel) || cleanRel.startsWith('/')) {
+    return cleanRel;
+  }
+  const baseParts = baseDir.replace(/\\/g, '/').replace(/\/+$/, '').split('/');
+  const relParts = cleanRel.split('/');
+  for (const part of relParts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (baseParts.length > 1) baseParts.pop();
+    } else {
+      baseParts.push(part);
+    }
+  }
+  return baseParts.join('/');
+}
+
+/**
+ * Custom KaTeX math plugin for markdown-it:
+ * Supports $$...$$, \[...\], $...$, and \(...\)
+ */
+function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
+  // Inline math: $...$ and \(...\)
+  md.inline.ruler.after('escape', 'math_inline', (state, silent) => {
+    const start = state.pos;
+    const src = state.src;
+    const max = state.posMax;
+
+    // \( ... \)
+    if (src.charCodeAt(start) === 0x5c && src.charCodeAt(start + 1) === 0x28) {
+      const end = src.indexOf('\\)', start + 2);
+      if (end !== -1 && end > start + 2) {
+        if (!silent) {
+          const token = state.push('math_inline', 'math', 0);
+          token.content = src.slice(start + 2, end).trim();
+        }
+        state.pos = end + 2;
+        return true;
+      }
+    }
+
+    // $ ... $ (not $$)
+    if (src.charCodeAt(start) !== 0x24) return false;
+    if (start + 1 < max && src.charCodeAt(start + 1) === 0x24) return false;
+
+    const afterOpen = src.charCodeAt(start + 1);
+    if (afterOpen === 0x20 || afterOpen === 0x09 || afterOpen === 0x0a) return false;
+
+    let pos = start + 1;
+    let found = -1;
+    while (pos < max) {
+      if (src.charCodeAt(pos) === 0x5c) {
+        pos += 2;
+        continue;
+      }
+      if (src.charCodeAt(pos) === 0x24) {
+        const beforeClose = src.charCodeAt(pos - 1);
+        const afterClose = pos + 1 < max ? src.charCodeAt(pos + 1) : 0;
+        // Avoid matching currency like "$5 and $10"
+        if (
+          beforeClose !== 0x20 &&
+          beforeClose !== 0x09 &&
+          beforeClose !== 0x0a &&
+          !(afterClose >= 0x30 && afterClose <= 0x39)
+        ) {
+          found = pos;
+          break;
+        }
+      }
+      pos++;
+    }
+
+    if (found === -1 || found === start + 1) return false;
+
+    if (!silent) {
+      const token = state.push('math_inline', 'math', 0);
+      token.content = src.slice(start + 1, found);
+    }
+    state.pos = found + 1;
+    return true;
+  });
+
+  // Block math: $$...$$ or \[...\]
+  md.block.ruler.after('blockquote', 'math_block', (state, startLine, endLine, silent) => {
+    const startPos = state.bMarks[startLine] + state.tShift[startLine];
+    const maxPos = state.eMarks[startLine];
+    const firstLine = state.src.slice(startPos, maxPos).trim();
+
+    let openDelim = '';
+    let closeDelim = '';
+    if (firstLine.startsWith('$$')) {
+      openDelim = '$$';
+      closeDelim = '$$';
+    } else if (firstLine.startsWith('\\[')) {
+      openDelim = '\\[';
+      closeDelim = '\\]';
+    } else {
+      return false;
+    }
+
+    if (silent) return true;
+
+    // Single-line display math: $$ ... $$
+    if (
+      firstLine.length > openDelim.length + closeDelim.length &&
+      firstLine.endsWith(closeDelim)
+    ) {
+      const content = firstLine.slice(openDelim.length, -closeDelim.length).trim();
+      const token = state.push('math_block', 'math', 0);
+      token.block = true;
+      token.content = content;
+      token.map = [startLine, startLine + 1];
+      state.line = startLine + 1;
+      return true;
+    }
+
+    let nextLine = startLine;
+    let foundClose = false;
+    const lines: string[] = [];
+    const remainderFirst = firstLine.slice(openDelim.length).trim();
+    if (remainderFirst) lines.push(remainderFirst);
+
+    while (++nextLine < endLine) {
+      const lineStart = state.bMarks[nextLine] + state.tShift[nextLine];
+      const lineMax = state.eMarks[nextLine];
+      const lineText = state.src.slice(lineStart, lineMax);
+      const trimmed = lineText.trim();
+      if (trimmed.endsWith(closeDelim)) {
+        const before = trimmed.slice(0, -closeDelim.length).trim();
+        if (before) lines.push(before);
+        foundClose = true;
+        break;
+      }
+      lines.push(lineText);
+    }
+
+    if (!foundClose) return false;
+
+    const token = state.push('math_block', 'math', 0);
+    token.block = true;
+    token.content = lines.join('\n').trim();
+    token.map = [startLine, nextLine + 1];
+    state.line = nextLine + 1;
+    return true;
+  });
+
+  md.renderer.rules.math_inline = (tokens, idx) => {
+    const expr = tokens[idx].content;
+    try {
+      return katex.renderToString(expr, {
+        displayMode: false,
+        throwOnError: false,
+        strict: 'ignore',
+      });
+    } catch {
+      return `<span class="katex-error-pill">${escapeHtml(expr)}</span>`;
+    }
+  };
+
+  md.renderer.rules.math_block = (tokens, idx) => {
+    const expr = tokens[idx].content;
+    try {
+      const rendered = katex.renderToString(expr, {
+        displayMode: true,
+        throwOnError: false,
+        strict: 'ignore',
+      });
+      return `<div class="katex-block">${rendered}</div>\n`;
+    } catch {
+      return `<div class="katex-block"><span class="katex-error-pill">${escapeHtml(expr)}</span></div>\n`;
+    }
+  };
+}
+
+/**
+ * GitHub-style Callout Alerts (> [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION])
+ */
+const ALERT_META: Record<string, { label: string }> = {
+  note: { label: '说明' },
+  tip: { label: '提示' },
+  important: { label: '重要' },
+  warning: { label: '注意' },
+  caution: { label: '警示' },
+};
+
+function transformAlerts(html: string): string {
+  return html.replace(
+    /<blockquote>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s*<br\s*\/?>|\s*\n|\s*)([\s\S]*?)<\/blockquote>/gi,
+    (_match, rawType: string, rest: string) => {
+      const type = rawType.toLowerCase();
+      const meta = ALERT_META[type] || ALERT_META.note;
+      const body = rest.trim().startsWith('</p>') ? rest.replace(/^<\/p>/, '') : `<p>${rest}`;
+      return `<div class="folio-alert folio-alert-${type}"><div class="folio-alert-title"><span>${meta.label}</span></div>${body}</div>`;
+    }
+  );
+}
+
+function slugifyHeading(text: string): string {
+  const clean = text
+    .toLowerCase()
+    .trim()
+    .replace(/[\s]+/g, '-')
+    .replace(/[^\p{L}\p{N}_-]/gu, '');
+  return clean || 'section';
+}
+
+export interface RenderedMarkdown {
+  html: string;
+  toc: TocItem[];
+  wordCount: number;
+  charCount: number;
+  readingMinutes: number;
+}
+
+interface RenderEnv {
+  [key: string]: unknown;
+  [key: symbol]: unknown;
+  toc: TocItem[];
+  slugCounter: Map<string, number>;
+  dirPath: string | null;
+}
+
+function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
+  const md = new MarkdownIt({
+    html: true,
+    linkify: true,
+    typographer: true,
+    breaks: false,
+  });
+
+  md.use(mathPlugin);
+  md.use(taskLists, { enabled: true, label: false });
+  md.use(footnote);
+
+  // Heading IDs + TOC extraction
+  const defaultHeadingOpen =
+    md.renderer.rules.heading_open ||
+    ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+
+  md.renderer.rules.heading_open = (tokens, idx, options, env, self) => {
+    const renderEnv = env as RenderEnv | undefined;
+    const token = tokens[idx];
+    const level = Number(token.tag.slice(1));
+    const inlineToken = tokens[idx + 1];
+    const rawText = inlineToken ? inlineToken.content.replace(/[*_`~[\]()]/g, '').trim() : '';
+
+    const baseSlug = slugifyHeading(rawText);
+    const count = renderEnv?.slugCounter.get(baseSlug) || 0;
+    renderEnv?.slugCounter.set(baseSlug, count + 1);
+    const id = count === 0 ? baseSlug : `${baseSlug}-${count + 1}`;
+
+    token.attrSet('id', id);
+    if (level >= 1 && level <= 4 && rawText) {
+      renderEnv?.toc.push({ id, text: rawText, level });
+    }
+    return defaultHeadingOpen(tokens, idx, options, env, self);
+  };
+
+  // Code fence: Mermaid cards + Claude-style Highlighted Code Cards
+  md.renderer.rules.fence = (tokens, idx) => {
+    const token = tokens[idx];
+    const info = token.info ? token.info.trim() : '';
+    const lang = info.split(/\s+/)[0].toLowerCase();
+    const code = token.content;
+
+    if (lang === 'mermaid') {
+      const b64 = toBase64(code.trim());
+      return `<div class="mermaid-card">
+        <div class="mermaid-card-header">
+          <span class="code-block-lang">mermaid</span>
+          <div style="display:flex;gap:4px;">
+            <button type="button" class="code-copy-btn mermaid-zoom-btn" title="放大查看">放大查看</button>
+            <button type="button" class="code-copy-btn" data-copy-b64="${b64}" title="复制源码">复制</button>
+          </div>
+        </div>
+        <div class="mermaid-canvas" data-mermaid-b64="${b64}">
+          <span style="color:var(--text-muted);font-size:12px;">渲染图表中…</span>
+        </div>
+      </div>\n`;
+    }
+
+    let highlighted = '';
+    const displayLang = lang || 'text';
+    if (lang && hljs.getLanguage(lang)) {
+      try {
+        highlighted = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+      } catch {
+        highlighted = escapeHtml(code);
+      }
+    } else {
+      highlighted = escapeHtml(code);
+    }
+
+    const b64 = toBase64(code);
+    return `<div class="code-block-card">
+      <div class="code-block-header">
+        <span class="code-block-lang">${escapeHtml(displayLang)}</span>
+        <button type="button" class="code-copy-btn" data-copy-b64="${b64}" title="复制代码">复制</button>
+      </div>
+      <pre><code class="hljs language-${escapeHtml(displayLang)}">${highlighted}</code></pre>
+    </div>\n`;
+  };
+
+  // Wrap tables for clean horizontal scrolling
+  md.renderer.rules.table_open = () => '<div class="table-scroll"><table>';
+  md.renderer.rules.table_close = () => '</table></div>';
+
+  // Resolve relative local images via folio-file://
+  const defaultImage =
+    md.renderer.rules.image ||
+    ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+
+  md.renderer.rules.image = (tokens, idx, options, env, self) => {
+    const renderEnv = env as RenderEnv | undefined;
+    const token = tokens[idx];
+    const rawSrc = token.attrGet('src');
+    const src = rawSrc != null ? String(rawSrc) : null;
+    if (
+      src &&
+      renderEnv?.dirPath &&
+      !/^(https?:|data:|blob:|folio-file:|file:)/i.test(src)
+    ) {
+      const abs = resolveLocalPath(renderEnv.dirPath, src);
+      token.attrSet('src', `folio-file://local?path=${encodeURIComponent(abs)}`);
+    }
+    return defaultImage(tokens, idx, options, env, self);
+  };
+
+  return md;
+}
+
+const mdEngine = createMarkdownEngine();
+
+export function renderMarkdown(source: string, dirPath: string | null = null): RenderedMarkdown {
+  const env: RenderEnv = {
+    toc: [],
+    slugCounter: new Map<string, number>(),
+    dirPath,
+  };
+
+  // Track task list item indices and normalize checkbox attributes cleanly
+  let taskIndex = 0;
+  const rawRendered = mdEngine.render(source, env);
+  const toc = env.toc;
+  const withTaskIdx = rawRendered.replace(
+    /<input class="task-list-item-checkbox"([^>]*)>/g,
+    (_m, attrs: string) => {
+      const isChecked = /\bchecked\b/i.test(attrs);
+      return `<input type="checkbox" class="task-list-item-checkbox" data-task-index="${taskIndex++}" data-checked="${
+        isChecked ? 'true' : 'false'
+      }"${isChecked ? ' checked' : ''}>`;
+    }
+  );
+
+  const withAlerts = transformAlerts(withTaskIdx);
+
+  const sanitized = DOMPurify.sanitize(withAlerts, {
+    ADD_TAGS: [
+      'math',
+      'semantics',
+      'mrow',
+      'mi',
+      'mo',
+      'mn',
+      'msup',
+      'msub',
+      'msubsup',
+      'mfrac',
+      'msqrt',
+      'mroot',
+      'mtable',
+      'mtr',
+      'mtd',
+      'mtext',
+      'mspace',
+      'annotation',
+      'input',
+    ],
+    ADD_ATTR: [
+      'target',
+      'data-copy-b64',
+      'data-mermaid-b64',
+      'data-task-index',
+      'data-checked',
+      'checked',
+      'type',
+      'disabled',
+      'aria-hidden',
+      'xmlns',
+      'encoding',
+      'style',
+      'id',
+    ],
+    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|data|blob|folio-file|file):|#)/i,
+  });
+
+  // Compute word / char count (CJK + Latin words)
+  const plainText = source
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`]+`/g, ' ')
+    .replace(/[#>*_~\-[\]()]/g, ' ');
+  const cjkChars = (plainText.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) || []).length;
+  const latinWords = (
+    plainText
+      .replace(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g, ' ')
+      .match(/[a-zA-Z0-9]+/g) || []
+  ).length;
+  const wordCount = cjkChars + latinWords;
+  const charCount = source.length;
+  const readingMinutes = Math.max(1, Math.ceil(wordCount / 320));
+
+  return {
+    html: sanitized,
+    toc,
+    wordCount,
+    charCount,
+    readingMinutes,
+  };
+}

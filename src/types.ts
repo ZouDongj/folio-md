@@ -1,0 +1,139 @@
+export type ThemeId = 'claude-light' | 'claude-dark' | 'sepia' | 'midnight';
+export type FontStyle = 'editorial' | 'serif' | 'sans';
+export type ViewMode = 'read' | 'split' | 'edit';
+export type EditorMode = 'wysiwyg' | 'source';
+export type ContentWidth = 'narrow' | 'comfortable' | 'wide' | 'full';
+export type SidebarTab = 'files' | 'outline';
+
+export interface FileTreeNode {
+  name: string;
+  path: string;
+  type: 'folder' | 'file';
+  ext?: string;
+  children?: FileTreeNode[];
+}
+
+export interface TocItem {
+  id: string;
+  text: string;
+  level: number;
+}
+
+export interface DocTab {
+  id: string;
+  title: string;
+  filePath: string | null;
+  dirPath: string | null;
+  content: string;
+  savedContent: string;
+  mtimeMs?: number;
+  isWelcome?: boolean;
+  externalConflict?: string | null;
+}
+
+export interface RecentFile {
+  path: string;
+  name: string;
+  openedAt: number;
+}
+
+export interface AppSettings {
+  theme: ThemeId;
+  fontStyle: FontStyle;
+  fontSize: number; // 14 - 22
+  contentWidth: ContentWidth;
+  showLeftSidebar: boolean;
+  showRightOutline: boolean;
+  leftSidebarTab: SidebarTab;
+  viewMode: ViewMode;
+  editorMode: EditorMode;
+  focusMode: boolean;
+  lastFolderPath: string | null;
+  recentFiles: RecentFile[];
+}
+
+export interface FolioAPI {
+  openFileDialog: () => Promise<string[] | null>;
+  readFile: (filePath: string) => Promise<{
+    ok: boolean;
+    filePath?: string;
+    name?: string;
+    dir?: string;
+    content?: string;
+    mtimeMs?: number;
+    size?: number;
+    error?: string;
+  }>;
+  writeFile: (
+    filePath: string,
+    content: string
+  ) => Promise<{ ok: boolean; filePath?: string; mtimeMs?: number; error?: string }>;
+  saveAsDialog: (
+    defaultName: string,
+    content: string
+  ) => Promise<{
+    ok: boolean;
+    canceled?: boolean;
+    filePath?: string;
+    name?: string;
+    dir?: string;
+    mtimeMs?: number;
+    error?: string;
+  }>;
+  createFileInFolder: (
+    folderPath: string,
+    fileName: string,
+    initialContent?: string
+  ) => Promise<{ ok: boolean; filePath?: string; name?: string; content?: string; error?: string }>;
+  revealInExplorer: (targetPath: string) => Promise<boolean>;
+
+  openFolderDialog: () => Promise<{
+    folderPath: string;
+    name: string;
+    tree: FileTreeNode[];
+  } | null>;
+  readFolderTree: (folderPath: string) => Promise<{
+    ok: boolean;
+    folderPath?: string;
+    name?: string;
+    tree?: FileTreeNode[];
+    error?: string;
+  }>;
+  statPath: (targetPath: string) => Promise<{
+    ok: boolean;
+    isDirectory?: boolean;
+    isFile?: boolean;
+    ext?: string;
+  }>;
+
+  watchFile: (filePath: string | null) => Promise<boolean>;
+  watchFolder: (folderPath: string | null) => Promise<boolean>;
+
+  exportPdf: (
+    html: string,
+    defaultName: string
+  ) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }>;
+  exportHtml: (
+    html: string,
+    defaultName: string
+  ) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }>;
+
+  setThemeOverlay: (color: string, symbolColor: string) => Promise<void>;
+  openExternal: (url: string) => Promise<boolean>;
+  getInitialPath: () => Promise<string | null>;
+  getPathForFile: (file: File) => string;
+
+  onFileExternalChange: (
+    cb: (payload: { filePath: string; content: string; mtimeMs: number }) => void
+  ) => () => void;
+  onFolderChanged: (
+    cb: (payload: { folderPath: string; tree: FileTreeNode[] }) => void
+  ) => () => void;
+  onOpenPathFromOS: (cb: (targetPath: string) => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    folioAPI?: FolioAPI;
+  }
+}
