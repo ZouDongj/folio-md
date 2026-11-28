@@ -74,6 +74,11 @@ const MAIN_STRINGS = {
     conflictOverwriteMessage: (name) => `「${name}」在磁盘上已被外部程序修改。`,
     conflictOverwriteDetail: '继续保存将覆盖磁盘上的外部版本。你可以选择取消，然后在顶部横幅点击「重新加载」查看最新内容。',
     btnOverwrite: '覆盖磁盘文件',
+    encodingSaveTitle: '转换文件编码确认',
+    encodingSaveMessage: (name, enc) => `「${name}」原文件不是 UTF-8 编码（检测到 ${enc}）。`,
+    encodingSaveDetail: '直接保存将会把原文件转为 UTF-8 编码写回磁盘。你可以选择「另存为 UTF-8」以保留原始旧编码文件。',
+    btnSaveAsUtf8: '另存为 UTF-8',
+    btnConvertAndSave: '转为 UTF-8 保存',
   },
   en: {
     openFileTitle: 'Open Markdown File',
@@ -107,11 +112,152 @@ const MAIN_STRINGS = {
     conflictOverwriteDetail:
       'Saving now will overwrite the newer version on disk. You can cancel and click Reload in the banner to inspect the external changes.',
     btnOverwrite: 'Overwrite Disk File',
+    encodingSaveTitle: 'Convert File Encoding',
+    encodingSaveMessage: (name, enc) => `"${name}" is not UTF-8 encoded (detected ${enc}).`,
+    encodingSaveDetail:
+      'Saving directly will overwrite the original file as UTF-8. Choose "Save As UTF-8" to preserve the original legacy-encoded file.',
+    btnSaveAsUtf8: 'Save As UTF-8',
+    btnConvertAndSave: 'Save as UTF-8',
   },
 };
 
 function getMainStrings() {
   return MAIN_STRINGS[currentLanguage] || MAIN_STRINGS.en;
+}
+
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+let GB18030_FATAL_DECODER = null;
+let GB18030_LOOSE_DECODER = null;
+try {
+  GB18030_FATAL_DECODER = new TextDecoder('gb18030', { fatal: true });
+  GB18030_LOOSE_DECODER = new TextDecoder('gb18030', { fatal: false });
+} catch {
+  // Fallback if ICU lacks gb18030
+}
+
+/**
+ * Decodes a raw file buffer with strict UTF-8 validation first, falling back to
+ * GB18030/GBK for legacy Chinese text files so non-UTF-8 files never silently become U+FFFD mojibake.
+ */
+function decodeFileBuffer(buf) {
+  try {
+    let text = UTF8_FATAL_DECODER.decode(buf);
+    if (text.charCodeAt(0) === 0xfeff) {
+      text = text.slice(1);
+    }
+    return { content: text, encoding: 'utf-8' };
+  } catch {
+    if (GB18030_FATAL_DECODER) {
+      try {
+        return { content: GB18030_FATAL_DECODER.decode(buf), encoding: 'gb18030' };
+      } catch {
+        // Fall through to loose decoder
+      }
+    }
+    const fallback = GB18030_LOOSE_DECODER
+      ? GB18030_LOOSE_DECODER.decode(buf)
+      : buf.toString('utf-8');
+    return { content: fallback, encoding: 'unknown' };
+  }
+}
+
+/**
+ * Resolves a KaTeX font filename (e.g. KaTeX_Main-Regular-xxxx.woff2 or KaTeX_Main-Regular.woff2)
+ * from the bundled dist/assets directory or node_modules/katex/dist/fonts.
+ */
+function findLocalFontFile(rawFontUrl) {
+  const clean = rawFontUrl.split(/[?#]/)[0].replace(/^file:\/\/\/?/i, '').replace(/^https?:\/\/[^/]+/i, '');
+  const baseName = path.basename(decodeURIComponent(clean));
+  const candidates = [
+    path.join(__dirname, '..', 'dist', clean.replace(/^\/+/, '')),
+    path.join(__dirname, '..', 'dist', 'assets', baseName),
+    path.join(__dirname, '..', 'node_modules', 'katex', 'dist', 'fonts', baseName),
+  ];
+  const unhashed = baseName.replace(/-[A-Za-z0-9_-]{6,12}(\.(?:woff2?|ttf))$/i, '$1');
+  if (unhashed !== baseName) {
+    candidates.push(path.join(__dirname, '..', 'node_modules', 'katex', 'dist', 'fonts', unhashed));
+  }
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+/**
+ * Inlines bundled math fonts (preferring .woff2, falling back to .woff / .ttf) as Base64 data URIs
+ * inside exported standalone HTML so ZERO local or host font paths remain.
+ */
+async function inlineExportFontsInHtml(html) {
+  const fontFaceRegex = /@font-face\s*\{[^}]*\}/gi;
+  const matches = Array.from(html.matchAll(fontFaceRegex));
+  if (matches.length === 0) return html;
+
+  const fontCache = new Map();
+  const formatOrder = [
+    { ext: 'woff2', mime: 'font/woff2', fmt: 'woff2' },
+    { ext: 'woff', mime: 'font/woff', fmt: 'woff' },
+    { ext: 'ttf', mime: 'font/ttf', fmt: 'truetype' },
+  ];
+
+  let result = html;
+  for (const m of matches) {
+    const block = m[0];
+    if (!/url\(/i.test(block)) continue;
+
+    // 1. If Vite already inlined the woff2 as a data URI, keep just that woff2 data URI and drop trailing .woff/.ttf URLs
+    const existingDataWoff2 = block.match(/url\(\s*["']?(data:font\/woff2;base64,[A-Za-z0-9+/=]+)["']?\s*\)/i);
+    if (existingDataWoff2) {
+      const updatedBlock = block.replace(
+        /src\s*:(?:[^;}(]|\([^)]*\))+;?/gi,
+        `src:url(${existingDataWoff2[1]}) format("woff2");`
+      );
+      result = result.replace(block, updatedBlock);
+      continue;
+    }
+
+    // 2. Otherwise pick highest-priority local font URL (woff2 -> woff -> ttf) and inline as Base64
+    let chosen = null;
+    for (const spec of formatOrder) {
+      const re = new RegExp(`url\\(\\s*["']?([^)"']+\\.${spec.ext}(?:\\?[^)"']*)?)["']?\\s*\\)`, 'i');
+      const fm = block.match(re);
+      if (fm && !fm[1].startsWith('data:')) {
+        chosen = { rawUrl: fm[1], ...spec };
+        break;
+      }
+    }
+    if (!chosen) continue;
+
+    const cacheKey = `${chosen.ext}:${chosen.rawUrl}`;
+    let dataUri = fontCache.get(cacheKey);
+    if (dataUri === undefined) {
+      const localFontPath = findLocalFontFile(chosen.rawUrl);
+      if (localFontPath) {
+        try {
+          const buf = await fs.promises.readFile(localFontPath);
+          dataUri = `data:${chosen.mime};base64,${buf.toString('base64')}`;
+        } catch {
+          dataUri = null;
+        }
+      } else {
+        dataUri = null;
+      }
+      fontCache.set(cacheKey, dataUri);
+    }
+
+    if (dataUri) {
+      const updatedBlock = block.replace(
+        /src\s*:(?:[^;}(]|\([^)]*\))+;?/gi,
+        `src:url(${dataUri}) format("${chosen.fmt}");`
+      );
+      result = result.replace(block, updatedBlock);
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -476,6 +622,25 @@ ipcMain.handle('dialog:confirm-overwrite-conflict', async (_event, title) => {
   return response === 1;
 });
 
+ipcMain.handle('dialog:confirm-encoding-save', async (_event, { title, encoding }) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return 'cancel';
+  const t = getMainStrings();
+  const label = encoding === 'gb18030' ? 'GBK / GB18030' : String(encoding || 'non-UTF-8');
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    title: t.encodingSaveTitle,
+    message: t.encodingSaveMessage(String(title || 'document'), label),
+    detail: t.encodingSaveDetail,
+    buttons: [t.btnSaveAsUtf8, t.btnConvertAndSave, t.btnCancel],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+  });
+  if (response === 0) return 'save-as';
+  if (response === 1) return 'utf8';
+  return 'cancel';
+});
+
 ipcMain.handle('file:open-dialog', async () => {
   if (!mainWindow) return null;
   const t = getMainStrings();
@@ -494,14 +659,16 @@ ipcMain.handle('file:open-dialog', async () => {
 
 ipcMain.handle('file:read', async (_event, filePath) => {
   try {
-    const content = await fs.promises.readFile(filePath, 'utf-8');
+    const rawBuf = await fs.promises.readFile(filePath);
+    const decoded = decodeFileBuffer(rawBuf);
     const stat = await fs.promises.stat(filePath);
     return {
       ok: true,
       filePath,
       name: path.basename(filePath),
       dir: path.dirname(filePath),
-      content,
+      content: decoded.content,
+      encoding: decoded.encoding,
       mtimeMs: stat.mtimeMs,
       size: stat.size,
     };
@@ -510,30 +677,49 @@ ipcMain.handle('file:read', async (_event, filePath) => {
   }
 });
 
-ipcMain.handle('file:write', async (_event, { filePath, content, expectedMtimeMs, force }) => {
-  try {
-    if (!force && typeof expectedMtimeMs === 'number' && fs.existsSync(filePath)) {
-      const existingStat = await fs.promises.stat(filePath);
-      if (Math.abs(existingStat.mtimeMs - expectedMtimeMs) > 50) {
-        const diskContent = await fs.promises.readFile(filePath, 'utf-8');
-        if (diskContent !== content) {
-          return {
-            ok: false,
-            conflict: true,
-            diskContent,
-            diskMtimeMs: existingStat.mtimeMs,
-          };
+ipcMain.handle(
+  'file:write',
+  async (_event, { filePath, content, expectedMtimeMs, expectedSavedContent, force }) => {
+    try {
+      if (!force && fs.existsSync(filePath)) {
+        const existingStat = await fs.promises.stat(filePath);
+        if (typeof expectedSavedContent === 'string') {
+          // Content-based conflict detection: 100% immune to coarse filesystem timestamps (e.g. +10ms, FAT32, cloud sync)
+          const rawBuf = await fs.promises.readFile(filePath);
+          const diskDecoded = decodeFileBuffer(rawBuf);
+          if (diskDecoded.content !== expectedSavedContent && diskDecoded.content !== content) {
+            return {
+              ok: false,
+              conflict: true,
+              diskContent: diskDecoded.content,
+              diskMtimeMs: existingStat.mtimeMs,
+            };
+          }
+        } else if (
+          typeof expectedMtimeMs === 'number' &&
+          Math.abs(existingStat.mtimeMs - expectedMtimeMs) > 0
+        ) {
+          const rawBuf = await fs.promises.readFile(filePath);
+          const diskDecoded = decodeFileBuffer(rawBuf);
+          if (diskDecoded.content !== content) {
+            return {
+              ok: false,
+              conflict: true,
+              diskContent: diskDecoded.content,
+              diskMtimeMs: existingStat.mtimeMs,
+            };
+          }
         }
       }
+      selfWriteGuard.set(filePath, Date.now());
+      await fs.promises.writeFile(filePath, content, 'utf-8');
+      const stat = await fs.promises.stat(filePath);
+      return { ok: true, filePath, mtimeMs: stat.mtimeMs };
+    } catch (err) {
+      return { ok: false, error: err.message || getMainStrings().writeFailed };
     }
-    selfWriteGuard.set(filePath, Date.now());
-    await fs.promises.writeFile(filePath, content, 'utf-8');
-    const stat = await fs.promises.stat(filePath);
-    return { ok: true, filePath, mtimeMs: stat.mtimeMs };
-  } catch (err) {
-    return { ok: false, error: err.message || getMainStrings().writeFailed };
   }
-});
+);
 
 ipcMain.handle('file:save-as-dialog', async (_event, { defaultName, content }) => {
   if (!mainWindow) return { ok: false, canceled: true };
@@ -652,12 +838,13 @@ ipcMain.handle('watch:file', async (_event, filePath) => {
         const lastSelf = selfWriteGuard.get(filePath) || 0;
         if (Date.now() - lastSelf < 1000) return;
         try {
-          const content = await fs.promises.readFile(filePath, 'utf-8');
+          const rawBuf = await fs.promises.readFile(filePath);
+          const decoded = decodeFileBuffer(rawBuf);
           const stat = await fs.promises.stat(filePath);
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('file:external-change', {
               filePath,
-              content,
+              content: decoded.content,
               mtimeMs: stat.mtimeMs,
             });
           }
@@ -710,7 +897,8 @@ ipcMain.handle('export:html', async (_event, { html, defaultName }) => {
     return { ok: false, canceled: true };
   }
   try {
-    const standaloneHtml = await inlineLocalImagesInHtml(html);
+    const withImages = await inlineLocalImagesInHtml(html);
+    const standaloneHtml = await inlineExportFontsInHtml(withImages);
     await fs.promises.writeFile(result.filePath, standaloneHtml, 'utf-8');
     return { ok: true, filePath: result.filePath };
   } catch (err) {

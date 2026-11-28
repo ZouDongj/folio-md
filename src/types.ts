@@ -20,6 +20,8 @@ export interface TocItem {
   level: number;
 }
 
+export type FileEncoding = 'utf-8' | 'gb18030' | 'unknown';
+
 export interface DocTab {
   id: string;
   title: string;
@@ -28,6 +30,8 @@ export interface DocTab {
   content: string;
   savedContent: string;
   mtimeMs?: number;
+  sourceEncoding?: FileEncoding;
+  encodingBannerDismissed?: boolean;
   isWelcome?: boolean;
   externalConflict?: string | null;
   externalConflictMtimeMs?: number | null;
@@ -63,6 +67,7 @@ export interface FolioAPI {
     name?: string;
     dir?: string;
     content?: string;
+    encoding?: FileEncoding;
     mtimeMs?: number;
     size?: number;
     error?: string;
@@ -70,7 +75,7 @@ export interface FolioAPI {
   writeFile: (
     filePath: string,
     content: string,
-    options?: { expectedMtimeMs?: number; force?: boolean }
+    options?: { expectedMtimeMs?: number; expectedSavedContent?: string; force?: boolean }
   ) => Promise<{
     ok: boolean;
     filePath?: string;
@@ -134,6 +139,7 @@ export interface FolioAPI {
   setLanguage?: (language: Language) => Promise<void>;
   confirmUnsavedClose?: (titles: string[]) => Promise<'save' | 'discard' | 'cancel'>;
   confirmOverwriteConflict?: (title: string) => Promise<boolean>;
+  confirmEncodingSave?: (title: string, encoding: FileEncoding) => Promise<'utf8' | 'save-as' | 'cancel'>;
   confirmClose?: () => Promise<void>;
   openExternal: (url: string) => Promise<boolean>;
   getInitialPath: () => Promise<string | null>;

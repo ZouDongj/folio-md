@@ -38,8 +38,24 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function resolveLocalPath(baseDir: string, relPath: string): string {
-  const cleanRel = decodeURIComponent(relPath.split(/[?#]/)[0]).replace(/\\/g, '/');
+/**
+ * Allows safe absolute URLs (http, https, mailto, tel, data:image/*, blob, folio-file, file),
+ * hash anchors (#...), and relative paths (e.g. beta.md, ./docs/ch2.md) while blocking
+ * executable schemes such as javascript:, vbscript:, and data:text/html.
+ */
+export const SAFE_URI_REGEXP =
+  /^(?:(?:https?|mailto|tel|blob|folio-file|file):|data:image\/|#|(?![\s\u0000-\u0020]*[a-zA-Z][a-zA-Z0-9+.-]*:))/i;
+
+export function resolveLocalPath(baseDir: string, relPath: string): string {
+  // Strip optional query string (?...) only, preserving literal '#' in local filenames like "figure #1.png"
+  // (Document link callers split "#heading" anchors explicitly before calling resolveLocalPath.)
+  let cleanPath = relPath.split('?')[0];
+  try {
+    cleanPath = decodeURIComponent(cleanPath);
+  } catch {
+    // Keep raw path if percent-encoding is malformed (e.g. literal % in filename)
+  }
+  const cleanRel = cleanPath.replace(/\\/g, '/');
   if (/^[a-zA-Z]:\//.test(cleanRel) || cleanRel.startsWith('/')) {
     return cleanRel;
   }
@@ -433,7 +449,7 @@ export function renderMarkdown(
       'style',
       'id',
     ],
-    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|data|blob|folio-file|file):|#)/i,
+    ALLOWED_URI_REGEXP: SAFE_URI_REGEXP,
   });
 
   // Compute word / char count (CJK + Latin words)

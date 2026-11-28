@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { EditorContent, useEditor } from '@tiptap/react';
+import { EditorContent, Extension, useEditor } from '@tiptap/react';
+import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import StarterKit from '@tiptap/starter-kit';
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
 import TaskList from '@tiptap/extension-task-list';
@@ -30,8 +32,62 @@ import {
   X,
 } from 'lucide-react';
 import { getMessages } from '../lib/i18n';
+import { SAFE_URI_REGEXP } from '../lib/markdown';
 import { editorHtmlToMarkdown, markdownToEditorHtml } from '../lib/wysiwygMarkdown';
 import type { EditorMode, Language } from '../types';
+
+interface FindState {
+  query: string;
+  index: number;
+}
+
+const findHighlightKey = new PluginKey('folioFindHighlight');
+
+function collectDocMatches(
+  doc: Parameters<typeof DecorationSet.create>[0],
+  rawQuery: string
+): Array<{ from: number; to: number }> {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return [];
+  const matches: Array<{ from: number; to: number }> = [];
+  doc.descendants((node, pos) => {
+    if (!node.isText || !node.text) return;
+    const lower = node.text.toLowerCase();
+    let idx = lower.indexOf(q);
+    while (idx !== -1) {
+      matches.push({ from: pos + idx, to: pos + idx + q.length });
+      idx = lower.indexOf(q, idx + q.length);
+    }
+  });
+  return matches;
+}
+
+function createFindHighlightExtension(stateRef: React.MutableRefObject<FindState>) {
+  return Extension.create({
+    name: 'folioFindHighlight',
+    addProseMirrorPlugins() {
+      return [
+        new Plugin({
+          key: findHighlightKey,
+          props: {
+            decorations(state) {
+              const { query, index } = stateRef.current;
+              const matches = collectDocMatches(state.doc, query);
+              if (matches.length === 0) return DecorationSet.empty;
+              const activeIdx = Math.max(0, Math.min(index, matches.length - 1));
+              const decos = matches.map((m, i) =>
+                Decoration.inline(m.from, m.to, {
+                  class: i === activeIdx ? 'folio-find-hit current' : 'folio-find-hit',
+                })
+              );
+              return DecorationSet.create(state.doc, decos);
+            },
+          },
+        }),
+      ];
+    },
+  });
+}
 
 const FolioImage = Image.extend({
   addAttributes() {
@@ -80,6 +136,9 @@ export interface RichEditorPaneProps {
   dirPath: string | null;
   fontSize: number;
   editorMode: EditorMode;
+  findQuery?: string;
+  findIndex?: number;
+  onFindMatchCount?: (count: number) => void;
   onChangeEditorMode: (mode: EditorMode) => void;
   onChange: (next: string) => void;
 }
@@ -91,6 +150,9 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
   dirPath,
   fontSize,
   editorMode,
+  findQuery = '',
+  findIndex = 0,
+  onFindMatchCount,
   onChangeEditorMode,
   onChange,
 }) => {
@@ -101,6 +163,9 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
   onChangeRef.current = onChange;
   const placeholderRef = useRef(msg.editor.richPlaceholder);
   placeholderRef.current = msg.editor.richPlaceholder;
+  const findStateRef = useRef<FindState>({ query: findQuery, index: findIndex });
+  findStateRef.current = { query: findQuery, index: findIndex };
+  const findExtensionRef = useRef(createFindHighlightExtension(findStateRef));
 
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
@@ -113,6 +178,7 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
         link: {
           openOnClick: false,
           autolink: true,
+          isAllowedUri: (url) => SAFE_URI_REGEXP.test(url),
           HTMLAttributes: {
             rel: 'noopener noreferrer',
           },
@@ -134,6 +200,7 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       Placeholder.configure({
         placeholder: () => placeholderRef.current,
       }),
+      findExtensionRef.current,
     ],
     content: markdownToEditorHtml(value, dirPath),
     editorProps: {
@@ -150,6 +217,29 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       }
     },
   });
+
+  // Refresh find highlights, match count, and smooth-scroll to active hit in WYSIWYG mode
+  useEffect(() => {
+    if (!editor) return;
+    const matches = collectDocMatches(editor.state.doc, findQuery);
+    onFindMatchCount?.(matches.length);
+    editor.view.dispatch(editor.state.tr.setMeta(findHighlightKey, true));
+
+    if (matches.length > 0) {
+      const activeIdx = Math.max(0, Math.min(findIndex, matches.length - 1));
+      const hit = matches[activeIdx];
+      requestAnimationFrame(() => {
+        try {
+          const domPos = editor.view.domAtPos(hit.from);
+          const el =
+            domPos.node instanceof HTMLElement ? domPos.node : domPos.node.parentElement;
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } catch {
+          // ignore stale pos
+        }
+      });
+    }
+  }, [editor, findQuery, findIndex, value, onFindMatchCount]);
 
   // Refresh placeholder decoration if UI language changes while editor is open
   useEffect(() => {

@@ -31,6 +31,8 @@ contextBridge.exposeInMainWorld('folioAPI', {
   setLanguage: (language) => ipcRenderer.invoke('app:set-language', language),
   confirmUnsavedClose: (titles) => ipcRenderer.invoke('dialog:confirm-unsaved-close', titles),
   confirmOverwriteConflict: (title) => ipcRenderer.invoke('dialog:confirm-overwrite-conflict', title),
+  confirmEncodingSave: (title, encoding) =>
+    ipcRenderer.invoke('dialog:confirm-encoding-save', { title, encoding }),
   confirmClose: () => ipcRenderer.invoke('app:confirm-close'),
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
   getInitialPath: () => ipcRenderer.invoke('app:get-initial-path'),

@@ -9,6 +9,19 @@ function escapeTitle(str: string): string {
   return str.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+/**
+ * Safely encodes a local filesystem path into a standards-compliant file:/// URL,
+ * properly percent-encoding special filename characters such as #, ?, %, and spaces.
+ */
+export function localPathToFileUrl(localPath: string): string {
+  const normalized = localPath.replace(/\\/g, '/');
+  const encoded = normalized
+    .split('/')
+    .map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+    .join('/');
+  return encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+}
+
 let exportMermaidCounter = 0;
 
 /**
@@ -95,23 +108,20 @@ export async function buildStandaloneHtml(
     }
   });
 
-  // Rewrite folio-file:// URLs to file:/// for PDF printing;
+  // Rewrite folio-file:// URLs to properly percent-encoded file:/// URLs for PDF printing;
   // for standalone HTML, Electron main process replaces both folio-file:// and file:/// with embedded Base64 data URIs.
   if (forPdf) {
     workingRoot.querySelectorAll('img').forEach((img) => {
       const src = img.getAttribute('src') || '';
       if (src.startsWith('folio-file://local?path=')) {
         const decoded = decodeURIComponent(src.slice('folio-file://local?path='.length));
-        const normalized = decoded.replace(/\\/g, '/');
-        img.setAttribute(
-          'src',
-          normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`
-        );
+        img.setAttribute('src', localPathToFileUrl(decoded));
       }
     });
   }
 
   const bodyHtml = workingRoot.innerHTML;
+  const hasMath = bodyHtml.includes('katex');
 
   const extraExportCss = `
     html, body {
@@ -154,7 +164,7 @@ export async function buildStandaloneHtml(
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeTitle(title)}</title>
-  <style>${katexCss}</style>
+  ${hasMath ? `<style>${katexCss}</style>` : ''}
   <style>${tokensCss}</style>
   <style>${markdownCss}</style>
   <style>${extraExportCss}</style>

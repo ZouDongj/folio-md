@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { getMessages } from '../lib/i18n';
-import { fromBase64 } from '../lib/markdown';
+import { fromBase64, resolveLocalPath } from '../lib/markdown';
 import { getMermaidConfig, loadMermaid } from '../lib/mermaidRuntime';
 import { clearManualTableOverrides, evaluateAllTables } from '../lib/tableLayout';
 import type { ContentWidth, FontStyle, Language, ThemeId, TocItem } from '../types';
@@ -9,6 +9,7 @@ import type { ContentWidth, FontStyle, Language, ThemeId, TocItem } from '../typ
 interface PreviewPaneProps {
   language: Language;
   html: string;
+  dirPath: string | null;
   toc: TocItem[];
   theme: ThemeId;
   fontSize: number;
@@ -20,6 +21,7 @@ interface PreviewPaneProps {
   onActiveHeadingChange: (id: string | null) => void;
   onScrolledChange?: (isScrolled: boolean) => void;
   onToggleTask: (taskIndex: number) => void;
+  onOpenRelativeLink?: (resolvedPath: string, hash?: string) => void;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   articleRef: React.RefObject<HTMLElement | null>;
 }
@@ -101,6 +103,7 @@ function applyFindMarks(root: HTMLElement, query: string): HTMLElement[] {
 export const PreviewPane: React.FC<PreviewPaneProps> = ({
   language,
   html,
+  dirPath,
   toc,
   theme,
   fontSize,
@@ -112,6 +115,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   onActiveHeadingChange,
   onScrolledChange,
   onToggleTask,
+  onOpenRelativeLink,
   scrollContainerRef,
   articleRef,
 }) => {
@@ -435,6 +439,15 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           window.folioAPI.openExternal(href);
         } else {
           window.open(href, '_blank', 'noopener');
+        }
+      } else if (dirPath && onOpenRelativeLink && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href)) {
+        e.preventDefault();
+        const hashIdx = href.indexOf('#');
+        const pathPart = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
+        const hashPart = hashIdx >= 0 ? href.slice(hashIdx + 1) : undefined;
+        if (pathPart) {
+          const resolved = resolveLocalPath(dirPath, pathPart);
+          onOpenRelativeLink(resolved, hashPart);
         }
       }
     }

@@ -66,13 +66,14 @@ function toggleNthTaskInMarkdown(source: string, targetIndex: number): string {
   let taskIdx = 0;
 
   for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trimStart();
+    const withoutQuote = lines[i].replace(/^(?:\s*>\s*)+/, '');
+    const trimmed = withoutQuote.trimStart();
     if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
       inFence = !inFence;
       continue;
     }
     if (inFence) continue;
-    const match = lines[i].match(/^(\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\]\s+.*)$/);
+    const match = lines[i].match(/^((?:\s*>\s*)*\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\]\s+.*)$/);
     if (match) {
       if (taskIdx === targetIndex) {
         const nextMark = match[2] === ' ' ? 'x' : ' ';
@@ -276,6 +277,7 @@ export const App: React.FC = () => {
         content: res.content,
         savedContent: res.content,
         mtimeMs: res.mtimeMs,
+        sourceEncoding: res.encoding || 'utf-8',
       };
 
       setTabs((prev) => {
@@ -531,8 +533,11 @@ export const App: React.FC = () => {
                 dirPath: res.dir || null,
                 savedContent: targetTab.content,
                 mtimeMs: res.mtimeMs,
+                sourceEncoding: 'utf-8',
+                encodingBannerDismissed: false,
                 isWelcome: false,
                 externalConflict: null,
+                externalConflictMtimeMs: null,
               }
             : t
         )
@@ -551,6 +556,27 @@ export const App: React.FC = () => {
         return saveTabAs(targetTab);
       }
 
+      // Never rewrite an unchanged file on disk (protects legacy/GBK files and avoids needless disk writes)
+      if (
+        targetTab.content === targetTab.savedContent &&
+        (targetTab.externalConflict === null || targetTab.externalConflict === undefined)
+      ) {
+        return true;
+      }
+
+      // If this file was decoded from a legacy non-UTF-8 encoding (e.g. GBK), confirm before converting to UTF-8
+      if (targetTab.sourceEncoding && targetTab.sourceEncoding !== 'utf-8') {
+        const encChoice = window.folioAPI.confirmEncodingSave
+          ? await window.folioAPI.confirmEncodingSave(targetTab.title, targetTab.sourceEncoding)
+          : window.confirm(msg.encoding.confirmConvert(targetTab.title, targetTab.sourceEncoding))
+            ? 'utf8'
+            : 'cancel';
+        if (encChoice === 'cancel') return false;
+        if (encChoice === 'save-as') {
+          return saveTabAs(targetTab);
+        }
+      }
+
       let forceWrite = false;
       if (targetTab.externalConflict !== null && targetTab.externalConflict !== undefined) {
         const ok = await confirmOverwrite(targetTab.title);
@@ -560,6 +586,7 @@ export const App: React.FC = () => {
 
       let res = await window.folioAPI.writeFile(targetTab.filePath, targetTab.content, {
         expectedMtimeMs: targetTab.mtimeMs,
+        expectedSavedContent: targetTab.savedContent,
         force: forceWrite,
       });
 
@@ -589,7 +616,15 @@ export const App: React.FC = () => {
       setTabs((prev) =>
         prev.map((t) =>
           t.id === targetTab.id
-            ? { ...t, savedContent: targetTab.content, mtimeMs: res.mtimeMs, externalConflict: null }
+            ? {
+                ...t,
+                savedContent: targetTab.content,
+                mtimeMs: res.mtimeMs,
+                sourceEncoding: 'utf-8',
+                encodingBannerDismissed: false,
+                externalConflict: null,
+                externalConflictMtimeMs: null,
+              }
             : t
         )
       );
@@ -724,6 +759,41 @@ export const App: React.FC = () => {
       setActiveHeadingId(id);
     },
     [settings.viewMode, updateSettings]
+  );
+
+  const handleFindMatchCount = useCallback((c: number) => {
+    setFindMatchCount(c);
+    setFindIndex((curr) => (c > 0 ? Math.min(curr, c - 1) : 0));
+  }, []);
+
+  const handleOpenRelativeLink = useCallback(
+    async (resolvedPath: string, hash?: string) => {
+      if (!window.folioAPI) return;
+      const st = await window.folioAPI.statPath(resolvedPath);
+      if (st.ok && st.isDirectory) {
+        await loadFolder(resolvedPath);
+        return;
+      }
+      if (st.ok && st.isFile) {
+        await openFilePath(resolvedPath);
+        if (hash) {
+          setTimeout(() => {
+            try {
+              const targetId = decodeURIComponent(hash);
+              const dest = previewArticleRef.current?.querySelector(
+                `[id="${CSS.escape(targetId)}"]`
+              );
+              dest?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            } catch {
+              // ignore invalid hash
+            }
+          }, 120);
+        }
+      } else {
+        pushToast(msg.toasts.cannotOpenFile, true);
+      }
+    },
+    [loadFolder, openFilePath, pushToast, msg]
   );
 
   const handleToggleTask = useCallback(
@@ -1002,6 +1072,36 @@ export const App: React.FC = () => {
           </div>
         )}
 
+        {activeTab.sourceEncoding &&
+          activeTab.sourceEncoding !== 'utf-8' &&
+          !activeTab.encodingBannerDismissed && (
+            <div className="conflict-banner encoding-banner">
+              <span>
+                {activeTab.sourceEncoding === 'gb18030'
+                  ? msg.encoding.bannerGb18030
+                  : msg.encoding.bannerUnknown}
+              </span>
+              <div className="conflict-actions">
+                <button type="button" className="icon-btn primary" onClick={handleSaveAs}>
+                  {msg.encoding.saveAsUtf8}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => {
+                    setTabs((prev) =>
+                      prev.map((t) =>
+                        t.id === activeTab.id ? { ...t, encodingBannerDismissed: true } : t
+                      )
+                    );
+                  }}
+                >
+                  {msg.encoding.dismiss}
+                </button>
+              </div>
+            </div>
+          )}
+
         <div className="stage-body">
           {findOpen && (
             <FindBar
@@ -1037,22 +1137,30 @@ export const App: React.FC = () => {
                   }
                 >
                   <RichEditorPane
+                    key={activeTab.id}
                     language={settings.language}
                     tabId={activeTab.id}
                     value={activeTab.content}
                     dirPath={activeTab.dirPath}
                     fontSize={settings.fontSize}
                     editorMode={settings.editorMode}
+                    findQuery={findQuery}
+                    findIndex={findIndex}
+                    onFindMatchCount={handleFindMatchCount}
                     onChangeEditorMode={(mode) => updateSettings({ editorMode: mode })}
                     onChange={handleContentChange}
                   />
                 </Suspense>
               ) : (
                 <EditorPane
+                  key={activeTab.id}
                   language={settings.language}
                   value={activeTab.content}
                   solo={settings.viewMode === 'edit'}
                   editorMode={settings.editorMode}
+                  findQuery={settings.viewMode === 'edit' ? findQuery : ''}
+                  findIndex={findIndex}
+                  onFindMatchCount={settings.viewMode === 'edit' ? handleFindMatchCount : undefined}
                   onChangeEditorMode={(mode) => updateSettings({ editorMode: mode })}
                   onChange={handleContentChange}
                   onScrollRatio={settings.viewMode === 'split' ? handleEditorScrollSync : undefined}
@@ -1063,6 +1171,7 @@ export const App: React.FC = () => {
               <PreviewPane
                 language={settings.language}
                 html={rendered.html}
+                dirPath={activeTab.dirPath}
                 toc={rendered.toc}
                 theme={settings.theme}
                 fontSize={settings.fontSize}
@@ -1070,13 +1179,11 @@ export const App: React.FC = () => {
                 contentWidth={settings.contentWidth}
                 findQuery={findQuery}
                 findIndex={findIndex}
-                onFindMatchCount={(c) => {
-                  setFindMatchCount(c);
-                  setFindIndex((curr) => (c > 0 ? Math.min(curr, c - 1) : 0));
-                }}
+                onFindMatchCount={handleFindMatchCount}
                 onActiveHeadingChange={setActiveHeadingId}
                 onScrolledChange={setIsScrolled}
                 onToggleTask={handleToggleTask}
+                onOpenRelativeLink={handleOpenRelativeLink}
                 scrollContainerRef={previewScrollRef}
                 articleRef={previewArticleRef}
               />

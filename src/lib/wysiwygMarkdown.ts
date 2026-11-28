@@ -2,29 +2,12 @@ import MarkdownIt from 'markdown-it';
 import taskLists from 'markdown-it-task-lists';
 import DOMPurify from 'dompurify';
 import TurndownService from 'turndown';
+import { SAFE_URI_REGEXP, resolveLocalPath } from './markdown';
 
 interface EditorParseEnv {
   [key: string]: unknown;
   [key: symbol]: unknown;
   dirPath: string | null;
-}
-
-function resolveLocalPath(baseDir: string, relPath: string): string {
-  const cleanRel = decodeURIComponent(relPath.split(/[?#]/)[0]).replace(/\\/g, '/');
-  if (/^[a-zA-Z]:\//.test(cleanRel) || cleanRel.startsWith('/')) {
-    return cleanRel;
-  }
-  const baseParts = baseDir.replace(/\\/g, '/').replace(/\/+$/, '').split('/');
-  const relParts = cleanRel.split('/');
-  for (const part of relParts) {
-    if (!part || part === '.') continue;
-    if (part === '..') {
-      if (baseParts.length > 1) baseParts.pop();
-    } else {
-      baseParts.push(part);
-    }
-  }
-  return baseParts.join('/');
 }
 
 function createEditorMarkdownParser(): InstanceType<typeof MarkdownIt> {
@@ -114,7 +97,7 @@ export function markdownToEditorHtml(source: string, dirPath: string | null = nu
 
   return DOMPurify.sanitize(normalized, {
     ADD_ATTR: ['data-type', 'data-checked', 'data-orig-src', 'colspan', 'rowspan', 'style'],
-    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|data|blob|folio-file|file):|#)/i,
+    ALLOWED_URI_REGEXP: SAFE_URI_REGEXP,
   });
 }
 
@@ -157,7 +140,10 @@ function createMarkdownSerializer(): TurndownService {
       const src = el.getAttribute('data-orig-src') || el.getAttribute('src') || '';
       const title = el.getAttribute('title');
       if (!src) return '';
-      return title ? `![${alt}](${src} "${title.replace(/"/g, '\\"')}")` : `![${alt}](${src})`;
+      const formattedSrc = /[\s()]/.test(src) ? `<${src}>` : src;
+      return title
+        ? `![${alt}](${formattedSrc} "${title.replace(/"/g, '\\"')}")`
+        : `![${alt}](${formattedSrc})`;
     },
   });
 

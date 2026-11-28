@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
   Bold,
   CheckSquare,
@@ -21,6 +21,9 @@ interface EditorPaneProps {
   value: string;
   solo: boolean;
   editorMode?: EditorMode;
+  findQuery?: string;
+  findIndex?: number;
+  onFindMatchCount?: (count: number) => void;
   onChangeEditorMode?: (mode: EditorMode) => void;
   onChange: (next: string) => void;
   onScrollRatio?: (ratio: number) => void;
@@ -31,12 +34,50 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   value,
   solo,
   editorMode,
+  findQuery = '',
+  findIndex = 0,
+  onFindMatchCount,
   onChangeEditorMode,
   onChange,
   onScrollRatio,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const msg = getMessages(language);
+
+  // In pure Source Edit mode (solo=true), provide full Ctrl+F match count & jump-to-selection
+  const findMatches = useMemo(() => {
+    if (!solo) return [] as Array<{ start: number; end: number }>;
+    const q = findQuery.trim().toLowerCase();
+    if (!q) return [] as Array<{ start: number; end: number }>;
+    const lower = value.toLowerCase();
+    const hits: Array<{ start: number; end: number }> = [];
+    let pos = lower.indexOf(q);
+    while (pos !== -1) {
+      hits.push({ start: pos, end: pos + q.length });
+      pos = lower.indexOf(q, pos + q.length);
+    }
+    return hits;
+  }, [solo, value, findQuery]);
+
+  useEffect(() => {
+    if (!solo || !onFindMatchCount) return;
+    onFindMatchCount(findMatches.length);
+  }, [solo, findMatches.length, onFindMatchCount]);
+
+  useEffect(() => {
+    if (!solo || findMatches.length === 0) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    const idx = Math.max(0, Math.min(findIndex, findMatches.length - 1));
+    const hit = findMatches[idx];
+    el.setSelectionRange(hit.start, hit.end);
+
+    // Scroll matched line roughly to vertical center without stealing focus from FindBar
+    const lineNum = value.slice(0, hit.start).split('\n').length - 1;
+    const lineHeight = parseFloat(window.getComputedStyle(el).lineHeight) || 24;
+    const targetTop = Math.max(0, lineNum * lineHeight - el.clientHeight * 0.4);
+    el.scrollTop = targetTop;
+  }, [solo, findMatches, findIndex, value]);
 
   const wrapSelection = (before: string, after = '', placeholder = '') => {
     const el = textareaRef.current;

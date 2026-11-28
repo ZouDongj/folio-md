@@ -199,6 +199,13 @@ export interface Messages {
     keepLocal: string;
     confirmOverwrite: (title: string) => string;
   };
+  encoding: {
+    bannerGb18030: string;
+    bannerUnknown: string;
+    saveAsUtf8: string;
+    dismiss: string;
+    confirmConvert: (title: string, encoding: string) => string;
+  };
   drop: {
     title: string;
     subtitle: string;
@@ -408,6 +415,14 @@ const ZH_CN: Messages = {
     confirmOverwrite: (title) =>
       `「${title}」在磁盘上已被外部程序修改。继续保存将覆盖外部版本，确定覆盖吗？`,
   },
+  encoding: {
+    bannerGb18030: '检测到该文件为旧版 GBK/GB18030 编码，已自动解码显示。未修改时按 Ctrl+S 不会改写原文件；修改后保存将转为 UTF-8。',
+    bannerUnknown: '检测到该文件包含非 UTF-8 字节，已按兼容模式打开。为避免破坏原文件，建议先使用「另存为」。',
+    saveAsUtf8: '另存为 UTF-8',
+    dismiss: '知道了',
+    confirmConvert: (title, enc) =>
+      `「${title}」原文件为 ${enc} 编码，直接保存将覆盖并转为 UTF-8 编码。确定继续？`,
+  },
   drop: {
     title: '松开以打开',
     subtitle: '支持单个 Markdown 文件或整个文件夹',
@@ -616,6 +631,14 @@ const EN: Messages = {
     keepLocal: 'Keep Local',
     confirmOverwrite: (title) =>
       `"${title}" was modified externally on disk. Saving now will overwrite the external changes. Overwrite anyway?`,
+  },
+  encoding: {
+    bannerGb18030: 'Detected legacy GBK/GB18030 encoding and decoded automatically. Unmodified Ctrl+S will not overwrite the file; saving edits will convert it to UTF-8.',
+    bannerUnknown: 'This file contains non-UTF-8 bytes and was opened in fallback mode. Use Save As to avoid altering the original file.',
+    saveAsUtf8: 'Save As UTF-8',
+    dismiss: 'Dismiss',
+    confirmConvert: (title, enc) =>
+      `"${title}" uses ${enc} encoding. Saving will overwrite and convert it to UTF-8. Continue?`,
   },
   drop: {
     title: 'Drop to open',
