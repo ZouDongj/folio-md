@@ -689,10 +689,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         >
           <div className="lightbox-modal" onClick={(e) => e.stopPropagation()}>
             <div className="lightbox-header">
-              <div className="lightbox-title-group">
-                <span>{msg.preview.mermaidLightboxTitle}</span>
-                <span className="lightbox-hint">{msg.preview.zoomHint}</span>
-              </div>
+              <span>{msg.preview.mermaidLightboxTitle}</span>
               <div className="lightbox-controls">
                 <button
                   type="button"

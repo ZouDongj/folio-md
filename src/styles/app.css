@@ -1386,20 +1386,6 @@ mark.folio-find-hit.current {
   user-select: none;
 }
 
-.lightbox-title-group {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.lightbox-hint {
-  font-size: 11.5px;
-  font-weight: 400;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
 .lightbox-controls {
   display: flex;
   align-items: center;
