@@ -1,12 +1,13 @@
 import React, { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { FileUp, Plus, X } from 'lucide-react';
 import { getMessages, resolveInitialLanguage } from '../lib/i18n';
+import { clearAllTabEditorCaches, flushActiveRichEditor } from '../lib/editorCacheBridge';
 import { renderMarkdown } from '../lib/markdown';
 import { getWelcomeMarkdown } from '../lib/welcomeDoc';
 import { TitleBar } from './TitleBar';
 import { Sidebar } from './Sidebar';
 import { OutlinePanel } from './OutlinePanel';
-import { EditorPane } from './EditorPane';
+import { EditorPane, clearSourceEditorTabState } from './EditorPane';
 import { PreviewPane } from './PreviewPane';
 import { FindBar } from './FindBar';
 import { StatusBar } from './StatusBar';
@@ -64,20 +65,73 @@ function normalizePathKey(p: string | null | undefined): string {
   return p ? p.replace(/\\/g, '/').toLowerCase() : '';
 }
 
+const TEXT_DOC_EXTENSIONS = new Set([
+  '.md',
+  '.markdown',
+  '.mdown',
+  '.mkd',
+  '.mdx',
+  '.txt',
+  '.json',
+  '.yaml',
+  '.yml',
+  '.toml',
+  '.xml',
+  '.csv',
+  '.log',
+  '.ini',
+  '.conf',
+]);
+
 function toggleNthTaskInMarkdown(source: string, targetIndex: number): string {
   const lines = source.split('\n');
-  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  let inIndentedCode = false;
+  let prevWasBlankOrStart = true;
+  let prevWasListItem = false;
   let taskIdx = 0;
 
   for (let i = 0; i < lines.length; i++) {
-    const withoutQuote = lines[i].replace(/^(?:\s*>\s*)+/, '');
+    const rawLine = lines[i];
+    const withoutQuote = rawLine.replace(/^(?:\s*>\s*)+/, '');
     const trimmed = withoutQuote.trimStart();
-    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
-      inFence = !inFence;
+
+    if (!inIndentedCode) {
+      if (!fenceChar) {
+        const openFence = withoutQuote.match(/^[ ]{0,3}(`{3,}|~{3,})/);
+        if (openFence) {
+          fenceChar = openFence[1][0];
+          fenceLen = openFence[1].length;
+          prevWasBlankOrStart = false;
+          prevWasListItem = false;
+          continue;
+        }
+      } else {
+        const closeFence = withoutQuote.match(/^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/);
+        if (closeFence && closeFence[1][0] === fenceChar && closeFence[1].length >= fenceLen) {
+          fenceChar = '';
+          fenceLen = 0;
+        }
+        continue;
+      }
+    }
+
+    if (trimmed === '') {
+      prevWasBlankOrStart = true;
       continue;
     }
-    if (inFence) continue;
-    const match = lines[i].match(/^((?:\s*>\s*)*\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\]\s+.*)$/);
+
+    const isIndented4 = /^(?: {4}|\t)/.test(withoutQuote);
+    if (inIndentedCode) {
+      if (isIndented4) continue;
+      inIndentedCode = false;
+    } else if (isIndented4 && prevWasBlankOrStart && !prevWasListItem) {
+      inIndentedCode = true;
+      continue;
+    }
+
+    const match = rawLine.match(/^((?:\s*>\s*)*\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\]\s+.*)$/);
     if (match) {
       if (taskIdx === targetIndex) {
         const nextMark = match[2] === ' ' ? 'x' : ' ';
@@ -85,7 +139,13 @@ function toggleNthTaskInMarkdown(source: string, targetIndex: number): string {
         break;
       }
       taskIdx++;
+      prevWasListItem = true;
+      prevWasBlankOrStart = false;
+      continue;
     }
+
+    prevWasListItem = /^[ ]{0,3}(?:[-*+]|\d+\.)\s+/.test(withoutQuote);
+    prevWasBlankOrStart = false;
   }
   return lines.join('\n');
 }
@@ -230,8 +290,65 @@ export const App: React.FC = () => {
   }, [activeTab.title, isDirty]);
 
   useEffect(() => {
-    window.folioAPI?.watchFile(activeTab.filePath);
-  }, [activeTab.filePath]);
+    const filePath = activeTab.filePath;
+    window.folioAPI?.watchFile(filePath);
+    if (!filePath || !window.folioAPI) return;
+
+    // Re-check disk content & encoding whenever a previously backgrounded tab becomes active
+    let cancelled = false;
+    const targetTabId = activeTab.id;
+    window.folioAPI.readFile(filePath).then((res) => {
+      if (cancelled || !res.ok || res.content === undefined) return;
+      setTabs((prev) =>
+        prev.map((tab) => {
+          if (tab.id !== targetTabId) return tab;
+          const nextEncoding = res.encoding ?? tab.sourceEncoding;
+          const nextLineEnding = res.lineEnding ?? tab.lineEnding;
+          const nextHasBom = res.hasBom ?? tab.hasBom;
+          const encodingChanged = Boolean(res.encoding && res.encoding !== tab.sourceEncoding);
+          const contentChanged = res.content !== tab.savedContent;
+          if (!contentChanged && !encodingChanged) return tab;
+
+          const tabDirty = tab.content !== tab.savedContent;
+          if (!tabDirty) {
+            return {
+              ...tab,
+              content: res.content!,
+              savedContent: res.content!,
+              mtimeMs: res.mtimeMs ?? tab.mtimeMs,
+              sourceEncoding: nextEncoding,
+              lineEnding: nextLineEnding,
+              hasBom: nextHasBom,
+              encodingBannerDismissed:
+                encodingChanged && nextEncoding !== 'utf-8' ? false : tab.encodingBannerDismissed,
+              externalConflict: null,
+              externalConflictMtimeMs: null,
+              externalConflictEncoding: null,
+            };
+          }
+
+          return {
+            ...tab,
+            sourceEncoding:
+              !contentChanged && encodingChanged ? nextEncoding : tab.sourceEncoding,
+            encodingBannerDismissed:
+              !contentChanged && encodingChanged && nextEncoding !== 'utf-8'
+                ? false
+                : tab.encodingBannerDismissed,
+            externalConflict: contentChanged ? res.content! : tab.externalConflict,
+            externalConflictMtimeMs: contentChanged
+              ? (res.mtimeMs ?? tab.externalConflictMtimeMs)
+              : tab.externalConflictMtimeMs,
+            externalConflictEncoding: contentChanged ? (nextEncoding ?? null) : tab.externalConflictEncoding,
+          };
+        })
+      );
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab.id, activeTab.filePath]);
 
   const loadFolder = useCallback(
     async (targetFolderPath: string) => {
@@ -282,6 +399,8 @@ export const App: React.FC = () => {
         savedContent: res.content,
         mtimeMs: res.mtimeMs,
         sourceEncoding: res.encoding || 'utf-8',
+        lineEnding: res.lineEnding || '\n',
+        hasBom: Boolean(res.hasBom),
       };
 
       setTabs((prev) => {
@@ -302,12 +421,14 @@ export const App: React.FC = () => {
     (async () => {
       if (!window.folioAPI) return;
 
-      // 1. Prioritize opening the target file passed from OS (double-click / Open With) immediately
+      // 1. Prioritize opening the target file or folder passed from OS (double-click / Open With / CLI)
       const initPath = await window.folioAPI.getInitialPath();
+      let openedExplicitFolder = false;
       if (mounted && initPath) {
         const st = await window.folioAPI.statPath(initPath);
         if (mounted && st.ok && st.isDirectory) {
-          loadFolder(initPath);
+          openedExplicitFolder = true;
+          await loadFolder(initPath);
         } else if (mounted && st.ok && st.isFile) {
           await openFilePath(initPath);
         }
@@ -331,8 +452,8 @@ export const App: React.FC = () => {
         );
       }
 
-      // 2. Restore last folder tree asynchronously without blocking initial document render
-      if (mounted && settings.lastFolderPath && settings.lastFolderPath !== initPath) {
+      // 2. Restore last folder tree only when no explicit startup folder was requested
+      if (mounted && !openedExplicitFolder && settings.lastFolderPath && settings.lastFolderPath !== initPath) {
         const res = await window.folioAPI.readFolderTree(settings.lastFolderPath);
         if (mounted && res.ok && res.folderPath && res.tree) {
           setFolderPath(res.folderPath);
@@ -353,12 +474,14 @@ export const App: React.FC = () => {
     if (!window.folioAPI) return;
 
     const unsubFile = window.folioAPI.onFileExternalChange(
-      ({ filePath, content, encoding, mtimeMs }) => {
+      ({ filePath, content, encoding, lineEnding, hasBom, mtimeMs }) => {
         const targetKey = normalizePathKey(filePath);
         setTabs((prev) =>
           prev.map((tab) => {
             if (!tab.filePath || normalizePathKey(tab.filePath) !== targetKey) return tab;
             const nextEncoding = encoding ?? tab.sourceEncoding;
+            const nextLineEnding = lineEnding ?? tab.lineEnding;
+            const nextHasBom = hasBom ?? tab.hasBom;
             const encodingChanged = Boolean(encoding && encoding !== tab.sourceEncoding);
             if (tab.content === content && !encodingChanged) return tab;
             const tabDirty = tab.content !== tab.savedContent;
@@ -369,6 +492,8 @@ export const App: React.FC = () => {
                 savedContent: content,
                 mtimeMs,
                 sourceEncoding: nextEncoding,
+                lineEnding: nextLineEnding,
+                hasBom: nextHasBom,
                 encodingBannerDismissed: encodingChanged && nextEncoding !== 'utf-8' ? false : tab.encodingBannerDismissed,
                 externalConflict: null,
                 externalConflictMtimeMs: null,
@@ -481,6 +606,9 @@ export const App: React.FC = () => {
         if (!ok) return;
       }
 
+      clearAllTabEditorCaches(tabId);
+      clearSourceEditorTabState(tabId);
+
       setTabs((prev) => {
         if (prev.length <= 1) {
           const welcomeContent = getWelcomeMarkdown(settings.language);
@@ -528,102 +656,192 @@ export const App: React.FC = () => {
   );
 
   const saveTabAs = useCallback(
-    async (targetTab: DocTab): Promise<boolean> => {
+    async (targetTab: DocTab, contentOverride?: string): Promise<boolean> => {
       if (!window.folioAPI) return false;
+      const flushed =
+        contentOverride ??
+        (targetTab.id === activeTabId ? (flushActiveRichEditor() ?? targetTab.content) : targetTab.content);
       const defaultName = targetTab.title.endsWith('.md')
         ? targetTab.title
         : `${targetTab.title}.md`;
-      const res = await window.folioAPI.saveAsDialog(defaultName, targetTab.content);
+      const res = await window.folioAPI.saveAsDialog(defaultName, flushed, {
+        lineEnding: targetTab.lineEnding || '\n',
+        hasBom: Boolean(targetTab.hasBom),
+      });
       if (res.canceled) return false;
       if (!res.ok || !res.filePath) {
         pushToast(res.error || msg.toasts.saveFailed, true);
         return false;
       }
 
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.id === targetTab.id
-            ? {
-                ...t,
-                title: res.name || t.title,
-                filePath: res.filePath!,
-                dirPath: res.dir || null,
-                savedContent: targetTab.content,
-                mtimeMs: res.mtimeMs,
-                sourceEncoding: 'utf-8',
-                encodingBannerDismissed: false,
-                isWelcome: false,
-                externalConflict: null,
-                externalConflictMtimeMs: null,
-              }
-            : t
-        )
-      );
+      const savedKey = normalizePathKey(res.filePath);
+      setTabs((prev) => {
+        // Deduplicate if Save As overwrote a file already open in another tab
+        const duplicateIds = prev
+          .filter((t) => t.id !== targetTab.id && t.filePath && normalizePathKey(t.filePath) === savedKey)
+          .map((t) => t.id);
+        duplicateIds.forEach((dupId) => {
+          clearAllTabEditorCaches(dupId);
+          clearSourceEditorTabState(dupId);
+        });
+        const dupSet = new Set(duplicateIds);
+        return prev
+          .filter((t) => !dupSet.has(t.id))
+          .map((t) =>
+            t.id === targetTab.id
+              ? {
+                  ...t,
+                  title: res.name || t.title,
+                  filePath: res.filePath!,
+                  dirPath: res.dir || null,
+                  content: flushed,
+                  savedContent: flushed,
+                  mtimeMs: res.mtimeMs,
+                  sourceEncoding: 'utf-8',
+                  encodingBannerDismissed: false,
+                  isWelcome: false,
+                  externalConflict: null,
+                  externalConflictMtimeMs: null,
+                  externalConflictEncoding: null,
+                }
+              : t
+          );
+      });
       recordRecentFile(res.filePath, res.name || defaultName);
       pushToast(msg.toasts.savedFile(res.name || defaultName));
       return true;
     },
-    [recordRecentFile, pushToast, msg]
+    [activeTabId, recordRecentFile, pushToast, msg]
   );
 
   const saveTab = useCallback(
     async (targetTab: DocTab): Promise<boolean> => {
       if (!window.folioAPI) return false;
-      if (!targetTab.filePath) {
-        return saveTabAs(targetTab);
+      const latestContent =
+        targetTab.id === activeTabId ? (flushActiveRichEditor() ?? targetTab.content) : targetTab.content;
+      const effectiveTab: DocTab =
+        latestContent !== targetTab.content ? { ...targetTab, content: latestContent } : targetTab;
+
+      if (!effectiveTab.filePath) {
+        return saveTabAs(effectiveTab, latestContent);
       }
 
       // Never rewrite an unchanged file on disk (protects legacy/GBK files and avoids needless disk writes)
       if (
-        targetTab.content === targetTab.savedContent &&
-        (targetTab.externalConflict === null || targetTab.externalConflict === undefined)
+        effectiveTab.content === effectiveTab.savedContent &&
+        (effectiveTab.externalConflict === null || effectiveTab.externalConflict === undefined)
       ) {
         return true;
       }
 
-      // If this file was decoded from a legacy non-UTF-8 encoding (e.g. GBK), confirm before converting to UTF-8
-      if (targetTab.sourceEncoding && targetTab.sourceEncoding !== 'utf-8') {
-        const encChoice = window.folioAPI.confirmEncodingSave
-          ? await window.folioAPI.confirmEncodingSave(targetTab.title, targetTab.sourceEncoding)
-          : window.confirm(msg.encoding.confirmConvert(targetTab.title, targetTab.sourceEncoding))
-            ? 'utf8'
-            : 'cancel';
+      const promptEncodingDecision = async (enc: DocTab['sourceEncoding']): Promise<'utf8' | 'save-as' | 'cancel'> => {
+        const encodingLabel = enc || 'unknown';
+        if (window.folioAPI?.confirmEncodingSave) {
+          return window.folioAPI.confirmEncodingSave(effectiveTab.title, encodingLabel);
+        }
+        return window.confirm(msg.encoding.confirmConvert(effectiveTab.title, encodingLabel))
+          ? 'utf8'
+          : 'cancel';
+      };
+
+      // If this file was decoded from a legacy non-UTF-8 encoding (e.g. GBK/UTF-16), confirm before converting to UTF-8
+      let encodingConfirmed = false;
+      if (effectiveTab.sourceEncoding && effectiveTab.sourceEncoding !== 'utf-8') {
+        const encChoice = await promptEncodingDecision(effectiveTab.sourceEncoding);
         if (encChoice === 'cancel') return false;
         if (encChoice === 'save-as') {
-          return saveTabAs(targetTab);
+          return saveTabAs(effectiveTab, latestContent);
         }
+        encodingConfirmed = true;
       }
 
       let forceWrite = false;
-      if (targetTab.externalConflict !== null && targetTab.externalConflict !== undefined) {
-        const ok = await confirmOverwrite(targetTab.title);
+      let confirmedDiskContent: string | undefined;
+      let confirmedDiskEncoding: DocTab['sourceEncoding'];
+
+      if (effectiveTab.externalConflict !== null && effectiveTab.externalConflict !== undefined) {
+        const ok = await confirmOverwrite(effectiveTab.title);
         if (!ok) return false;
         forceWrite = true;
+        confirmedDiskContent = effectiveTab.externalConflict;
+        confirmedDiskEncoding = effectiveTab.externalConflictEncoding ?? undefined;
       }
 
-      let res = await window.folioAPI.writeFile(targetTab.filePath, targetTab.content, {
-        expectedMtimeMs: targetTab.mtimeMs,
-        expectedSavedContent: targetTab.savedContent,
-        force: forceWrite,
-      });
-
-      if (res.conflict) {
-        setTabs((prev) =>
-          prev.map((t) =>
-            t.id === targetTab.id
-              ? {
-                  ...t,
-                  externalConflict: res.diskContent ?? t.externalConflict,
-                  externalConflictMtimeMs: res.diskMtimeMs ?? t.externalConflictMtimeMs,
-                }
-              : t
-          )
-        );
-        const ok = await confirmOverwrite(targetTab.title);
-        if (!ok) return false;
-        res = await window.folioAPI.writeFile(targetTab.filePath, targetTab.content, {
-          force: true,
+      const writePayload = () =>
+        window.folioAPI!.writeFile(effectiveTab.filePath!, effectiveTab.content, {
+          lineEnding: effectiveTab.lineEnding || '\n',
+          hasBom: Boolean(effectiveTab.hasBom),
+          expectedMtimeMs: effectiveTab.mtimeMs,
+          expectedSavedContent: effectiveTab.savedContent,
+          expectedEncoding: encodingConfirmed ? undefined : effectiveTab.sourceEncoding,
+          expectedExists: true,
+          confirmedDiskContent,
+          confirmedDiskEncoding,
+          force: forceWrite,
         });
+
+      let res = await writePayload();
+
+      // Handle disk-level guards (deleted/renamed externally, background encoding change, or secondary conflict)
+      for (let attempt = 0; attempt < 3 && !res.ok; attempt++) {
+        if (res.missingOnDisk) {
+          const recreate = window.folioAPI.confirmMissingFile
+            ? await window.folioAPI.confirmMissingFile(effectiveTab.title)
+            : window.confirm(msg.conflict.confirmOverwrite(effectiveTab.title));
+          if (!recreate) return false;
+          forceWrite = true;
+          confirmedDiskContent = undefined;
+          confirmedDiskEncoding = undefined;
+          res = await writePayload();
+          continue;
+        }
+
+        if (res.encodingChanged && res.diskEncoding) {
+          const detectedEnc = res.diskEncoding;
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === effectiveTab.id
+                ? {
+                    ...t,
+                    sourceEncoding: detectedEnc,
+                    encodingBannerDismissed: false,
+                  }
+                : t
+            )
+          );
+          const encChoice = await promptEncodingDecision(detectedEnc);
+          if (encChoice === 'cancel') return false;
+          if (encChoice === 'save-as') {
+            return saveTabAs(effectiveTab, latestContent);
+          }
+          encodingConfirmed = true;
+          res = await writePayload();
+          continue;
+        }
+
+        if (res.conflict) {
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === effectiveTab.id
+                ? {
+                    ...t,
+                    externalConflict: res.diskContent ?? t.externalConflict,
+                    externalConflictMtimeMs: res.diskMtimeMs ?? t.externalConflictMtimeMs,
+                    externalConflictEncoding: res.diskEncoding ?? t.externalConflictEncoding,
+                  }
+                : t
+            )
+          );
+          const ok = await confirmOverwrite(effectiveTab.title);
+          if (!ok) return false;
+          forceWrite = true;
+          confirmedDiskContent = res.diskContent;
+          confirmedDiskEncoding = res.diskEncoding;
+          res = await writePayload();
+          continue;
+        }
+
+        break;
       }
 
       if (!res.ok) {
@@ -632,23 +850,25 @@ export const App: React.FC = () => {
       }
       setTabs((prev) =>
         prev.map((t) =>
-          t.id === targetTab.id
+          t.id === effectiveTab.id
             ? {
                 ...t,
-                savedContent: targetTab.content,
+                content: effectiveTab.content,
+                savedContent: effectiveTab.content,
                 mtimeMs: res.mtimeMs,
                 sourceEncoding: 'utf-8',
                 encodingBannerDismissed: false,
                 externalConflict: null,
                 externalConflictMtimeMs: null,
+                externalConflictEncoding: null,
               }
             : t
         )
       );
-      pushToast(msg.toasts.savedFile(targetTab.title));
+      pushToast(msg.toasts.savedFile(effectiveTab.title));
       return true;
     },
-    [saveTabAs, confirmOverwrite, pushToast, msg]
+    [activeTabId, saveTabAs, confirmOverwrite, pushToast, msg]
   );
 
   const handleSaveAs = useCallback(async () => {
@@ -675,7 +895,12 @@ export const App: React.FC = () => {
       if (closingInProgressRef.current) return;
       closingInProgressRef.current = true;
       try {
-        const dirtyTabs = tabsRef.current.filter((t) => t.content !== t.savedContent);
+        // Flush any pending debounced WYSIWYG edit before checking dirty state
+        const flushedActive = flushActiveRichEditor();
+        const currentTabs = tabsRef.current.map((t) =>
+          flushedActive !== null && t.id === activeTabId ? { ...t, content: flushedActive } : t
+        );
+        const dirtyTabs = currentTabs.filter((t) => t.content !== t.savedContent);
         if (dirtyTabs.length === 0) {
           await window.folioAPI?.confirmClose?.();
           return;
@@ -709,7 +934,7 @@ export const App: React.FC = () => {
       window.removeEventListener('beforeunload', onBeforeUnload);
       unsubClose?.();
     };
-  }, [saveTab, msg]);
+  }, [activeTabId, saveTab, msg]);
 
   const handleExportPdf = useCallback(async () => {
     if (!window.folioAPI || isExporting) return;
@@ -792,6 +1017,14 @@ export const App: React.FC = () => {
         return;
       }
       if (st.ok && st.isFile) {
+        const ext = (st.ext || '').toLowerCase();
+        if (!TEXT_DOC_EXTENSIONS.has(ext)) {
+          const opened = await window.folioAPI.openLocalPath?.(resolvedPath);
+          if (!opened) {
+            pushToast(msg.toasts.cannotOpenFile, true);
+          }
+          return;
+        }
         await openFilePath(resolvedPath);
         if (hash) {
           setTimeout(() => {
@@ -1175,6 +1408,7 @@ export const App: React.FC = () => {
               ) : (
                 <EditorPane
                   key={activeTab.id}
+                  tabId={activeTab.id}
                   language={settings.language}
                   value={activeTab.content}
                   solo={settings.viewMode === 'edit'}

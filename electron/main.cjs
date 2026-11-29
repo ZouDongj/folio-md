@@ -2,9 +2,10 @@ const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu } = requ
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 
-const isDev = !app.isPackaged && process.env.FOLIO_DEV === '1';
+const isDev = !app.isPackaged && (process.env.FOLIO_DEV || '').trim() === '1';
 const MD_EXTENSIONS = new Set(['.md', '.markdown', '.mdown', '.mkd', '.mdx', '.txt']);
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -79,6 +80,10 @@ const MAIN_STRINGS = {
     encodingSaveDetail: '直接保存将会把原文件转为 UTF-8 编码写回磁盘。你可以选择「另存为 UTF-8」以保留原始旧编码文件。',
     btnSaveAsUtf8: '另存为 UTF-8',
     btnConvertAndSave: '转为 UTF-8 保存',
+    missingFileTitle: '原文件已移动或删除',
+    missingFileMessage: (name) => `「${name}」在磁盘上的原位置已不存在（可能被外部程序重命名或删除）。`,
+    missingFileDetail: '是否要在原路径重新创建该文件？选择「取消」可改为另存为新路径。',
+    btnRecreate: '重新创建并保存',
   },
   en: {
     openFileTitle: 'Open Markdown File',
@@ -118,6 +123,10 @@ const MAIN_STRINGS = {
       'Saving directly will overwrite the original file as UTF-8. Choose "Save As UTF-8" to preserve the original legacy-encoded file.',
     btnSaveAsUtf8: 'Save As UTF-8',
     btnConvertAndSave: 'Save as UTF-8',
+    missingFileTitle: 'Original File Moved or Deleted',
+    missingFileMessage: (name) => `"${name}" no longer exists at its original disk path (it may have been renamed or deleted externally).`,
+    missingFileDetail: 'Recreate the file at the original path? Choose Cancel if you prefer to Save As elsewhere.',
+    btnRecreate: 'Recreate & Save',
   },
 };
 
@@ -126,6 +135,8 @@ function getMainStrings() {
 }
 
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+const UTF16LE_DECODER = new TextDecoder('utf-16le', { fatal: false });
+const UTF16BE_DECODER = new TextDecoder('utf-16be', { fatal: false });
 let GB18030_FATAL_DECODER = null;
 let GB18030_LOOSE_DECODER = null;
 try {
@@ -135,21 +146,41 @@ try {
   // Fallback if ICU lacks gb18030
 }
 
+function finalizeDecodedText(rawText, encoding, hasBom) {
+  const lineEnding = rawText.includes('\r\n') ? '\r\n' : '\n';
+  const content = rawText.replace(/\r\n/g, '\n');
+  return { content, encoding, lineEnding, hasBom };
+}
+
 /**
- * Decodes a raw file buffer with strict UTF-8 validation first, falling back to
- * GB18030/GBK for legacy Chinese text files so non-UTF-8 files never silently become U+FFFD mojibake.
+ * Decodes a raw file buffer with BOM detection (UTF-16 LE/BE, UTF-8), strict UTF-8 validation,
+ * and GB18030/GBK fallback for legacy Chinese text files. Normalizes internal line endings to LF
+ * while preserving original `lineEnding` and `hasBom` metadata for lossless save.
  */
 function decodeFileBuffer(buf) {
+  // Check UTF-16 LE BOM (FF FE) and UTF-16 BE BOM (FE FF)
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    let text = UTF16LE_DECODER.decode(buf.subarray(2));
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    return finalizeDecodedText(text, 'utf-16le', true);
+  }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    let text = UTF16BE_DECODER.decode(buf.subarray(2));
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    return finalizeDecodedText(text, 'utf-16be', true);
+  }
+
+  const hasUtf8Bom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
   try {
     let text = UTF8_FATAL_DECODER.decode(buf);
     if (text.charCodeAt(0) === 0xfeff) {
       text = text.slice(1);
     }
-    return { content: text, encoding: 'utf-8' };
+    return finalizeDecodedText(text, 'utf-8', hasUtf8Bom);
   } catch {
     if (GB18030_FATAL_DECODER) {
       try {
-        return { content: GB18030_FATAL_DECODER.decode(buf), encoding: 'gb18030' };
+        return finalizeDecodedText(GB18030_FATAL_DECODER.decode(buf), 'gb18030', false);
       } catch {
         // Fall through to loose decoder
       }
@@ -157,7 +188,48 @@ function decodeFileBuffer(buf) {
     const fallback = GB18030_LOOSE_DECODER
       ? GB18030_LOOSE_DECODER.decode(buf)
       : buf.toString('utf-8');
-    return { content: fallback, encoding: 'unknown' };
+    return finalizeDecodedText(fallback, 'unknown', false);
+  }
+}
+
+function encodeUtf8Buffer(content, lineEnding = '\n', hasBom = false) {
+  const normalized = String(content ?? '').replace(/\r\n/g, '\n');
+  const withEol = lineEnding === '\r\n' ? normalized.replace(/\n/g, '\r\n') : normalized;
+  const bodyBuf = Buffer.from(withEol, 'utf-8');
+  return hasBom ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), bodyBuf]) : bodyBuf;
+}
+
+function hashBuffer(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+/**
+ * Atomic same-directory write (temp file -> fsync -> rename) so a mid-write crash or I/O error
+ * can never truncate or corrupt an existing document on disk.
+ */
+async function atomicWriteFile(filePath, data) {
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf-8');
+  const dir = path.dirname(filePath);
+  const base = path.basename(filePath);
+  const tmpPath = path.join(
+    dir,
+    `.${base}.folio-tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+  );
+  let handle = null;
+  try {
+    handle = await fs.promises.open(tmpPath, 'w');
+    await handle.writeFile(buf);
+    await handle.sync().catch(() => {});
+    await handle.close();
+    handle = null;
+    await fs.promises.rename(tmpPath, filePath);
+    return buf;
+  } catch (err) {
+    if (handle) {
+      await handle.close().catch(() => {});
+    }
+    await fs.promises.unlink(tmpPath).catch(() => {});
+    throw err;
   }
 }
 
@@ -361,7 +433,7 @@ function extractPathFromArgv(argv) {
 
 const ZH_COLLATOR = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
-async function buildFolderTree(dirPath, depth = 0, maxDepth = 7) {
+async function buildFolderTree(dirPath, depth = 0, maxDepth = 16) {
   if (depth > maxDepth) return [];
   let entries;
   try {
@@ -571,6 +643,18 @@ ipcMain.handle('shell:open-external', async (_event, url) => {
   return false;
 });
 
+ipcMain.handle('shell:open-path', async (_event, targetPath) => {
+  if (typeof targetPath !== 'string' || !targetPath) return false;
+  try {
+    const normalized = path.normalize(targetPath);
+    if (!fs.existsSync(normalized) || !fs.statSync(normalized).isFile()) return false;
+    const err = await shell.openPath(normalized);
+    return err === '';
+  } catch {
+    return false;
+  }
+});
+
 ipcMain.handle('app:set-language', (_event, language) => {
   if (language === 'zh-CN' || language === 'en') {
     currentLanguage = language;
@@ -625,7 +709,14 @@ ipcMain.handle('dialog:confirm-overwrite-conflict', async (_event, title) => {
 ipcMain.handle('dialog:confirm-encoding-save', async (_event, { title, encoding }) => {
   if (!mainWindow || mainWindow.isDestroyed()) return 'cancel';
   const t = getMainStrings();
-  const label = encoding === 'gb18030' ? 'GBK / GB18030' : String(encoding || 'non-UTF-8');
+  const label =
+    encoding === 'gb18030'
+      ? 'GBK / GB18030'
+      : encoding === 'utf-16le'
+        ? 'UTF-16 LE'
+        : encoding === 'utf-16be'
+          ? 'UTF-16 BE'
+          : String(encoding || 'non-UTF-8');
   const { response } = await dialog.showMessageBox(mainWindow, {
     type: 'warning',
     title: t.encodingSaveTitle,
@@ -639,6 +730,22 @@ ipcMain.handle('dialog:confirm-encoding-save', async (_event, { title, encoding 
   if (response === 0) return 'save-as';
   if (response === 1) return 'utf8';
   return 'cancel';
+});
+
+ipcMain.handle('dialog:confirm-missing-file', async (_event, title) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const t = getMainStrings();
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    title: t.missingFileTitle,
+    message: t.missingFileMessage(String(title || 'document')),
+    detail: t.missingFileDetail,
+    buttons: [t.btnCancel, t.btnRecreate],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+  return response === 1;
 });
 
 ipcMain.handle('file:open-dialog', async () => {
@@ -669,6 +776,8 @@ ipcMain.handle('file:read', async (_event, filePath) => {
       dir: path.dirname(filePath),
       content: decoded.content,
       encoding: decoded.encoding,
+      lineEnding: decoded.lineEnding,
+      hasBom: decoded.hasBom,
       mtimeMs: stat.mtimeMs,
       size: stat.size,
     };
@@ -679,40 +788,107 @@ ipcMain.handle('file:read', async (_event, filePath) => {
 
 ipcMain.handle(
   'file:write',
-  async (_event, { filePath, content, expectedMtimeMs, expectedSavedContent, force }) => {
+  async (
+    _event,
+    {
+      filePath,
+      content,
+      lineEnding,
+      hasBom,
+      expectedMtimeMs,
+      expectedSavedContent,
+      expectedEncoding,
+      expectedExists,
+      confirmedDiskContent,
+      confirmedDiskEncoding,
+      force,
+    }
+  ) => {
     try {
-      if (!force && fs.existsSync(filePath)) {
+      const normalizedContent = String(content ?? '').replace(/\r\n/g, '\n');
+      const normalizedExpected =
+        typeof expectedSavedContent === 'string'
+          ? expectedSavedContent.replace(/\r\n/g, '\n')
+          : undefined;
+      const existsOnDisk = fs.existsSync(filePath);
+
+      if (!force && expectedExists && !existsOnDisk) {
+        return { ok: false, missingOnDisk: true };
+      }
+
+      if (existsOnDisk) {
         const existingStat = await fs.promises.stat(filePath);
-        if (typeof expectedSavedContent === 'string') {
-          // Content-based conflict detection: 100% immune to coarse filesystem timestamps (e.g. +10ms, FAT32, cloud sync)
-          const rawBuf = await fs.promises.readFile(filePath);
-          const diskDecoded = decodeFileBuffer(rawBuf);
-          if (diskDecoded.content !== expectedSavedContent && diskDecoded.content !== content) {
+        const rawBuf = await fs.promises.readFile(filePath);
+        const diskDecoded = decodeFileBuffer(rawBuf);
+
+        if (!force) {
+          // Catch silent background UTF-8 -> legacy encoding conversion even if decoded text is unchanged
+          if (
+            expectedEncoding &&
+            diskDecoded.encoding !== expectedEncoding &&
+            diskDecoded.encoding !== 'utf-8'
+          ) {
             return {
               ok: false,
-              conflict: true,
+              encodingChanged: true,
+              diskEncoding: diskDecoded.encoding,
               diskContent: diskDecoded.content,
+              diskLineEnding: diskDecoded.lineEnding,
+              diskHasBom: diskDecoded.hasBom,
               diskMtimeMs: existingStat.mtimeMs,
             };
           }
-        } else if (
-          typeof expectedMtimeMs === 'number' &&
-          Math.abs(existingStat.mtimeMs - expectedMtimeMs) > 0
-        ) {
-          const rawBuf = await fs.promises.readFile(filePath);
-          const diskDecoded = decodeFileBuffer(rawBuf);
-          if (diskDecoded.content !== content) {
+
+          if (typeof normalizedExpected === 'string') {
+            if (diskDecoded.content !== normalizedExpected && diskDecoded.content !== normalizedContent) {
+              return {
+                ok: false,
+                conflict: true,
+                diskContent: diskDecoded.content,
+                diskEncoding: diskDecoded.encoding,
+                diskLineEnding: diskDecoded.lineEnding,
+                diskHasBom: diskDecoded.hasBom,
+                diskMtimeMs: existingStat.mtimeMs,
+              };
+            }
+          } else if (
+            typeof expectedMtimeMs === 'number' &&
+            Math.abs(existingStat.mtimeMs - expectedMtimeMs) > 0
+          ) {
+            if (diskDecoded.content !== normalizedContent) {
+              return {
+                ok: false,
+                conflict: true,
+                diskContent: diskDecoded.content,
+                diskEncoding: diskDecoded.encoding,
+                diskLineEnding: diskDecoded.lineEnding,
+                diskHasBom: diskDecoded.hasBom,
+                diskMtimeMs: existingStat.mtimeMs,
+              };
+            }
+          }
+        } else if (typeof confirmedDiskContent === 'string') {
+          // Re-verify disk didn't change a second time while the user was deciding in the conflict modal
+          const normalizedConfirmed = confirmedDiskContent.replace(/\r\n/g, '\n');
+          const encMismatch =
+            confirmedDiskEncoding && diskDecoded.encoding !== confirmedDiskEncoding;
+          if (diskDecoded.content !== normalizedConfirmed || encMismatch) {
             return {
               ok: false,
               conflict: true,
               diskContent: diskDecoded.content,
+              diskEncoding: diskDecoded.encoding,
+              diskLineEnding: diskDecoded.lineEnding,
+              diskHasBom: diskDecoded.hasBom,
               diskMtimeMs: existingStat.mtimeMs,
             };
           }
         }
       }
-      selfWriteGuard.set(filePath, Date.now());
-      await fs.promises.writeFile(filePath, content, 'utf-8');
+
+      const outBuf = encodeUtf8Buffer(normalizedContent, lineEnding || '\n', Boolean(hasBom));
+      selfWriteGuard.set(filePath, { ts: Date.now(), hash: hashBuffer(outBuf) });
+      await atomicWriteFile(filePath, outBuf);
       const stat = await fs.promises.stat(filePath);
       return { ok: true, filePath, mtimeMs: stat.mtimeMs };
     } catch (err) {
@@ -721,7 +897,7 @@ ipcMain.handle(
   }
 );
 
-ipcMain.handle('file:save-as-dialog', async (_event, { defaultName, content }) => {
+ipcMain.handle('file:save-as-dialog', async (_event, { defaultName, content, lineEnding, hasBom }) => {
   if (!mainWindow) return { ok: false, canceled: true };
   const t = getMainStrings();
   const result = await dialog.showSaveDialog(mainWindow, {
@@ -736,8 +912,9 @@ ipcMain.handle('file:save-as-dialog', async (_event, { defaultName, content }) =
     return { ok: false, canceled: true };
   }
   try {
-    selfWriteGuard.set(result.filePath, Date.now());
-    await fs.promises.writeFile(result.filePath, content, 'utf-8');
+    const outBuf = encodeUtf8Buffer(content, lineEnding || '\n', Boolean(hasBom));
+    selfWriteGuard.set(result.filePath, { ts: Date.now(), hash: hashBuffer(outBuf) });
+    await atomicWriteFile(result.filePath, outBuf);
     const stat = await fs.promises.stat(result.filePath);
     return {
       ok: true,
@@ -835,10 +1012,12 @@ ipcMain.handle('watch:file', async (_event, filePath) => {
     fileWatcher = fs.watch(filePath, () => {
       if (timer) clearTimeout(timer);
       timer = setTimeout(async () => {
-        const lastSelf = selfWriteGuard.get(filePath) || 0;
-        if (Date.now() - lastSelf < 1000) return;
         try {
           const rawBuf = await fs.promises.readFile(filePath);
+          const lastSelf = selfWriteGuard.get(filePath);
+          if (lastSelf && Date.now() - lastSelf.ts < 1500 && hashBuffer(rawBuf) === lastSelf.hash) {
+            return;
+          }
           const decoded = decodeFileBuffer(rawBuf);
           const stat = await fs.promises.stat(filePath);
           if (mainWindow && !mainWindow.isDestroyed()) {
@@ -846,13 +1025,15 @@ ipcMain.handle('watch:file', async (_event, filePath) => {
               filePath,
               content: decoded.content,
               encoding: decoded.encoding,
+              lineEnding: decoded.lineEnding,
+              hasBom: decoded.hasBom,
               mtimeMs: stat.mtimeMs,
             });
           }
         } catch {
           // file may have been deleted or locked momentarily
         }
-      }, 260);
+      }, 220);
     });
     return true;
   } catch {
@@ -900,7 +1081,7 @@ ipcMain.handle('export:html', async (_event, { html, defaultName }) => {
   try {
     const withImages = await inlineLocalImagesInHtml(html);
     const standaloneHtml = await inlineExportFontsInHtml(withImages);
-    await fs.promises.writeFile(result.filePath, standaloneHtml, 'utf-8');
+    await atomicWriteFile(result.filePath, Buffer.from(standaloneHtml, 'utf-8'));
     return { ok: true, filePath: result.filePath };
   } catch (err) {
     return { ok: false, error: err.message || t.exportHtmlFailed };
@@ -920,13 +1101,14 @@ ipcMain.handle('export:pdf', async (_event, { html, defaultName }) => {
   }
 
   const tmpPath = path.join(os.tmpdir(), `folio-export-${Date.now()}.html`);
+  const useLandscape = /data-pdf-landscape="true"/i.test(html);
   let printWin = null;
   try {
     await fs.promises.writeFile(tmpPath, html, 'utf-8');
     printWin = new BrowserWindow({
       show: false,
-      width: 960,
-      height: 1200,
+      width: useLandscape ? 1123 : 960,
+      height: useLandscape ? 794 : 1200,
       webPreferences: {
         sandbox: false,
         webSecurity: false,
@@ -939,15 +1121,16 @@ ipcMain.handle('export:pdf', async (_event, { html, defaultName }) => {
     const pdfBuffer = await printWin.webContents.printToPDF({
       printBackground: true,
       pageSize: 'A4',
+      landscape: useLandscape,
       margins: {
-        top: 0.45,
-        bottom: 0.45,
-        left: 0.5,
-        right: 0.5,
+        top: 0.4,
+        bottom: 0.4,
+        left: 0.4,
+        right: 0.4,
       },
     });
 
-    await fs.promises.writeFile(saveResult.filePath, pdfBuffer);
+    await atomicWriteFile(saveResult.filePath, pdfBuffer);
     return { ok: true, filePath: saveResult.filePath };
   } catch (err) {
     return { ok: false, error: err.message || t.exportPdfFailed };

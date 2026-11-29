@@ -1,8 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Minus, Plus, X } from 'lucide-react';
 import { getMessages } from '../lib/i18n';
 import { fromBase64, resolveLocalPath } from '../lib/markdown';
-import { getMermaidConfig, loadMermaid } from '../lib/mermaidRuntime';
+import { renderMermaidSafe } from '../lib/mermaidRuntime';
 import { clearManualTableOverrides, evaluateAllTables } from '../lib/tableLayout';
 import type { ContentWidth, FontStyle, Language, ThemeId, TocItem } from '../types';
 
@@ -39,6 +39,13 @@ function clearFindMarks(root: HTMLElement) {
   });
 }
 
+const FIND_BLOCK_SELECTOR =
+  'p, h1, h2, h3, h4, h5, h6, li, td, th, pre, dt, dd, figcaption';
+
+/**
+ * Highlights all case-insensitive phrase matches including phrases spanning inline formatting
+ * (e.g. `alpha **beta**` matching `"alpha beta"`). Returns one representative <mark> per logical hit.
+ */
 function applyFindMarks(root: HTMLElement, query: string): HTMLElement[] {
   clearFindMarks(root);
   const trimmed = query.trim();
@@ -51,53 +58,135 @@ function applyFindMarks(root: HTMLElement, query: string): HTMLElement[] {
       if (!parent) return NodeFilter.FILTER_REJECT;
       if (
         parent.closest(
-          'svg, math, style, script, .code-block-header, .mermaid-card-header, .katex-mathml'
+          'svg, math, style, script, .code-block-header, .mermaid-card-header, .katex-mathml, .table-width-btn'
         )
       ) {
         return NodeFilter.FILTER_REJECT;
       }
-      if (!node.nodeValue || !node.nodeValue.toLowerCase().includes(lowerQ)) {
+      if (!node.nodeValue) {
         return NodeFilter.FILTER_SKIP;
       }
       return NodeFilter.FILTER_ACCEPT;
     },
   });
 
-  const textNodes: Text[] = [];
+  // Group text nodes by nearest block container so phrases never bridge unrelated paragraphs/cells
+  const groups = new Map<Element, Text[]>();
   let current = walker.nextNode();
   while (current) {
-    textNodes.push(current as Text);
+    const textNode = current as Text;
+    const block = textNode.parentElement?.closest(FIND_BLOCK_SELECTOR) || root;
+    const arr = groups.get(block);
+    if (arr) arr.push(textNode);
+    else groups.set(block, [textNode]);
     current = walker.nextNode();
   }
 
   const hits: HTMLElement[] = [];
-  for (const textNode of textNodes) {
-    const text = textNode.nodeValue || '';
-    const lowerText = text.toLowerCase();
-    let idx = lowerText.indexOf(lowerQ);
-    if (idx === -1) continue;
 
-    const frag = document.createDocumentFragment();
-    let cursor = 0;
+  for (const nodes of groups.values()) {
+    let combined = '';
+    const segments: Array<{ node: Text; start: number; end: number }> = [];
+    for (const node of nodes) {
+      const val = node.nodeValue || '';
+      const start = combined.length;
+      combined += val;
+      segments.push({ node, start, end: combined.length });
+    }
+
+    const lowerCombined = combined.toLowerCase();
+    const matchRanges: Array<{ start: number; end: number; matchId: number }> = [];
+    let idx = lowerCombined.indexOf(lowerQ);
+    let localMatchId = 0;
     while (idx !== -1) {
-      if (idx > cursor) {
-        frag.appendChild(document.createTextNode(text.slice(cursor, idx)));
+      matchRanges.push({ start: idx, end: idx + trimmed.length, matchId: localMatchId++ });
+      idx = lowerCombined.indexOf(lowerQ, idx + trimmed.length);
+    }
+    if (matchRanges.length === 0) continue;
+
+    const firstMarkByMatch = new Map<number, HTMLElement>();
+
+    // Slice and wrap each participating Text node in DOM order
+    for (const seg of segments) {
+      const overlapping = matchRanges.filter((m) => m.start < seg.end && m.end > seg.start);
+      if (overlapping.length === 0) continue;
+
+      const text = seg.node.nodeValue || '';
+      const frag = document.createDocumentFragment();
+      let cursor = 0;
+
+      for (const m of overlapping) {
+        const localStart = Math.max(0, m.start - seg.start);
+        const localEnd = Math.min(text.length, m.end - seg.start);
+        if (localStart > cursor) {
+          frag.appendChild(document.createTextNode(text.slice(cursor, localStart)));
+        }
+        const mark = document.createElement('mark');
+        mark.className = 'folio-find-hit';
+        mark.dataset.matchGroup = String(hits.length + m.matchId);
+        mark.textContent = text.slice(localStart, localEnd);
+        frag.appendChild(mark);
+        if (!firstMarkByMatch.has(m.matchId)) {
+          firstMarkByMatch.set(m.matchId, mark);
+        }
+        cursor = localEnd;
       }
-      const mark = document.createElement('mark');
-      mark.className = 'folio-find-hit';
-      mark.textContent = text.slice(idx, idx + trimmed.length);
-      frag.appendChild(mark);
-      hits.push(mark);
-      cursor = idx + trimmed.length;
-      idx = lowerText.indexOf(lowerQ, cursor);
+
+      if (cursor < text.length) {
+        frag.appendChild(document.createTextNode(text.slice(cursor)));
+      }
+      seg.node.parentNode?.replaceChild(frag, seg.node);
     }
-    if (cursor < text.length) {
-      frag.appendChild(document.createTextNode(text.slice(cursor)));
+
+    for (let i = 0; i < localMatchId; i++) {
+      const mark = firstMarkByMatch.get(i);
+      if (mark) hits.push(mark);
     }
-    textNode.parentNode?.replaceChild(frag, textNode);
   }
 
   return hits;
+}
+
+interface ZoomedDiagram {
+  svgHtml: string;
+  naturalWidth: number;
+  naturalHeight: number;
+}
+
+const MIN_LIGHTBOX_ZOOM = 0.25;
+const MAX_LIGHTBOX_ZOOM = 5;
+const ZOOM_STEP = 0.25;
+
+function prepareSvgForLightbox(svgEl: SVGElement): ZoomedDiagram {
+  const clone = svgEl.cloneNode(true) as SVGElement;
+  const vb = svgEl.getAttribute('viewBox');
+  let naturalWidth = 0;
+  let naturalHeight = 0;
+
+  if (vb) {
+    const parts = vb.trim().split(/[\s,]+/).map(Number);
+    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+      naturalWidth = parts[2];
+      naturalHeight = parts[3];
+    }
+  }
+  if (!naturalWidth || !naturalHeight) {
+    const rect = svgEl.getBoundingClientRect();
+    naturalWidth = Math.max(120, Math.round(rect.width) || 400);
+    naturalHeight = Math.max(80, Math.round(rect.height) || 240);
+  }
+
+  // Strip Mermaid's inline `max-width: ...` constraint so vector scaling works cleanly at any zoom
+  clone.style.removeProperty('max-width');
+  clone.style.removeProperty('max-height');
+  clone.setAttribute('width', String(Math.round(naturalWidth)));
+  clone.setAttribute('height', String(Math.round(naturalHeight)));
+
+  return {
+    svgHtml: clone.outerHTML,
+    naturalWidth,
+    naturalHeight,
+  };
 }
 
 export const PreviewPane: React.FC<PreviewPaneProps> = ({
@@ -120,7 +209,12 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   articleRef,
 }) => {
   const msg = getMessages(language);
-  const [zoomedSvg, setZoomedSvg] = useState<string | null>(null);
+  const [zoomedDiagram, setZoomedDiagram] = useState<ZoomedDiagram | null>(null);
+  const [lightboxZoom, setLightboxZoom] = useState<number>(1);
+  const [lightboxPan, setLightboxPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isPanning, setIsPanning] = useState(false);
+  const lightboxBodyRef = useRef<HTMLDivElement>(null);
+  const panOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const hitsRef = useRef<HTMLElement[]>([]);
   const contentWidthRef = useRef<ContentWidth>(contentWidth);
   contentWidthRef.current = contentWidth;
@@ -190,17 +284,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     const runId = ++mermaidRenderCounter;
 
     (async () => {
-      const { default: mermaid } = await loadMermaid();
-      if (cancelled) return;
-      mermaid.initialize(getMermaidConfig(theme));
-
       for (let i = 0; i < mermaidNodes.length; i++) {
         if (cancelled) return;
         const el = mermaidNodes[i];
         const b64 = el.getAttribute('data-mermaid-b64') || '';
         const code = fromBase64(b64);
         try {
-          const { svg } = await mermaid.render(`folio-mmd-${runId}-${i}`, code);
+          const svg = await renderMermaidSafe(`folio-mmd-${runId}-${i}`, code, theme);
           if (!cancelled) {
             el.innerHTML = svg;
           }
@@ -267,26 +357,33 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       };
     }
 
-    let lastWidth = article.clientWidth;
+    const container = scrollContainerRef.current || article.parentElement || article;
+    let lastWidth = container.clientWidth;
     let rafId = 0;
 
-    const observer = new ResizeObserver((entries) => {
-      const nextWidth = entries[0]?.contentRect.width ?? article.clientWidth;
+    const triggerReevaluate = () => {
+      const nextWidth = container.clientWidth;
       if (Math.abs(nextWidth - lastWidth) < 2) return;
       lastWidth = nextWidth;
       if (rafId) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         evaluateAllTables(article, contentWidthRef.current, languageRef.current);
       });
-    });
+    };
 
-    observer.observe(article);
+    const observer = new ResizeObserver(triggerReevaluate);
+    observer.observe(container);
+    if (article !== container) {
+      observer.observe(article);
+    }
+    window.addEventListener('resize', triggerReevaluate);
     return () => {
       fontCancelled = true;
       if (rafId) cancelAnimationFrame(rafId);
       observer.disconnect();
+      window.removeEventListener('resize', triggerReevaluate);
     };
-  }, []);
+  }, [scrollContainerRef]);
 
   // Apply find highlights when query changes
   useEffect(() => {
@@ -296,13 +393,25 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     onFindMatchCount(hitsRef.current.length);
   }, [findQuery]);
 
-  // Scroll to current match hit
+  // Scroll to current match hit (highlighting all <mark> spans sharing the same matchGroup)
   useEffect(() => {
+    const article = articleRef.current;
     const hits = hitsRef.current;
-    hits.forEach((h) => h.classList.remove('current'));
+    if (article) {
+      article.querySelectorAll('mark.folio-find-hit.current').forEach((m) => m.classList.remove('current'));
+    } else {
+      hits.forEach((h) => h.classList.remove('current'));
+    }
     if (hits.length > 0 && findIndex >= 0 && findIndex < hits.length) {
       const target = hits[findIndex];
-      target.classList.add('current');
+      const group = target.dataset.matchGroup;
+      if (article && group !== undefined) {
+        article
+          .querySelectorAll(`mark.folio-find-hit[data-match-group="${CSS.escape(group)}"]`)
+          .forEach((m) => m.classList.add('current'));
+      } else {
+        target.classList.add('current');
+      }
       target.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }, [findIndex, findQuery]);
@@ -367,6 +476,104 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     };
   }, [html, toc]);
 
+  const computeFitZoom = useCallback((diagram: ZoomedDiagram): number => {
+    const body = lightboxBodyRef.current;
+    const stageW = (body?.clientWidth || Math.min(window.innerWidth * 0.92, 1320)) - 72;
+    const stageH = (body?.clientHeight || Math.min(window.innerHeight * 0.86, 880) - 52) - 72;
+    if (stageW <= 0 || stageH <= 0) return 1;
+    const fitW = stageW / diagram.naturalWidth;
+    const fitH = stageH / diagram.naturalHeight;
+    const rawFit = Math.min(fitW, fitH);
+    // For compact diagrams, enlarge cleanly up to 2.25x so opening Zoom always feels genuinely larger
+    const target = rawFit >= 1 ? Math.min(rawFit * 0.82, 2.25) : Math.max(rawFit, MIN_LIGHTBOX_ZOOM);
+    return Math.round(Math.max(MIN_LIGHTBOX_ZOOM, Math.min(MAX_LIGHTBOX_ZOOM, target)) * 20) / 20;
+  }, []);
+
+  const handleFitLightbox = useCallback(() => {
+    if (!zoomedDiagram) return;
+    setLightboxZoom(computeFitZoom(zoomedDiagram));
+    setLightboxPan({ x: 0, y: 0 });
+  }, [zoomedDiagram, computeFitZoom]);
+
+  const handleResetActualLightbox = useCallback(() => {
+    setLightboxZoom(1);
+    setLightboxPan({ x: 0, y: 0 });
+  }, []);
+
+  const stepLightboxZoom = useCallback((delta: number) => {
+    setLightboxZoom((prev) => {
+      const next = Math.round((prev + delta) * 100) / 100;
+      return Math.max(MIN_LIGHTBOX_ZOOM, Math.min(MAX_LIGHTBOX_ZOOM, next));
+    });
+  }, []);
+
+  // Bind Esc / + / - / 0 keyboard shortcuts while lightbox is open
+  useEffect(() => {
+    if (!zoomedDiagram) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setZoomedDiagram(null);
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        stepLightboxZoom(ZOOM_STEP);
+      } else if (e.key === '-') {
+        e.preventDefault();
+        stepLightboxZoom(-ZOOM_STEP);
+      } else if (e.key === '0') {
+        e.preventDefault();
+        handleFitLightbox();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [zoomedDiagram, stepLightboxZoom, handleFitLightbox]);
+
+  const handleLightboxWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    setLightboxZoom((prev) =>
+      Math.max(MIN_LIGHTBOX_ZOOM, Math.min(MAX_LIGHTBOX_ZOOM, Math.round(prev * factor * 100) / 100))
+    );
+  };
+
+  const handleLightboxPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsPanning(true);
+    panOriginRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      panX: lightboxPan.x,
+      panY: lightboxPan.y,
+    };
+  };
+
+  const handleLightboxPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!panOriginRef.current) return;
+    const dx = e.clientX - panOriginRef.current.x;
+    const dy = e.clientY - panOriginRef.current.y;
+    setLightboxPan({
+      x: panOriginRef.current.panX + dx,
+      y: panOriginRef.current.panY + dy,
+    });
+  };
+
+  const handleLightboxPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!panOriginRef.current) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore if not captured
+    }
+    panOriginRef.current = null;
+    setIsPanning(false);
+  };
+
   // Delegated interactions: copy code, zoom mermaid, toggle task list, open links
   const handleArticleClick = (e: React.MouseEvent<HTMLElement>) => {
     const target = e.target as HTMLElement;
@@ -406,9 +613,12 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     const zoomBtn = target.closest<HTMLButtonElement>('.mermaid-zoom-btn');
     if (zoomBtn) {
       const card = zoomBtn.closest('.mermaid-card');
-      const svgEl = card?.querySelector('.mermaid-canvas svg');
+      const svgEl = card?.querySelector<SVGElement>('.mermaid-canvas svg');
       if (svgEl) {
-        setZoomedSvg(svgEl.outerHTML);
+        const prepared = prepareSvgForLightbox(svgEl);
+        setLightboxZoom(computeFitZoom(prepared));
+        setLightboxPan({ x: 0, y: 0 });
+        setZoomedDiagram(prepared);
       }
       return;
     }
@@ -470,29 +680,94 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         </div>
       </section>
 
-      {zoomedSvg && (
+      {zoomedDiagram && (
         <div
           className="lightbox-backdrop"
-          onClick={() => setZoomedSvg(null)}
+          onClick={() => setZoomedDiagram(null)}
           role="dialog"
           aria-modal="true"
         >
           <div className="lightbox-modal" onClick={(e) => e.stopPropagation()}>
             <div className="lightbox-header">
-              <span>{msg.preview.mermaidLightboxTitle}</span>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => setZoomedSvg(null)}
-                title={msg.common.close}
-              >
-                <X size={15} />
-              </button>
+              <div className="lightbox-title-group">
+                <span>{msg.preview.mermaidLightboxTitle}</span>
+                <span className="lightbox-hint">{msg.preview.zoomHint}</span>
+              </div>
+              <div className="lightbox-controls">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  data-lightbox-action="zoom-out"
+                  onClick={() => stepLightboxZoom(-ZOOM_STEP)}
+                  title={msg.preview.zoomOutTitle}
+                  disabled={lightboxZoom <= MIN_LIGHTBOX_ZOOM}
+                >
+                  <Minus size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="lightbox-zoom-pill"
+                  data-lightbox-action="zoom-reset"
+                  onClick={handleFitLightbox}
+                  title={msg.preview.zoomFit}
+                >
+                  {Math.round(lightboxZoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  data-lightbox-action="zoom-in"
+                  onClick={() => stepLightboxZoom(ZOOM_STEP)}
+                  title={msg.preview.zoomInTitle}
+                  disabled={lightboxZoom >= MAX_LIGHTBOX_ZOOM}
+                >
+                  <Plus size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="lightbox-action-btn"
+                  data-lightbox-action="zoom-fit"
+                  onClick={handleFitLightbox}
+                >
+                  {msg.preview.zoomFit}
+                </button>
+                <button
+                  type="button"
+                  className="lightbox-action-btn"
+                  data-lightbox-action="zoom-actual"
+                  onClick={handleResetActualLightbox}
+                >
+                  {msg.preview.zoomActual}
+                </button>
+                <span className="lightbox-divider" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="icon-btn"
+                  data-lightbox-action="close"
+                  onClick={() => setZoomedDiagram(null)}
+                  title={msg.common.close}
+                >
+                  <X size={15} />
+                </button>
+              </div>
             </div>
             <div
-              className="lightbox-body"
-              dangerouslySetInnerHTML={{ __html: zoomedSvg }}
-            />
+              ref={lightboxBodyRef}
+              className={`lightbox-body ${isPanning ? 'is-panning' : ''}`}
+              onWheel={handleLightboxWheel}
+              onPointerDown={handleLightboxPointerDown}
+              onPointerMove={handleLightboxPointerMove}
+              onPointerUp={handleLightboxPointerUp}
+              onPointerCancel={handleLightboxPointerUp}
+            >
+              <div
+                className="lightbox-stage"
+                style={{
+                  transform: `translate(${lightboxPan.x}px, ${lightboxPan.y}px) scale(${lightboxZoom})`,
+                }}
+                dangerouslySetInnerHTML={{ __html: zoomedDiagram.svgHtml }}
+              />
+            </div>
           </div>
         </div>
       )}

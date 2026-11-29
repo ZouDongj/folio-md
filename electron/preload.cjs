@@ -6,8 +6,8 @@ contextBridge.exposeInMainWorld('folioAPI', {
   readFile: (filePath) => ipcRenderer.invoke('file:read', filePath),
   writeFile: (filePath, content, options) =>
     ipcRenderer.invoke('file:write', { filePath, content, ...(options || {}) }),
-  saveAsDialog: (defaultName, content) =>
-    ipcRenderer.invoke('file:save-as-dialog', { defaultName, content }),
+  saveAsDialog: (defaultName, content, options) =>
+    ipcRenderer.invoke('file:save-as-dialog', { defaultName, content, ...(options || {}) }),
   createFileInFolder: (folderPath, fileName, initialContent) =>
     ipcRenderer.invoke('file:create-in-folder', { folderPath, fileName, initialContent }),
   revealInExplorer: (targetPath) => ipcRenderer.invoke('file:reveal-in-explorer', targetPath),
@@ -33,8 +33,10 @@ contextBridge.exposeInMainWorld('folioAPI', {
   confirmOverwriteConflict: (title) => ipcRenderer.invoke('dialog:confirm-overwrite-conflict', title),
   confirmEncodingSave: (title, encoding) =>
     ipcRenderer.invoke('dialog:confirm-encoding-save', { title, encoding }),
+  confirmMissingFile: (title) => ipcRenderer.invoke('dialog:confirm-missing-file', title),
   confirmClose: () => ipcRenderer.invoke('app:confirm-close'),
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
+  openLocalPath: (targetPath) => ipcRenderer.invoke('shell:open-path', targetPath),
   getInitialPath: () => ipcRenderer.invoke('app:get-initial-path'),
   getPathForFile: (file) => {
     try {

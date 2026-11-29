@@ -1,7 +1,7 @@
 {
   "name": "folio-md",
   "productName": "Folio",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Local-first, paper-inspired desktop Markdown reader & editor",
   "license": "MIT",
   "author": "amber616314-byte",
@@ -14,7 +14,7 @@
   "type": "commonjs",
   "scripts": {
     "dev:web": "vite",
-    "dev:electron": "set FOLIO_DEV=1 && electron .",
+    "dev:electron": "set FOLIO_DEV=1&& electron .",
     "build:web": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "npm run typecheck && npm run build:web && node scripts/test-regression.mjs",

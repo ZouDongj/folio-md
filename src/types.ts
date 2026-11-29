@@ -20,7 +20,8 @@ export interface TocItem {
   level: number;
 }
 
-export type FileEncoding = 'utf-8' | 'gb18030' | 'unknown';
+export type FileEncoding = 'utf-8' | 'gb18030' | 'utf-16le' | 'utf-16be' | 'unknown';
+export type LineEnding = '\n' | '\r\n';
 
 export interface DocTab {
   id: string;
@@ -31,6 +32,8 @@ export interface DocTab {
   savedContent: string;
   mtimeMs?: number;
   sourceEncoding?: FileEncoding;
+  lineEnding?: LineEnding;
+  hasBom?: boolean;
   encodingBannerDismissed?: boolean;
   isWelcome?: boolean;
   externalConflict?: string | null;
@@ -69,6 +72,8 @@ export interface FolioAPI {
     dir?: string;
     content?: string;
     encoding?: FileEncoding;
+    lineEnding?: LineEnding;
+    hasBom?: boolean;
     mtimeMs?: number;
     size?: number;
     error?: string;
@@ -76,19 +81,35 @@ export interface FolioAPI {
   writeFile: (
     filePath: string,
     content: string,
-    options?: { expectedMtimeMs?: number; expectedSavedContent?: string; force?: boolean }
+    options?: {
+      lineEnding?: LineEnding;
+      hasBom?: boolean;
+      expectedMtimeMs?: number;
+      expectedSavedContent?: string;
+      expectedEncoding?: FileEncoding;
+      expectedExists?: boolean;
+      confirmedDiskContent?: string;
+      confirmedDiskEncoding?: FileEncoding;
+      force?: boolean;
+    }
   ) => Promise<{
     ok: boolean;
     filePath?: string;
     mtimeMs?: number;
     conflict?: boolean;
+    encodingChanged?: boolean;
+    missingOnDisk?: boolean;
     diskContent?: string;
+    diskEncoding?: FileEncoding;
+    diskLineEnding?: LineEnding;
+    diskHasBom?: boolean;
     diskMtimeMs?: number;
     error?: string;
   }>;
   saveAsDialog: (
     defaultName: string,
-    content: string
+    content: string,
+    options?: { lineEnding?: LineEnding; hasBom?: boolean }
   ) => Promise<{
     ok: boolean;
     canceled?: boolean;
@@ -141,13 +162,22 @@ export interface FolioAPI {
   confirmUnsavedClose?: (titles: string[]) => Promise<'save' | 'discard' | 'cancel'>;
   confirmOverwriteConflict?: (title: string) => Promise<boolean>;
   confirmEncodingSave?: (title: string, encoding: FileEncoding) => Promise<'utf8' | 'save-as' | 'cancel'>;
+  confirmMissingFile?: (title: string) => Promise<boolean>;
   confirmClose?: () => Promise<void>;
   openExternal: (url: string) => Promise<boolean>;
+  openLocalPath?: (targetPath: string) => Promise<boolean>;
   getInitialPath: () => Promise<string | null>;
   getPathForFile: (file: File) => string;
 
   onFileExternalChange: (
-    cb: (payload: { filePath: string; content: string; encoding?: FileEncoding; mtimeMs: number }) => void
+    cb: (payload: {
+      filePath: string;
+      content: string;
+      encoding?: FileEncoding;
+      lineEnding?: LineEnding;
+      hasBom?: boolean;
+      mtimeMs: number;
+    }) => void
   ) => () => void;
   onFolderChanged: (
     cb: (payload: { folderPath: string; tree: FileTreeNode[] }) => void

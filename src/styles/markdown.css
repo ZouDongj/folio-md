@@ -588,12 +588,17 @@
 }
 
 .md-body .mermaid-error {
+  width: 100%;
+  max-width: 100%;
   padding: 14px 16px;
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--caution-border);
   background: var(--caution-bg);
   white-space: pre-wrap;
+  overflow-x: auto;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Footnotes */

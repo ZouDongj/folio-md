@@ -2,7 +2,7 @@ import tokensCss from '../styles/tokens.css?inline';
 import markdownCss from '../styles/markdown.css?inline';
 import katexCss from 'katex/dist/katex.min.css?inline';
 import { fromBase64 } from './markdown';
-import { getMermaidConfig, loadMermaid } from './mermaidRuntime';
+import { renderMermaidSafe } from './mermaidRuntime';
 import type { AppSettings, ThemeId } from '../types';
 
 function escapeTitle(str: string): string {
@@ -35,16 +35,13 @@ async function ensureMermaidRendered(root: HTMLElement, exportTheme: ThemeId): P
 
   if (unrendered.length === 0) return;
 
-  const { default: mermaid } = await loadMermaid();
-  mermaid.initialize(getMermaidConfig(exportTheme));
-
   const runId = ++exportMermaidCounter;
   for (let i = 0; i < unrendered.length; i++) {
     const el = unrendered[i];
     const b64 = el.getAttribute('data-mermaid-b64') || '';
     const code = fromBase64(b64);
     try {
-      const { svg } = await mermaid.render(`folio-export-mmd-${runId}-${i}`, code);
+      const svg = await renderMermaidSafe(`folio-export-mmd-${runId}-${i}`, code, exportTheme);
       el.innerHTML = svg;
     } catch {
       // Leave graceful fallback if user's diagram syntax is invalid
@@ -110,6 +107,7 @@ export async function buildStandaloneHtml(
 
   // Rewrite folio-file:// URLs to properly percent-encoded file:/// URLs for PDF printing;
   // for standalone HTML, Electron main process replaces both folio-file:// and file:/// with embedded Base64 data URIs.
+  let maxTableCols = 0;
   if (forPdf) {
     workingRoot.querySelectorAll('img').forEach((img) => {
       const src = img.getAttribute('src') || '';
@@ -118,10 +116,84 @@ export async function buildStandaloneHtml(
         img.setAttribute('src', localPathToFileUrl(decoded));
       }
     });
+
+    // Prepare tables for print: strip interactive scroll/sticky state and measure max columns
+    // so wide tables (7+ cols) fit cleanly on paper with zero clipped columns and zero scrollbars.
+    workingRoot.querySelectorAll<HTMLElement>('.table-scroll').forEach((wrap) => {
+      wrap.classList.remove('has-hscroll', 'is-wide-table', 'is-compact-override', 'is-many-cols');
+      const table = wrap.querySelector('table');
+      if (!table) return;
+      const colCount =
+        table.querySelectorAll('thead th').length || table.rows[0]?.cells.length || 0;
+      if (colCount > maxTableCols) maxTableCols = colCount;
+      table.querySelectorAll<HTMLElement>('th, td').forEach((cell) => {
+        cell.style.minWidth = '';
+      });
+      if (colCount >= 11) {
+        wrap.classList.add('pdf-ultra-wide-table');
+      } else if (colCount >= 7) {
+        wrap.classList.add('pdf-wide-table');
+      }
+    });
   }
 
+  const useLandscapePdf = forPdf && maxTableCols >= 9;
   const bodyHtml = workingRoot.innerHTML;
   const hasMath = bodyHtml.includes('katex');
+
+  const pdfTableCss = forPdf
+    ? `
+    .md-body .table-scroll {
+      overflow: visible !important;
+      max-width: 100% !important;
+      width: 100% !important;
+    }
+    .md-body table {
+      width: 100% !important;
+      max-width: 100% !important;
+      border-collapse: collapse !important;
+      break-inside: auto !important;
+      page-break-inside: auto !important;
+    }
+    .md-body thead {
+      display: table-header-group;
+    }
+    .md-body tr {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .md-body th,
+    .md-body td {
+      position: static !important;
+      min-width: 0 !important;
+      box-shadow: none !important;
+    }
+    .md-body .table-scroll.pdf-wide-table table {
+      table-layout: fixed !important;
+      font-size: 10.5px !important;
+      line-height: 1.42 !important;
+    }
+    .md-body .table-scroll.pdf-wide-table th,
+    .md-body .table-scroll.pdf-wide-table td {
+      padding: 5px 6px !important;
+      white-space: normal !important;
+      word-break: break-word !important;
+      overflow-wrap: anywhere !important;
+    }
+    .md-body .table-scroll.pdf-ultra-wide-table table {
+      table-layout: fixed !important;
+      font-size: 8.5px !important;
+      line-height: 1.35 !important;
+    }
+    .md-body .table-scroll.pdf-ultra-wide-table th,
+    .md-body .table-scroll.pdf-ultra-wide-table td {
+      padding: 4px 4px !important;
+      white-space: normal !important;
+      word-break: break-word !important;
+      overflow-wrap: anywhere !important;
+    }
+    `
+    : '';
 
   const extraExportCss = `
     html, body {
@@ -144,8 +216,7 @@ export async function buildStandaloneHtml(
     .md-body .mermaid-card,
     .md-body .folio-alert,
     .md-body blockquote,
-    .md-body .katex-block,
-    .md-body table {
+    .md-body .katex-block {
       break-inside: avoid;
       page-break-inside: avoid;
     }
@@ -153,13 +224,14 @@ export async function buildStandaloneHtml(
       break-after: avoid;
       page-break-after: avoid;
     }
+    ${pdfTableCss}
     @media print {
       body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     }
   `;
 
   return `<!DOCTYPE html>
-<html lang="${settings.language || 'en'}" data-theme="${exportTheme}" data-font="${settings.fontStyle}" data-width="comfortable">
+<html lang="${settings.language || 'en'}" data-theme="${exportTheme}" data-font="${settings.fontStyle}" data-width="comfortable"${useLandscapePdf ? ' data-pdf-landscape="true"' : ''}>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />

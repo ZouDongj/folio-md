@@ -54,13 +54,40 @@ const editorMdParser = createEditorMarkdownParser();
 function normalizeTaskListsForTipTap(html: string): string {
   const doc = new DOMParser().parseFromString(html, 'text/html');
 
-  doc.querySelectorAll('ul.contains-task-list').forEach((ul) => {
-    ul.setAttribute('data-type', 'taskList');
-    ul.removeAttribute('class');
+  // Split mixed lists (containing both plain <li> and li.task-list-item) into contiguous
+  // plain <ul> and task <ul data-type="taskList"> segments so TipTap never adds fake checkboxes.
+  Array.from(doc.querySelectorAll('ul.contains-task-list')).forEach((ul) => {
+    const directItems = Array.from(ul.children).filter((child) => child.tagName === 'LI');
+    const hasTask = directItems.some((li) => li.classList.contains('task-list-item'));
+    const hasPlain = directItems.some((li) => !li.classList.contains('task-list-item'));
+
+    if (hasTask && hasPlain && ul.parentNode) {
+      let currentList: HTMLUListElement | null = null;
+      let currentIsTask: boolean | null = null;
+
+      for (const li of directItems) {
+        const isTask = li.classList.contains('task-list-item');
+        if (!currentList || currentIsTask !== isTask) {
+          currentList = doc.createElement('ul');
+          if (isTask) {
+            currentList.setAttribute('data-type', 'taskList');
+          }
+          ul.parentNode.insertBefore(currentList, ul);
+          currentIsTask = isTask;
+        }
+        currentList.appendChild(li);
+      }
+      ul.remove();
+    } else if (hasTask) {
+      ul.setAttribute('data-type', 'taskList');
+      ul.removeAttribute('class');
+    } else {
+      ul.removeAttribute('class');
+    }
   });
 
   doc.querySelectorAll('li.task-list-item').forEach((li) => {
-    const cb = li.querySelector<HTMLInputElement>('input.task-list-item-checkbox');
+    const cb = li.querySelector<HTMLInputElement>(':scope > input.task-list-item-checkbox, :scope > p > input.task-list-item-checkbox');
     const checked = Boolean(cb && (cb.checked || cb.hasAttribute('checked')));
     cb?.remove();
 
@@ -159,7 +186,16 @@ function createMarkdownSerializer(): TurndownService {
       const langMatch = className.match(/(?:^|\s)language-([^\s]+)/);
       const lang = langMatch ? langMatch[1] : '';
       const rawCode = (codeEl.textContent || '').replace(/\n$/, '');
-      const fence = rawCode.includes('```') ? '~~~~' : '```';
+      // Pick a backtick fence strictly longer than any backtick run inside the code block
+      // (CommonMark spec — safely wraps nested ``` AND ~~~~ markdown examples without splitting)
+      let maxTicks = 0;
+      const tickMatches = rawCode.match(/`+/g);
+      if (tickMatches) {
+        for (const run of tickMatches) {
+          if (run.length > maxTicks) maxTicks = run.length;
+        }
+      }
+      const fence = '`'.repeat(Math.max(3, maxTicks + 1));
       return `\n\n${fence}${lang}\n${rawCode}\n${fence}\n\n`;
     },
   });
@@ -293,8 +329,9 @@ export function splitYamlFrontmatter(source: string): { frontmatter: string; bod
   const match = source.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n)*/);
   if (!match) return { frontmatter: '', body: source };
   const inner = match[1];
-  // Guard against matching a horizontal rule block that isn't YAML frontmatter
-  if (!/^[ \t]*[A-Za-z0-9_.-]+[ \t]*:/m.test(inner)) {
+  // Support ASCII, Unicode (e.g. Chinese 标题/标签), and quoted YAML keys while rejecting plain prose HRs
+  const yamlKeyLine = /^[ \t]*(?:"[^"\r\n]+"|'[^'\r\n]+'|[^:\s#][^:\r\n]*?)[ \t]*:(?:[ \t]+.*|[ \t]*)$/m;
+  if (!yamlKeyLine.test(inner)) {
     return { frontmatter: '', body: source };
   }
   return {

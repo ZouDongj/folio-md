@@ -1353,17 +1353,17 @@ mark.folio-find-hit.current {
   position: fixed;
   inset: 0;
   z-index: 220;
-  background: rgba(16, 16, 15, 0.7);
+  background: rgba(16, 16, 15, 0.72);
   backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 32px;
+  padding: 28px;
 }
 
 .lightbox-modal {
-  max-width: 92vw;
-  max-height: 88vh;
+  width: min(92vw, 1320px);
+  height: min(86vh, 880px);
   background: var(--bg-elevated);
   border-radius: var(--radius-lg);
   box-shadow: var(--ring-popover);
@@ -1376,24 +1376,115 @@ mark.folio-find-hit.current {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 10px 14px;
   border-bottom: 1px solid var(--border-subtle);
   font-size: 12.5px;
   font-weight: 500;
   color: var(--text-secondary);
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.lightbox-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.lightbox-hint {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.lightbox-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.lightbox-zoom-pill {
+  min-width: 50px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.lightbox-zoom-pill:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.lightbox-action-btn {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.lightbox-action-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.lightbox-divider {
+  width: 1px;
+  height: 14px;
+  background: var(--border-subtle);
+  margin: 0 3px;
 }
 
 .lightbox-body {
-  padding: 28px;
-  overflow: auto;
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-canvas);
   display: flex;
   align-items: center;
   justify-content: center;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
 }
 
-.lightbox-body svg {
-  max-width: none;
-  height: auto;
+.lightbox-body.is-panning {
+  cursor: grabbing;
+}
+
+.lightbox-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: center center;
+  transition: transform 90ms ease-out;
+  will-change: transform;
+}
+
+.lightbox-body.is-panning .lightbox-stage {
+  transition: none;
+}
+
+.lightbox-stage svg {
+  display: block;
+  max-width: none !important;
+  max-height: none !important;
 }
 
 /* ---------- Quiet Toast Notifications ---------- */

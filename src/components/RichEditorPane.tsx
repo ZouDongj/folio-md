@@ -33,6 +33,7 @@ import {
   X,
 } from 'lucide-react';
 import { getMessages } from '../lib/i18n';
+import { registerTabCacheClear, setActiveRichEditorFlusher } from '../lib/editorCacheBridge';
 import { SAFE_URI_REGEXP } from '../lib/markdown';
 import {
   editorHtmlToMarkdown,
@@ -59,7 +60,9 @@ export function clearRichEditorTabState(tabId: string): void {
   tabEditorStateCache.delete(tabId);
 }
 
-const findHighlightKey = new PluginKey('folioFindHighlight');
+registerTabCacheClear(clearRichEditorTabState);
+
+const findHighlightKey = new PluginKey<FindState>('folioFindHighlight');
 
 /**
  * Normalizes a link entered in the toolbar without turning relative document paths
@@ -132,19 +135,27 @@ function collectDocMatches(
   return matches;
 }
 
-function createFindHighlightExtension(stateRef: React.MutableRefObject<FindState>) {
+function createFindHighlightExtension() {
   return Extension.create({
     name: 'folioFindHighlight',
     addProseMirrorPlugins() {
       return [
-        new Plugin({
+        new Plugin<FindState>({
           key: findHighlightKey,
+          state: {
+            init: () => ({ query: '', index: 0 }),
+            apply(tr, prev) {
+              const meta = tr.getMeta(findHighlightKey) as FindState | undefined;
+              return meta ? { query: meta.query, index: meta.index } : prev;
+            },
+          },
           props: {
             decorations(state) {
-              const { query, index } = stateRef.current;
-              const matches = collectDocMatches(state.doc, query);
+              const pluginState = findHighlightKey.getState(state);
+              if (!pluginState || !pluginState.query) return DecorationSet.empty;
+              const matches = collectDocMatches(state.doc, pluginState.query);
               if (matches.length === 0) return DecorationSet.empty;
-              const activeIdx = Math.max(0, Math.min(index, matches.length - 1));
+              const activeIdx = Math.max(0, Math.min(pluginState.index, matches.length - 1));
               const decos = matches.map((m, i) =>
                 Decoration.inline(m.from, m.to, {
                   class: i === activeIdx ? 'folio-find-hit current' : 'folio-find-hit',
@@ -235,9 +246,9 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
   onChangeRef.current = onChange;
   const placeholderRef = useRef(msg.editor.richPlaceholder);
   placeholderRef.current = msg.editor.richPlaceholder;
-  const findStateRef = useRef<FindState>({ query: findQuery, index: findIndex });
-  findStateRef.current = { query: findQuery, index: findIndex };
-  const findExtensionRef = useRef(createFindHighlightExtension(findStateRef));
+  const findExtensionRef = useRef(createFindHighlightExtension());
+  const syncTimerRef = useRef<number | null>(null);
+  const hasPendingSyncRef = useRef(false);
   const [, forceToolbarSync] = useState(0);
 
   const [linkOpen, setLinkOpen] = useState(false);
@@ -283,23 +294,58 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       },
     },
     onUpdate: ({ editor: ed }) => {
-      const bodyMd = editorHtmlToMarkdown(ed.getHTML());
-      const nextMd = frontmatterRef.current ? `${frontmatterRef.current}${bodyMd}` : bodyMd;
-      tabEditorStateCache.set(lastTabIdRef.current, {
-        state: ed.state,
-        markdown: nextMd,
-        frontmatter: frontmatterRef.current,
-      });
-      if (nextMd !== lastEmittedRef.current) {
-        lastEmittedRef.current = nextMd;
-        onChangeRef.current(nextMd);
+      hasPendingSyncRef.current = true;
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
       }
+      // Debounce full HTML -> Markdown serialization on long documents for snappy typing;
+      // synchronous flush runs automatically on save, tab switch, mode switch, or unmount.
+      const delay = ed.state.doc.content.size > 12000 ? 180 : 60;
+      syncTimerRef.current = window.setTimeout(() => {
+        syncTimerRef.current = null;
+        if (ed.isDestroyed) return;
+        hasPendingSyncRef.current = false;
+        const bodyMd = editorHtmlToMarkdown(ed.getHTML());
+        const nextMd = frontmatterRef.current ? `${frontmatterRef.current}${bodyMd}` : bodyMd;
+        tabEditorStateCache.set(lastTabIdRef.current, {
+          state: ed.state,
+          markdown: nextMd,
+          frontmatter: frontmatterRef.current,
+        });
+        if (nextMd !== lastEmittedRef.current) {
+          lastEmittedRef.current = nextMd;
+          onChangeRef.current(nextMd);
+        }
+      }, delay);
     },
   });
 
-  // Restore cached per-tab EditorState on initial mount (e.g. after switching Edit -> Read -> Edit)
+  const flushSyncNow = React.useCallback((): string | null => {
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    if (!editor || editor.isDestroyed) return null;
+    if (!hasPendingSyncRef.current) return lastEmittedRef.current;
+    hasPendingSyncRef.current = false;
+    const bodyMd = editorHtmlToMarkdown(editor.getHTML());
+    const nextMd = frontmatterRef.current ? `${frontmatterRef.current}${bodyMd}` : bodyMd;
+    tabEditorStateCache.set(lastTabIdRef.current, {
+      state: editor.state,
+      markdown: nextMd,
+      frontmatter: frontmatterRef.current,
+    });
+    if (nextMd !== lastEmittedRef.current) {
+      lastEmittedRef.current = nextMd;
+      onChangeRef.current(nextMd);
+    }
+    return nextMd;
+  }, [editor]);
+
+  // Register synchronous flusher and restore cached per-tab EditorState on mount
   useEffect(() => {
     if (!editor) return;
+    setActiveRichEditorFlusher(flushSyncNow);
     const cached = tabEditorStateCache.get(tabId);
     if (cached && cached.markdown === value) {
       frontmatterRef.current = cached.frontmatter;
@@ -308,6 +354,8 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       forceToolbarSync((v) => v + 1);
     }
     return () => {
+      flushSyncNow();
+      setActiveRichEditorFlusher(null);
       if (!editor.isDestroyed) {
         tabEditorStateCache.set(lastTabIdRef.current, {
           state: editor.state,
@@ -317,14 +365,16 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor]);
+  }, [editor, flushSyncNow]);
 
   // Refresh find highlights, match count, and smooth-scroll to active hit in WYSIWYG mode
   useEffect(() => {
     if (!editor) return;
     const matches = collectDocMatches(editor.state.doc, findQuery);
     onFindMatchCount?.(matches.length);
-    editor.view.dispatch(editor.state.tr.setMeta(findHighlightKey, true));
+    editor.view.dispatch(
+      editor.state.tr.setMeta(findHighlightKey, { query: findQuery, index: findIndex })
+    );
 
     if (matches.length > 0) {
       const activeIdx = Math.max(0, Math.min(findIndex, matches.length - 1));
@@ -356,13 +406,18 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       return;
     }
 
-    // Save outgoing tab's EditorState (preserving its undo/redo stack & cursor)
+    // Flush any pending debounced edits & save outgoing tab's EditorState (preserving its undo/redo stack)
     if (tabId !== prevTabId) {
+      flushSyncNow();
       tabEditorStateCache.set(prevTabId, {
         state: editor.state,
         markdown: lastEmittedRef.current,
         frontmatter: frontmatterRef.current,
       });
+    } else if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+      hasPendingSyncRef.current = false;
     }
 
     lastTabIdRef.current = tabId;
@@ -373,6 +428,9 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       frontmatterRef.current = cached.frontmatter;
       lastEmittedRef.current = cached.markdown;
       editor.view.updateState(cached.state);
+      editor.view.dispatch(
+        editor.state.tr.setMeta(findHighlightKey, { query: findQuery, index: findIndex })
+      );
       forceToolbarSync((v) => v + 1);
       return;
     }
@@ -391,13 +449,18 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       plugins: editor.state.plugins,
     });
     editor.view.updateState(freshState);
+    if (findQuery) {
+      editor.view.dispatch(
+        editor.state.tr.setMeta(findHighlightKey, { query: findQuery, index: findIndex })
+      );
+    }
     tabEditorStateCache.set(tabId, {
       state: freshState,
       markdown: value,
       frontmatter,
     });
     forceToolbarSync((v) => v + 1);
-  }, [editor, tabId, value, dirPath]);
+  }, [editor, tabId, value, dirPath, flushSyncNow]);
 
   useEffect(() => {
     if (linkOpen) {

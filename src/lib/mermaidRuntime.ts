@@ -13,6 +13,7 @@ export function getMermaidConfig(theme: ThemeId) {
   const isDark = theme === 'claude-dark' || theme === 'midnight';
   return {
     startOnLoad: false,
+    suppressErrorRendering: true,
     securityLevel: 'strict' as const,
     theme: 'base' as const,
     fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "Microsoft YaHei UI", sans-serif',
@@ -50,4 +51,35 @@ export function getMermaidConfig(theme: ThemeId) {
           edgeLabelBackground: '#FAF9F5',
         },
   };
+}
+
+/**
+ * Renders a Mermaid diagram safely inside an isolated off-screen sandbox container with
+ * `suppressErrorRendering: true` and guaranteed cleanup of any temporary/error DOM nodes
+ * so syntax errors can NEVER leak onto `document.body` or distort the application layout.
+ */
+export async function renderMermaidSafe(
+  renderId: string,
+  code: string,
+  theme: ThemeId
+): Promise<string> {
+  const { default: mermaid } = await loadMermaid();
+  mermaid.initialize(getMermaidConfig(theme));
+
+  const sandbox = document.createElement('div');
+  sandbox.style.cssText =
+    'position:fixed;left:-99999px;top:-99999px;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;';
+  document.body.appendChild(sandbox);
+
+  try {
+    const { svg } = await mermaid.render(renderId, code, sandbox);
+    return svg;
+  } finally {
+    sandbox.remove();
+    // Belt-and-suspenders cleanup in case any Mermaid sub-renderer appended a node directly to body
+    const leaked = document.getElementById(renderId);
+    if (leaked && leaked.parentNode === document.body) leaked.remove();
+    const leakedWrapper = document.getElementById(`d${renderId}`);
+    if (leakedWrapper && leakedWrapper.parentNode === document.body) leakedWrapper.remove();
+  }
 }

@@ -188,6 +188,11 @@ export interface Messages {
     copyCodeTitle: string;
     copySourceTitle: string;
     zoomDiagramTitle: string;
+    zoomInTitle: string;
+    zoomOutTitle: string;
+    zoomFit: string;
+    zoomActual: string;
+    zoomHint: string;
     tableCompact: string;
     tableExpand: string;
     alerts: Record<'note' | 'tip' | 'important' | 'warning' | 'caution', string>;
@@ -397,6 +402,11 @@ const ZH_CN: Messages = {
     copyCodeTitle: '复制代码',
     copySourceTitle: '复制源码',
     zoomDiagramTitle: '放大查看',
+    zoomInTitle: '放大 (+)',
+    zoomOutTitle: '缩小 (-)',
+    zoomFit: '适配窗口',
+    zoomActual: '1:1',
+    zoomHint: '滚轮缩放 · 拖拽移动 · Esc 关闭',
     tableCompact: '收窄表格',
     tableExpand: '宽屏展开',
     alerts: {
@@ -614,6 +624,11 @@ const EN: Messages = {
     copyCodeTitle: 'Copy code',
     copySourceTitle: 'Copy source',
     zoomDiagramTitle: 'Zoom diagram',
+    zoomInTitle: 'Zoom in (+)',
+    zoomOutTitle: 'Zoom out (-)',
+    zoomFit: 'Fit',
+    zoomActual: '1:1',
+    zoomHint: 'Scroll to zoom · Drag to pan · Esc to close',
     tableCompact: 'Compact',
     tableExpand: 'Expand',
     alerts: {
