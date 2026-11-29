@@ -64,6 +64,7 @@ export interface AppSettings {
 }
 
 export interface FolioAPI {
+  platform?: string;
   openFileDialog: () => Promise<string[] | null>;
   readFile: (filePath: string) => Promise<{
     ok: boolean;

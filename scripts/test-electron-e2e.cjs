@@ -840,9 +840,27 @@ async function runTests() {
     await sleep(150);
     const closedAfterEsc = await evalJS(`!document.querySelector('.lightbox-modal')`);
     assert.ok(closedAfterEsc, 'Pressing Esc must close the Mermaid zoom lightbox');
-    console.log('PASS [21/21] Mermaid lightbox enlarges diagram cleanly with working +/-/Fit/1:1/Esc controls');
+    console.log('PASS [21/22] Mermaid lightbox enlarges diagram cleanly with working +/-/Fit/1:1/Esc controls');
 
-    console.log('\nALL 21 REGRESSION TESTS PASSED!');
+    // TEST 22: Verify macOS support assets, native menu, open-file handler, and CI workflow
+    const macIconPath = path.join(REPO_DIR, 'build', 'icon-mac.png');
+    assert.ok(fs.existsSync(macIconPath), '1024x1024 build/icon-mac.png must exist for macOS DMG packaging');
+    const macPngBuf = fs.readFileSync(macIconPath);
+    const macIconW = macPngBuf.readUInt32BE(16);
+    const macIconH = macPngBuf.readUInt32BE(20);
+    assert.equal(macIconW, 1024, `build/icon-mac.png width must be 1024, got ${macIconW}`);
+    assert.equal(macIconH, 1024, `build/icon-mac.png height must be 1024, got ${macIconH}`);
+    assert.ok(
+      MAIN_SRC.includes("app.on('open-file'") &&
+        MAIN_SRC.includes('buildMacApplicationMenu') &&
+        MAIN_SRC.includes("titleBarStyle: isMac ? 'hiddenInset' : 'hidden'"),
+      'electron/main.cjs must wire macOS open-file, native Edit menu, and hiddenInset traffic lights'
+    );
+    const releaseYml = fs.readFileSync(path.join(REPO_DIR, '.github', 'workflows', 'release.yml'), 'utf8');
+    assert.ok(releaseYml.includes('build-macos:') && releaseYml.includes('macos-14'), 'GitHub Actions must include macOS DMG build job');
+    console.log('PASS [22/22] macOS 1024px icon, native menu, open-file handler & Actions DMG workflow verified');
+
+    console.log('\nALL 22 REGRESSION TESTS PASSED!');
   } finally {
     if (win && !win.isDestroyed()) win.destroy();
     server.close();

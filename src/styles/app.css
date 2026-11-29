@@ -351,6 +351,19 @@
   border-bottom-color: var(--border-subtle);
 }
 
+/* Native macOS traffic-light chrome adaptation (`hiddenInset` at x:16 y:15) */
+[data-platform='darwin'] .sidebar-top {
+  padding: 0 10px 0 82px;
+}
+
+[data-platform='darwin'] .topbar {
+  padding: 0 16px 0 14px;
+}
+
+[data-platform='darwin'] .app-shell.sidebar-collapsed .topbar {
+  padding: 0 16px 0 84px;
+}
+
 .topbar-left,
 .topbar-center,
 .topbar-right {

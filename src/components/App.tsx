@@ -156,7 +156,26 @@ interface ToastItem {
   isError?: boolean;
 }
 
+function detectAppPlatform(): 'darwin' | 'win32' | 'linux' {
+  if (typeof window !== 'undefined') {
+    try {
+      const override = new URLSearchParams(window.location.search).get('platform')?.toLowerCase();
+      if (override === 'darwin' || override === 'mac' || override === 'macos') return 'darwin';
+      if (override === 'win32' || override === 'win' || override === 'windows') return 'win32';
+      if (override === 'linux') return 'linux';
+    } catch {
+      // ignore
+    }
+    const apiPlat = window.folioAPI?.platform;
+    if (apiPlat === 'darwin' || apiPlat === 'win32' || apiPlat === 'linux') return apiPlat;
+    if (/mac/i.test(navigator.platform || '')) return 'darwin';
+  }
+  return 'win32';
+}
+
 export const App: React.FC = () => {
+  const appPlatform = useMemo(detectAppPlatform, []);
+  const isMac = appPlatform === 'darwin';
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
   const msg = useMemo(() => getMessages(settings.language), [settings.language]);
   const [tabs, setTabs] = useState<DocTab[]>(() => {
@@ -263,12 +282,13 @@ export const App: React.FC = () => {
     root.setAttribute('data-theme', settings.theme);
     root.setAttribute('data-font', settings.fontStyle);
     root.setAttribute('data-width', settings.contentWidth);
+    root.setAttribute('data-platform', appPlatform);
     root.lang = settings.language;
 
     const overlay = THEME_OVERLAY_COLORS[settings.theme];
     window.folioAPI?.setThemeOverlay(overlay.color, overlay.symbol);
     window.folioAPI?.setLanguage?.(settings.language);
-  }, [settings.theme, settings.fontStyle, settings.contentWidth, settings.language]);
+  }, [settings.theme, settings.fontStyle, settings.contentWidth, settings.language, appPlatform]);
 
   // Keep unmodified welcome guide synced with active UI language
   useEffect(() => {
@@ -1190,7 +1210,7 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className={`app-shell ${settings.focusMode ? 'focus-mode' : ''}`}
+      className={`app-shell ${settings.focusMode ? 'focus-mode' : ''} ${!showSidebar ? 'sidebar-collapsed' : ''}`}
       onDragEnter={handleDragEnter}
       onDragLeave={handleDragLeave}
       onDragOver={handleDragOver}
@@ -1199,6 +1219,7 @@ export const App: React.FC = () => {
       {showSidebar && (
         <Sidebar
           language={settings.language}
+          isMac={isMac}
           activeTab={settings.leftSidebarTab}
           onSelectTab={(tab) => updateSettings({ leftSidebarTab: tab })}
           folderPath={folderPath}

@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 
 const isDev = !app.isPackaged && (process.env.FOLIO_DEV || '').trim() === '1';
+const isMac = process.platform === 'darwin';
 const MD_EXTENSIONS = new Set(['.md', '.markdown', '.mdown', '.mkd', '.mdx', '.txt']);
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -505,13 +506,52 @@ function stopFolderWatcher() {
   }
 }
 
+function buildMacApplicationMenu() {
+  return Menu.buildFromTemplate([
+    { role: 'appMenu' },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'pasteAndMatchStyle' },
+        { role: 'delete' },
+        { role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'togglefullscreen' },
+      ],
+    },
+    {
+      label: 'Window',
+      submenu: [
+        { role: 'minimize' },
+        { role: 'zoom' },
+        { type: 'separator' },
+        { role: 'front' },
+      ],
+    },
+  ]);
+}
+
 function createWindow() {
-  Menu.setApplicationMenu(null);
+  if (isMac) {
+    Menu.setApplicationMenu(buildMacApplicationMenu());
+  } else {
+    Menu.setApplicationMenu(null);
+  }
   isQuittingConfirmed = false;
 
-  const iconPath = path.join(__dirname, '..', 'build', 'icon.png');
+  const iconPath = path.join(__dirname, '..', 'build', isMac ? 'icon-mac.png' : 'icon.png');
 
-  mainWindow = new BrowserWindow({
+  const windowOptions = {
     width: 1320,
     height: 860,
     minWidth: 780,
@@ -519,12 +559,16 @@ function createWindow() {
     backgroundColor: '#FAF9F5',
     title: 'Folio',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
-    titleBarStyle: 'hidden',
-    titleBarOverlay: {
-      color: '#FAF9F5',
-      symbolColor: '#3D3929',
-      height: 44,
-    },
+    titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+    ...(isMac
+      ? { trafficLightPosition: { x: 16, y: 15 } }
+      : {
+          titleBarOverlay: {
+            color: '#FAF9F5',
+            symbolColor: '#3D3929',
+            height: 44,
+          },
+        }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -532,7 +576,9 @@ function createWindow() {
       sandbox: false,
       webSecurity: true,
     },
-  });
+  };
+
+  mainWindow = new BrowserWindow(windowOptions);
 
   if (isDev) {
     mainWindow.loadURL('http://localhost:5173');
@@ -566,6 +612,19 @@ const gotSingleLock = app.requestSingleInstanceLock();
 if (!gotSingleLock) {
   app.quit();
 } else {
+  // Handle Finder double-click / "Open With" / Dock drag on macOS
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    if (!filePath) return;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+      mainWindow.webContents.send('app:open-path', filePath);
+    } else {
+      pendingInitialPath = filePath;
+    }
+  });
+
   app.on('second-instance', (_event, argv) => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -623,7 +682,7 @@ ipcMain.handle('window:set-theme-overlay', (_event, { color, symbolColor }) => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   try {
     mainWindow.setBackgroundColor(color);
-    if (typeof mainWindow.setTitleBarOverlay === 'function') {
+    if (!isMac && typeof mainWindow.setTitleBarOverlay === 'function') {
       mainWindow.setTitleBarOverlay({
         color,
         symbolColor,

@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('folioAPI', {
+  platform: process.platform,
+
   // File operations
   openFileDialog: () => ipcRenderer.invoke('file:open-dialog'),
   readFile: (filePath) => ipcRenderer.invoke('file:read', filePath),

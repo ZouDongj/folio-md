@@ -1,7 +1,7 @@
 {
   "name": "folio-md",
   "productName": "Folio",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "description": "Local-first, paper-inspired desktop Markdown reader & editor",
   "license": "MIT",
   "author": "amber616314-byte",
@@ -21,7 +21,8 @@
     "start": "npm run build:web && electron .",
     "pack:win": "npm run build:web && electron-builder --win dir",
     "dist:win": "npm run build:web && electron-builder --win portable",
-    "dist:setup": "npm run build:web && electron-builder --win nsis"
+    "dist:setup": "npm run build:web && electron-builder --win nsis",
+    "dist:mac": "npm run build:web && electron-builder --mac dmg --arm64 --x64 --publish never"
   },
   "build": {
     "appId": "com.folio.markdown",
@@ -34,11 +35,32 @@
       "dist/**/*",
       "electron/**/*",
       "build/icon.png",
+      "build/icon-mac.png",
       "build/icon.ico",
       "build/md-file.ico",
       "build/txt-file.ico",
       "package.json",
       "!node_modules/**/*"
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "md",
+          "markdown",
+          "mdown",
+          "mkd",
+          "mdx"
+        ],
+        "name": "Markdown Document",
+        "role": "Editor"
+      },
+      {
+        "ext": [
+          "txt"
+        ],
+        "name": "Text Document",
+        "role": "Editor"
+      }
     ],
     "extraResources": [
       {
@@ -50,6 +72,29 @@
         "to": "txt-file.ico"
       }
     ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon-mac.png",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Folio-${version}-${arch}.dmg"
+    },
+    "dmg": {
+      "title": "Folio ${version}",
+      "window": {
+        "width": 540,
+        "height": 380
+      }
+    },
     "win": {
       "target": [
         {

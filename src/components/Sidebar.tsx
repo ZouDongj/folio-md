@@ -17,6 +17,7 @@ import type { FileTreeNode, Language, RecentFile, SidebarTab, TocItem } from '..
 
 interface SidebarProps {
   language: Language;
+  isMac?: boolean;
   activeTab: SidebarTab;
   onSelectTab: (tab: SidebarTab) => void;
   folderPath: string | null;
@@ -58,6 +59,7 @@ function filterTree(nodes: FileTreeNode[], query: string): FileTreeNode[] {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   language,
+  isMac = false,
   activeTab,
   onSelectTab,
   folderPath,
@@ -287,12 +289,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <button type="button" className="sidebar-action-btn" onClick={onOpenFolder}>
                     <FolderOpen size={13.5} strokeWidth={1.6} />
                     <span>{msg.sidebar.openFolder}</span>
-                    <span className="shortcut-hint">Ctrl+Shift+O</span>
+                    <span className="shortcut-hint">{isMac ? '⌘⇧O' : 'Ctrl+Shift+O'}</span>
                   </button>
                   <button type="button" className="sidebar-action-btn" onClick={onOpenFile}>
                     <FileText size={13.5} strokeWidth={1.6} />
                     <span>{msg.sidebar.openDocument}</span>
-                    <span className="shortcut-hint">Ctrl+O</span>
+                    <span className="shortcut-hint">{isMac ? '⌘O' : 'Ctrl+O'}</span>
                   </button>
                 </div>
               </div>
