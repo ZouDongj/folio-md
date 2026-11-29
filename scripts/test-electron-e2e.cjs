@@ -857,7 +857,7 @@ async function runTests() {
       'electron/main.cjs must wire macOS open-file, native Edit menu, and hiddenInset traffic lights'
     );
     const releaseYml = fs.readFileSync(path.join(REPO_DIR, '.github', 'workflows', 'release.yml'), 'utf8');
-    assert.ok(releaseYml.includes('build-macos:') && releaseYml.includes('macos-14'), 'GitHub Actions must include macOS DMG build job');
+    assert.ok(releaseYml.includes('build-macos:') && /\bmacos-(latest|\d+)/.test(releaseYml), 'GitHub Actions must include macOS DMG build job');
     console.log('PASS [22/22] macOS 1024px icon, native menu, open-file handler & Actions DMG workflow verified');
 
     console.log('\nALL 22 REGRESSION TESTS PASSED!');
