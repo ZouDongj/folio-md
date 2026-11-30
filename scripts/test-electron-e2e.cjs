@@ -193,6 +193,8 @@ async function runTests() {
             '',
             'Cross format phrase: alpha **beta** works.',
             '',
+            '<div id="native-html-sample" style="padding: 12px 16px; border: 1px solid currentColor; margin: 12px 0;">Native HTML sample.</div>',
+            '',
             'Indented code sample before real task:',
             '',
             '    - [ ] Indented Code Sample',
@@ -422,6 +424,37 @@ async function runTests() {
       !readLinks.some((l) => l.href && /javascript:/i.test(l.href)),
       'javascript: URI must remain stripped by DOMPurify'
     );
+
+    await evalJS(`document.querySelector('[data-action="appearance-menu"]').click()`);
+    for (const [width, label] of [
+      ['narrow', 'Narrow'],
+      ['wide', 'Wide'],
+      ['full', 'Full'],
+      ['comfortable', 'Normal'],
+    ]) {
+      await evalJS(`Array.from(document.querySelectorAll('.popover-menu .choice-btn'))
+        .find((button) => button.textContent.trim() === ${JSON.stringify(label)}).click()`);
+      await sleep(100);
+      const layout = await evalJS(`(() => {
+        const prose = document.querySelector('.preview-pane .md-body h1').getBoundingClientRect();
+        const block = document.querySelector('.preview-pane #native-html-sample');
+        const box = block.getBoundingClientRect();
+        return {
+          width: document.documentElement.dataset.width,
+          leftOffset: box.left - prose.left,
+          rightOffset: box.right - prose.right,
+          verticalMargins: [getComputedStyle(block).marginTop, getComputedStyle(block).marginBottom],
+        };
+      })()`);
+      assert.equal(layout.width, width, 'Reading width control must update the preview');
+      assert.ok(
+        Math.abs(layout.leftOffset) < 1 && Math.abs(layout.rightOffset) < 1,
+        `Native HTML block must align with prose at ${width} width, got ${JSON.stringify(layout)}`
+      );
+      assert.deepEqual(layout.verticalMargins, ['12px', '12px']);
+    }
+    await evalJS(`document.querySelector('[data-action="appearance-menu"]').click()`);
+    console.log('PASS Native HTML blocks align with prose at all reading widths');
 
     // Click the blockquote task checkbox (1st checkbox) -> MUST toggle Quoted Task, NOT Normal Task!
     await evalJS(`document.querySelectorAll('.md-body input.task-list-item-checkbox')[0].click()`);
@@ -857,7 +890,7 @@ async function runTests() {
       'electron/main.cjs must wire macOS open-file, native Edit menu, and hiddenInset traffic lights'
     );
     const releaseYml = fs.readFileSync(path.join(REPO_DIR, '.github', 'workflows', 'release.yml'), 'utf8');
-    assert.ok(releaseYml.includes('build-macos:') && /\bmacos-(latest|\d+)/.test(releaseYml), 'GitHub Actions must include macOS DMG build job');
+    assert.ok(releaseYml.includes('build-macos:') && releaseYml.includes('runs-on: macos-latest'), 'GitHub Actions must include macOS DMG build job');
     console.log('PASS [22/22] macOS 1024px icon, native menu, open-file handler & Actions DMG workflow verified');
 
     console.log('\nALL 22 REGRESSION TESTS PASSED!');

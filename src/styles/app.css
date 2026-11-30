@@ -1139,6 +1139,11 @@
   margin: 0 auto;
 }
 
+/* The reading column owns horizontal alignment for top-level preview blocks. */
+.preview-pane .md-body > [style] {
+  margin-inline: auto !important;
+}
+
 /* ---------- Borderless Floating Outline Rail (Zero Box Clutter) ---------- */
 .outline-rail {
   width: 214px;

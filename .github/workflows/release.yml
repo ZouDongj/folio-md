@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Windows (x64 NSIS)
+    name: Windows (x64 Installer + Portable)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -29,16 +29,18 @@ jobs:
       - name: Typecheck & regression tests
         run: npm test
 
-      - name: Build Windows NSIS installer
-        run: npx electron-builder --win nsis --publish never
+      - name: Build Windows NSIS installer, Portable EXE, and Portable ZIP
+        run: npx electron-builder --win nsis portable zip --publish never
 
-      - name: Upload Windows installer to GitHub Release
+      - name: Upload Windows packages to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
             release/Folio-Setup-*.exe
             release/Folio-Setup-*.exe.blockmap
+            release/Folio-Portable-*.exe
+            release/Folio-*-win-x64.zip
 
   build-macos:
     name: macOS (Apple Silicon & Intel DMG)
