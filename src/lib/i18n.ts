@@ -105,6 +105,8 @@ export interface Messages {
     openFolder: string;
     openDocument: string;
     recent: string;
+    clearRecent: string;
+    removeRecentTitle: string;
     noOutline: string;
     open: string;
     openFileTitle: string;
@@ -324,6 +326,8 @@ const ZH_CN: Messages = {
     openFolder: '打开文件夹',
     openDocument: '打开文档',
     recent: '最近',
+    clearRecent: '清空',
+    removeRecentTitle: '从最近列表中移除',
     noOutline: '无标题大纲',
     open: '打开',
     openFileTitle: '打开文件 (Ctrl+O)',
@@ -551,6 +555,8 @@ const EN: Messages = {
     openFolder: 'Open Folder',
     openDocument: 'Open File',
     recent: 'Recent',
+    clearRecent: 'Clear',
+    removeRecentTitle: 'Remove from recent',
     noOutline: 'No headings found',
     open: 'Open',
     openFileTitle: 'Open file (Ctrl+O)',

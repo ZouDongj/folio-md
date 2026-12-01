@@ -395,6 +395,18 @@ async function runTests() {
             }),
           ].join('\\n\\n'),
         },
+        [normKey(dir + '/proj-alpha/README.md')]: {
+          filePath: winDir + '\\\\proj-alpha\\\\README.md',
+          name: 'README.md',
+          encoding: 'utf-8',
+          content: '# Project Alpha README\\n',
+        },
+        [normKey(dir + '/proj-beta/README.md')]: {
+          filePath: winDir + '\\\\proj-beta\\\\README.md',
+          name: 'README.md',
+          encoding: 'utf-8',
+          content: '# Project Beta README\\n',
+        },
       };
 
       window.__E2E__ = {
@@ -1071,9 +1083,88 @@ async function runTests() {
       jumpBackState.taScrollTop < jumpState.taScrollTop,
       `Clicking Section 2 in Split mode must scroll left source back upward (${jumpBackState.taScrollTop} < ${jumpState.taScrollTop})`
     );
-    console.log('PASS [23/23] Outline jump from Edit/Split syncs exact left source heading line & right preview');
+    console.log('PASS [23/24] Outline jump from Edit/Split syncs exact left source heading line & right preview');
 
-    console.log('\nALL 23 REGRESSION TESTS PASSED!');
+    // TEST 24: Recent files single-item remove, Clear all, and duplicate-name parent folder disambiguation
+    await evalJS(`window.__E2E__.openPathCb(${JSON.stringify(tmpDirUnix + '/proj-alpha/README.md')})`);
+    await sleep(200);
+    await evalJS(`window.__E2E__.openPathCb(${JSON.stringify(tmpDirUnix + '/proj-beta/README.md')})`);
+    await sleep(200);
+    // Switch left sidebar back to Files tab to inspect Recent section
+    await evalJS(`Array.from(document.querySelectorAll('.sidebar-nav-tab')).find(b => b.textContent.includes('Files'))?.click()`);
+    await sleep(200);
+    const recentInitial = await evalJS(`(() => {
+      const rows = Array.from(document.querySelectorAll('.recent-row')).map((row) => ({
+        name: row.querySelector('.tree-row-name')?.textContent?.trim() || '',
+        parent: row.querySelector('.recent-parent-hint')?.textContent?.trim() || null,
+      }));
+      return {
+        rowCount: rows.length,
+        rows,
+        activeTabText: document.querySelector('.doc-tab.active')?.textContent?.trim() || '',
+      };
+    })()`);
+    assert.ok(recentInitial.rowCount >= 3, `Expected at least 3 recent items, got ${recentInitial.rowCount}`);
+    const readmeRows = recentInitial.rows.filter((r) => r.name === 'README');
+    assert.equal(readmeRows.length, 2, `Expected 2 duplicate README rows, got: ${JSON.stringify(recentInitial.rows)}`);
+    assert.deepEqual(
+      readmeRows.map((r) => r.parent),
+      ['proj-beta', 'proj-alpha'],
+      `Duplicate README rows must show parent folder hints, got: ${JSON.stringify(readmeRows)}`
+    );
+    const uniqueRow = recentInitial.rows.find((r) => r.name === 'long-outline');
+    assert.ok(uniqueRow, `Expected unique recent entry long-outline, got: ${JSON.stringify(recentInitial.rows)}`);
+    assert.equal(uniqueRow.parent, null, 'Unique recent filenames must NOT show parent folder hint');
+
+    // Click remove on the second README row (proj-alpha) -> must remove only that row and keep proj-beta active
+    await evalJS(`document.querySelectorAll('.recent-row')[1].querySelector('.recent-remove-btn').click()`);
+    await sleep(150);
+    const recentAfterRemove = await evalJS(`(() => {
+      const rows = Array.from(document.querySelectorAll('.recent-row')).map((row) => ({
+        name: row.querySelector('.tree-row-name')?.textContent?.trim() || '',
+        parent: row.querySelector('.recent-parent-hint')?.textContent?.trim() || null,
+      }));
+      return {
+        rowCount: rows.length,
+        rows,
+        activeTabText: document.querySelector('.doc-tab.active')?.textContent?.trim() || '',
+      };
+    })()`);
+    assert.equal(
+      recentAfterRemove.rowCount,
+      recentInitial.rowCount - 1,
+      `Removing one recent item must decrement count from ${recentInitial.rowCount} to ${recentInitial.rowCount - 1}`
+    );
+    const remainingReadmes = recentAfterRemove.rows.filter((r) => r.name === 'README');
+    assert.equal(remainingReadmes.length, 1, 'Only one README should remain after removing one');
+    assert.equal(
+      remainingReadmes[0].parent,
+      null,
+      'Once duplicate is removed, the single remaining README should drop its parent folder hint'
+    );
+    assert.equal(
+      recentAfterRemove.activeTabText,
+      recentInitial.activeTabText,
+      'Clicking remove button must not open/switch the removed file'
+    );
+
+    // Click Clear button -> must empty recent section and persist recentFiles: []
+    await evalJS(`document.querySelector('.recent-clear-btn').click()`);
+    await sleep(150);
+    const recentAfterClear = await evalJS(`(() => {
+      const saved = JSON.parse(localStorage.getItem('folio-md-settings-v2') || '{}');
+      return {
+        hasRecentSection: Boolean(document.querySelector('.recent-section')),
+        rowCount: document.querySelectorAll('.recent-row').length,
+        savedRecentCount: Array.isArray(saved.recentFiles) ? saved.recentFiles.length : -1,
+      };
+    })()`);
+    assert.equal(recentAfterClear.hasRecentSection, false, 'Clearing recent files must hide the recent section');
+    assert.equal(recentAfterClear.rowCount, 0, 'Clearing recent files must remove all recent rows');
+    assert.equal(recentAfterClear.savedRecentCount, 0, 'Clearing recent files must persist empty recentFiles in settings');
+    console.log('PASS [24/24] Recent files duplicate disambiguation, single remove, and clear-all verified');
+
+    console.log('\nALL 24 REGRESSION TESTS PASSED!');
   } finally {
     if (win && !win.isDestroyed()) win.destroy();
     server.close();

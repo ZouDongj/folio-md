@@ -11,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  X,
 } from 'lucide-react';
 import { getMessages } from '../lib/i18n';
 import type { FileTreeNode, Language, RecentFile, SidebarTab, TocItem } from '../types';
@@ -32,6 +33,8 @@ interface SidebarProps {
   onNewBlankTab: () => void;
   onRefreshFolder: () => void;
   onOpenFilePath: (filePath: string) => void;
+  onRemoveRecentFile: (filePath: string) => void;
+  onClearRecentFiles: () => void;
   onCreateFileInFolder: (fileName: string) => Promise<void>;
   onJumpToHeading: (id: string) => void;
   onCollapse: () => void;
@@ -74,6 +77,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onNewBlankTab,
   onRefreshFolder,
   onOpenFilePath,
+  onRemoveRecentFile,
+  onClearRecentFiles,
   onCreateFileInFolder,
   onJumpToHeading,
   onCollapse,
@@ -85,6 +90,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const msg = getMessages(language);
 
   const filteredTree = useMemo(() => filterTree(tree, filterText), [tree, filterText]);
+
+  const duplicateRecentNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of recentFiles) {
+      const display = item.name.replace(/\.(md|markdown)$/i, '').toLowerCase();
+      counts.set(display, (counts.get(display) || 0) + 1);
+    }
+    const dups = new Set<string>();
+    for (const [name, count] of counts) {
+      if (count > 1) dups.add(name);
+    }
+    return dups;
+  }, [recentFiles]);
+
+  const getParentFolderHint = (filePath: string): string => {
+    const parts = filePath.replace(/\\/g, '/').split('/').filter(Boolean);
+    return parts.length >= 2 ? parts[parts.length - 2] : '';
+  };
 
   const toggleDir = (dirPath: string) => {
     setCollapsedDirs((prev) => {
@@ -301,26 +324,52 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
 
             {recentFiles.length > 0 && (
-              <div>
-                <div className="sidebar-section-title">{msg.sidebar.recent}</div>
+              <div className="recent-section">
+                <div className="sidebar-section-header">
+                  <span className="sidebar-section-title">{msg.sidebar.recent}</span>
+                  <button
+                    type="button"
+                    className="recent-clear-btn"
+                    onClick={onClearRecentFiles}
+                    title={msg.sidebar.clearRecent}
+                  >
+                    {msg.sidebar.clearRecent}
+                  </button>
+                </div>
                 {recentFiles.map((item) => {
                   const isActive =
                     activeFilePath &&
                     item.path.replace(/\\/g, '/').toLowerCase() ===
                       activeFilePath.replace(/\\/g, '/').toLowerCase();
+                  const displayName = item.name.replace(/\.(md|markdown)$/i, '');
+                  const parentHint = duplicateRecentNames.has(displayName.toLowerCase())
+                    ? getParentFolderHint(item.path)
+                    : '';
                   return (
-                    <button
-                      key={item.path}
-                      type="button"
-                      className={`tree-row ${isActive ? 'active' : ''}`}
-                      onClick={() => onOpenFilePath(item.path)}
-                      title={item.path}
-                    >
-                      <Clock size={12.5} strokeWidth={1.6} style={{ flexShrink: 0, opacity: 0.55 }} />
-                      <span className="tree-row-name">
-                        {item.name.replace(/\.(md|markdown)$/i, '')}
-                      </span>
-                    </button>
+                    <div key={item.path} className={`recent-row ${isActive ? 'active' : ''}`}>
+                      <button
+                        type="button"
+                        className={`tree-row recent-open-btn ${isActive ? 'active' : ''}`}
+                        onClick={() => onOpenFilePath(item.path)}
+                        title={item.path}
+                      >
+                        <Clock size={12.5} strokeWidth={1.6} style={{ flexShrink: 0, opacity: 0.55 }} />
+                        <span className="tree-row-name">{displayName}</span>
+                        {parentHint && <span className="recent-parent-hint">{parentHint}</span>}
+                      </button>
+                      <button
+                        type="button"
+                        className="recent-remove-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRemoveRecentFile(item.path);
+                        }}
+                        title={msg.sidebar.removeRecentTitle}
+                        aria-label={`${msg.sidebar.removeRecentTitle}: ${displayName}`}
+                      >
+                        <X size={11.5} strokeWidth={1.7} />
+                      </button>
+                    </div>
                   );
                 })}
               </div>

@@ -305,6 +305,30 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const handleRemoveRecentFile = useCallback((filePath: string) => {
+    setSettings((prev) => {
+      const targetKey = normalizePathKey(filePath);
+      const nextRecent = prev.recentFiles.filter((r) => normalizePathKey(r.path) !== targetKey);
+      if (nextRecent.length === prev.recentFiles.length) return prev;
+      const next = { ...prev, recentFiles: nextRecent };
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  const handleClearRecentFiles = useCallback(() => {
+    setSettings((prev) => {
+      if (prev.recentFiles.length === 0) return prev;
+      const next = { ...prev, recentFiles: [] };
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     const root = document.documentElement;
     root.setAttribute('data-theme', settings.theme);
@@ -1322,6 +1346,8 @@ export const App: React.FC = () => {
           onNewBlankTab={handleNewBlankTab}
           onRefreshFolder={handleRefreshFolder}
           onOpenFilePath={openFilePath}
+          onRemoveRecentFile={handleRemoveRecentFile}
+          onClearRecentFiles={handleClearRecentFiles}
           onCreateFileInFolder={handleCreateFileInFolder}
           onJumpToHeading={handleJumpToHeading}
           onCollapse={() => updateSettings({ showLeftSidebar: false })}
