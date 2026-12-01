@@ -212,6 +212,7 @@ export interface FolioAPI {
 }
 
 declare global {
+  const __APP_VERSION__: string;
   interface Window {
     folioAPI?: FolioAPI;
   }

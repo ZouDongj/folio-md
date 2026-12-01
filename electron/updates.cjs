@@ -6,6 +6,8 @@ const path = require('path');
 const FOLIO_REPOSITORY = 'amber616314-byte/folio-md';
 const STABLE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const UPDATE_CHECK_TIMEOUT_MS = 10000;
+const DOWNLOAD_IDLE_TIMEOUT_MS = 45000;
+const DOWNLOAD_MAX_RETRIES = 3;
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'github.com',
   'objects.githubusercontent.com',
@@ -39,15 +41,32 @@ async function checkForUpdateViaWebRedirect(
     const latestRes = await fetchRelease(
       `https://github.com/${FOLIO_REPOSITORY}/releases/latest`,
       {
-        method: 'HEAD',
-        headers: { 'User-Agent': `Folio/${currentVersion}` },
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': `Folio/${currentVersion}`,
+        },
         credentials: 'omit',
         redirect: 'follow',
         signal: AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS),
       }
     );
+
+    let tag = null;
     const locationOrUrl = latestRes?.headers?.get?.('location') || latestRes?.url || '';
-    const tag = extractReleaseTagFromUrl(locationOrUrl);
+    if (latestRes?.ok && typeof latestRes.json === 'function') {
+      try {
+        const payload = await latestRes.json();
+        if (typeof payload?.tag_name === 'string' && payload.tag_name) {
+          tag = payload.tag_name;
+        }
+      } catch {
+        // fall back to Location / final URL parsing below
+      }
+    }
+    if (!tag) {
+      tag = extractReleaseTagFromUrl(locationOrUrl);
+    }
     if (!tag) {
       return latestRes?.ok ? null : undefined;
     }
@@ -205,9 +224,14 @@ async function checkForUpdate(
 
 /**
  * Downloads a verified release installer into a dedicated temp directory with real-time progress,
+ * per-chunk inactivity timeout (never cuts off slow-but-steady downloads), automatic HTTP Range resume,
  * byte-length verification, and optional SHA-256 digest check before atomic rename.
  */
-async function downloadUpdateAsset(fetchFn, updateInfo, { tempDir, onProgress } = {}) {
+async function downloadUpdateAsset(
+  fetchFn,
+  updateInfo,
+  { tempDir, onProgress, idleTimeoutMs = DOWNLOAD_IDLE_TIMEOUT_MS, maxRetries = DOWNLOAD_MAX_RETRIES } = {}
+) {
   if (!updateInfo || !isAllowedDownloadUrl(updateInfo.downloadUrl) || !updateInfo.assetName) {
     return { ok: false, error: 'Invalid update download metadata' };
   }
@@ -233,62 +257,124 @@ async function downloadUpdateAsset(fetchFn, updateInfo, { tempDir, onProgress } 
   };
 
   let handle = null;
+  let total = updateInfo.assetSize || 0;
+  let downloaded = 0;
+  let hash = crypto.createHash('sha256');
+  let lastEmitAt = 0;
+
   try {
     emitProgress({
       phase: 'downloading',
       version: updateInfo.version,
       downloaded: 0,
-      total: updateInfo.assetSize || 0,
+      total,
       percent: 0,
     });
 
-    const response = await fetchFn(updateInfo.downloadUrl, {
-      credentials: 'omit',
-      redirect: 'follow',
-      signal: AbortSignal.timeout(120000),
-    });
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-    if (response.url && !isAllowedDownloadUrl(response.url)) {
-      throw new Error('Unexpected redirect host');
-    }
-
-    const total = Number(response.headers?.get?.('content-length')) || updateInfo.assetSize || 0;
-    const hash = crypto.createHash('sha256');
-    let downloaded = 0;
-    let lastEmitAt = 0;
-
     handle = await fs.promises.open(partPath, 'w');
 
-    if (response.body && typeof response.body.getReader === 'function') {
-      const reader = response.body.getReader();
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const chunk = Buffer.from(value);
-        await handle.writeFile(chunk);
-        hash.update(chunk);
-        downloaded += chunk.length;
-        const now = Date.now();
-        if (now - lastEmitAt >= 120 || (total > 0 && downloaded >= total)) {
-          lastEmitAt = now;
-          const percent = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 0;
-          emitProgress({
-            phase: 'downloading',
-            version: updateInfo.version,
-            downloaded,
-            total,
-            percent,
-          });
+    let attempt = 0;
+    while (true) {
+      const controller = new AbortController();
+      let idleTimer = null;
+      const resetIdleTimer = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          controller.abort(new Error(`Download stalled for ${Math.round(idleTimeoutMs / 1000)}s`));
+        }, idleTimeoutMs);
+      };
+
+      try {
+        resetIdleTimer();
+        const headers = { 'User-Agent': `Folio/${updateInfo.version}` };
+        if (downloaded > 0) {
+          headers.Range = `bytes=${downloaded}-`;
         }
+
+        const response = await fetchFn(updateInfo.downloadUrl, {
+          headers,
+          credentials: 'omit',
+          redirect: 'follow',
+          signal: controller.signal,
+        });
+
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        if (response.url && !isAllowedDownloadUrl(response.url)) {
+          throw new Error('Unexpected redirect host');
+        }
+
+        // If we requested a byte range, only append when server honors exact start offset with 206
+        const contentRange = response.headers?.get?.('content-range');
+        const rangeMatches =
+          response.status === 206 &&
+          (typeof contentRange !== 'string' || contentRange.startsWith(`bytes ${downloaded}-`));
+        if (downloaded > 0 && !rangeMatches) {
+          await handle.close();
+          handle = await fs.promises.open(partPath, 'w');
+          downloaded = 0;
+          hash = crypto.createHash('sha256');
+        }
+
+        if (response.status === 206 && typeof contentRange === 'string') {
+          const match = contentRange.match(/\/(\d+)$/);
+          if (match) total = Number(match[1]) || total;
+        } else {
+          const contentLen = Number(response.headers?.get?.('content-length')) || 0;
+          if (contentLen > 0) total = contentLen;
+        }
+
+        if (response.body && typeof response.body.getReader === 'function') {
+          const reader = response.body.getReader();
+          while (true) {
+            resetIdleTimer();
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.length === 0) continue;
+            resetIdleTimer();
+            const chunk = Buffer.from(value);
+            await handle.writeFile(chunk);
+            hash.update(chunk);
+            downloaded += chunk.length;
+            const now = Date.now();
+            if (now - lastEmitAt >= 120 || (total > 0 && downloaded >= total)) {
+              lastEmitAt = now;
+              const percent = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 0;
+              emitProgress({
+                phase: 'downloading',
+                version: updateInfo.version,
+                downloaded,
+                total,
+                percent,
+              });
+            }
+          }
+        } else {
+          const buf = Buffer.from(await response.arrayBuffer());
+          resetIdleTimer();
+          await handle.writeFile(buf);
+          hash.update(buf);
+          downloaded += buf.length;
+        }
+
+        if (idleTimer) clearTimeout(idleTimer);
+
+        // If server closed connection prematurely before total bytes arrived, retry with Range
+        const expectedTotal = updateInfo.assetSize || total;
+        if (expectedTotal > 0 && downloaded < expectedTotal) {
+          throw new Error(`Incomplete download (${downloaded}/${expectedTotal})`);
+        }
+        break;
+      } catch (err) {
+        if (idleTimer) clearTimeout(idleTimer);
+        const message = err instanceof Error ? err.message : String(err);
+        if (message.includes('Unexpected redirect host') || attempt >= maxRetries) {
+          throw err;
+        }
+        attempt += 1;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(1000 * attempt, 3000)));
       }
-    } else {
-      const buf = Buffer.from(await response.arrayBuffer());
-      await handle.writeFile(buf);
-      hash.update(buf);
-      downloaded = buf.length;
     }
 
     await handle.sync().catch(() => {});

@@ -718,7 +718,7 @@ ipcMain.handle('app:install-update', async () => {
     return { ok: false, error: 'Downloaded installer no longer exists' };
   }
   try {
-    const child = spawn(installerPath, [], {
+    const child = spawn(installerPath, ['--updated', '--force-run', '/S'], {
       detached: true,
       stdio: 'ignore',
     });

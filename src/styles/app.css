@@ -58,6 +58,19 @@
   align-items: center;
 }
 
+.brand-version {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  color: var(--text-muted);
+  opacity: 0.72;
+  margin-left: -2px;
+  transform: translateY(1.5px);
+  user-select: none;
+}
+
 .sidebar-top-actions {
   display: flex;
   align-items: center;

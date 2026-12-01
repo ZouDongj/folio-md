@@ -215,24 +215,25 @@ async function runTests() {
   );
   assert.equal(dlBadHash.ok, false, 'downloadUpdateAsset must reject mismatched SHA-256 digest');
 
-  // Verify 403 API rate-limit automatically falls back to rate-limit-free web /releases/latest redirect + HEAD asset check
+  // Verify 403 API rate-limit automatically falls back to rate-limit-free github.com/releases/latest JSON (works even when Electron net.fetch leaves response.url === "")
   const rateLimitedFallbackFetch = async (targetUrl, opts = {}) => {
     if (targetUrl.startsWith('https://api.github.com/')) {
       return { ok: false, status: 403, json: async () => ({ message: 'API rate limit exceeded' }) };
     }
-    if (targetUrl.endsWith('/releases/latest') && opts.method === 'HEAD') {
+    if (targetUrl.endsWith('/releases/latest') && opts.method === 'GET') {
       return {
         ok: true,
         status: 200,
-        url: 'https://github.com/amber616314-byte/folio-md/releases/tag/v1.10.0',
+        url: '',
         headers: { get: () => null },
+        json: async () => ({ tag_name: 'v1.10.0' }),
       };
     }
     if (targetUrl.endsWith('/releases/download/v1.10.0/Folio-Setup-1.10.0.exe') && opts.method === 'HEAD') {
       return {
         ok: true,
         status: 200,
-        url: 'https://release-assets.githubusercontent.com/folio/Folio-Setup-1.10.0.exe',
+        url: '',
         headers: { get: (k) => (k.toLowerCase() === 'content-length' ? String(fakeInstallerBytes.length) : null) },
       };
     }
@@ -247,6 +248,71 @@ async function runTests() {
     assetSize: fakeInstallerBytes.length,
     canInstallInApp: true,
   });
+
+  // Verify streaming Range resume recovers from mid-download connection drop and still passes SHA-256 verification
+  const splitAt = Math.floor(fakeInstallerBytes.length / 2);
+  let resumeCalls = 0;
+  const flakyResumeFetch = async (_targetUrl, opts = {}) => {
+    resumeCalls += 1;
+    if (resumeCalls === 1) {
+      let sent = false;
+      return {
+        ok: true,
+        status: 200,
+        url: '',
+        headers: { get: (k) => (k.toLowerCase() === 'content-length' ? String(fakeInstallerBytes.length) : null) },
+        body: {
+          getReader: () => ({
+            read: async () => {
+              if (!sent) {
+                sent = true;
+                return { done: false, value: fakeInstallerBytes.subarray(0, splitAt) };
+              }
+              throw new Error('Simulated TCP reset mid-stream');
+            },
+          }),
+        },
+      };
+    }
+    assert.equal(opts.headers?.Range, `bytes=${splitAt}-`, 'Retry must send exact HTTP Range header');
+    let sent = false;
+    return {
+      ok: true,
+      status: 206,
+      url: '',
+      headers: {
+        get: (k) => {
+          const lk = k.toLowerCase();
+          if (lk === 'content-range') return `bytes ${splitAt}-${fakeInstallerBytes.length - 1}/${fakeInstallerBytes.length}`;
+          if (lk === 'content-length') return String(fakeInstallerBytes.length - splitAt);
+          return null;
+        },
+      },
+      body: {
+        getReader: () => ({
+          read: async () => {
+            if (!sent) {
+              sent = true;
+              return { done: false, value: fakeInstallerBytes.subarray(splitAt) };
+            }
+            return { done: true, value: undefined };
+          },
+        }),
+      },
+    };
+  };
+  const dlResumed = await downloadUpdateAsset(flakyResumeFetch, installedUpdate, {
+    tempDir: tmpDir,
+    idleTimeoutMs: 5000,
+    maxRetries: 2,
+  });
+  assert.equal(dlResumed.ok, true, `Range resume must recover and verify SHA-256: ${dlResumed.error}`);
+  assert.equal(resumeCalls, 2, 'Download should complete on 2nd attempt via Range resume');
+  assert.deepEqual(fs.readFileSync(dlResumed.installerPath), fakeInstallerBytes, 'Resumed installer bytes must match exactly');
+  assert.ok(
+    MAIN_SRC.includes("spawn(installerPath, ['--updated', '--force-run', '/S']"),
+    'In-app Windows updater must launch NSIS silently with --updated --force-run /S instead of interactive wizard'
+  );
   assert.equal(
     await checkForUpdate(rateLimitedFallbackFetch, '1.10.0', installedEnv),
     null,
@@ -1219,7 +1285,9 @@ async function runTests() {
     assert.equal(recentAfterClear.hasRecentSection, false, 'Clearing recent files must hide the recent section');
     assert.equal(recentAfterClear.rowCount, 0, 'Clearing recent files must remove all recent rows');
     assert.equal(recentAfterClear.savedRecentCount, 0, 'Clearing recent files must persist empty recentFiles in settings');
-    console.log('PASS [24/24] Recent files duplicate disambiguation, single remove, and clear-all verified');
+    const brandVersionText = await evalJS(`document.querySelector('.brand-version')?.textContent?.trim() || ''`);
+    assert.equal(brandVersionText, `v${pkgJson.version}`, `Sidebar brand must display current version v${pkgJson.version}`);
+    console.log('PASS [24/24] Recent files management & sidebar version badge verified');
 
     console.log('\nALL 24 REGRESSION TESTS PASSED!');
   } finally {

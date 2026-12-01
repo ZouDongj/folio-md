@@ -191,6 +191,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </svg>
           </span>
           <span>Folio</span>
+          <span className="brand-version">v{__APP_VERSION__}</span>
         </div>
         <div className="sidebar-top-actions no-drag">
           <button

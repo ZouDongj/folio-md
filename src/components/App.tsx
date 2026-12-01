@@ -1103,8 +1103,10 @@ export const App: React.FC = () => {
     const res = await window.folioAPI.downloadUpdate(availableUpdate);
     if (!res.ok) {
       setUpdateProgress(null);
-      pushToast(msg.status.updateDownloadFailed, true);
-      window.folioAPI.openExternal(availableUpdate.releaseUrl);
+      pushToast(
+        res.error ? `${msg.status.updateDownloadFailed}: ${res.error}` : msg.status.updateDownloadFailed,
+        true
+      );
     }
   }, [availableUpdate, pushToast, msg]);
 
