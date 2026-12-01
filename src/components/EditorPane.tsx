@@ -43,10 +43,52 @@ interface EditorPaneProps {
   editorMode?: EditorMode;
   findQuery?: string;
   findIndex?: number;
+  scrollToLineRequest?: { line: number; token: number } | null;
   onFindMatchCount?: (count: number) => void;
   onChangeEditorMode?: (mode: EditorMode) => void;
   onChange: (next: string) => void;
   onScrollRatio?: (ratio: number) => void;
+}
+
+/**
+ * Measures the exact pixel Y-offset of `charOffset` inside a word-wrapped <textarea>
+ * by rendering the prefix text inside an off-screen mirror element with identical metrics.
+ */
+function measureTextareaOffsetTop(el: HTMLTextAreaElement, charOffset: number): number {
+  const cs = window.getComputedStyle(el);
+  const mirror = document.createElement('div');
+  mirror.style.position = 'fixed';
+  mirror.style.top = '-99999px';
+  mirror.style.left = '-99999px';
+  mirror.style.visibility = 'hidden';
+  mirror.style.pointerEvents = 'none';
+  mirror.style.whiteSpace = 'pre-wrap';
+  mirror.style.wordWrap = 'break-word';
+  mirror.style.overflowWrap = 'break-word';
+  mirror.style.boxSizing = 'border-box';
+  mirror.style.width = `${el.clientWidth}px`;
+  mirror.style.fontFamily = cs.fontFamily;
+  mirror.style.fontSize = cs.fontSize;
+  mirror.style.fontWeight = cs.fontWeight;
+  mirror.style.lineHeight = cs.lineHeight;
+  mirror.style.letterSpacing = cs.letterSpacing;
+  mirror.style.tabSize = cs.tabSize;
+  mirror.style.paddingTop = cs.paddingTop;
+  mirror.style.paddingRight = cs.paddingRight;
+  mirror.style.paddingBottom = '0px';
+  mirror.style.paddingLeft = cs.paddingLeft;
+
+  const prefix = el.value.slice(0, charOffset);
+  mirror.textContent = prefix;
+  const marker = document.createElement('span');
+  marker.textContent = '\u200b';
+  mirror.appendChild(marker);
+  document.body.appendChild(mirror);
+  try {
+    return Math.max(0, marker.offsetTop - (parseFloat(cs.paddingTop) || 0));
+  } finally {
+    mirror.remove();
+  }
 }
 
 export const EditorPane: React.FC<EditorPaneProps> = ({
@@ -57,12 +99,15 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   editorMode,
   findQuery = '',
   findIndex = 0,
+  scrollToLineRequest = null,
   onFindMatchCount,
   onChangeEditorMode,
   onChange,
   onScrollRatio,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const suppressScrollSyncUntilRef = useRef<number>(0);
+  const lastHandledScrollTokenRef = useRef<number>(0);
   const msg = getMessages(language);
   // Always work on LF-normalized text so textarea selectionStart/selectionEnd never drift on CRLF files
   const normalizedValue = useMemo(() => value.replace(/\r\n/g, '\n'), [value]);
@@ -234,8 +279,40 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     }
   };
 
+  // Jump & scroll smoothly to an exact Markdown source line when clicking an outline heading
+  useEffect(() => {
+    if (!scrollToLineRequest) return;
+    if (scrollToLineRequest.token === lastHandledScrollTokenRef.current) return;
+    const el = textareaRef.current;
+    if (!el) return;
+
+    lastHandledScrollTokenRef.current = scrollToLineRequest.token;
+    const targetLine = Math.max(0, scrollToLineRequest.line);
+    const lines = normalizedValue.split('\n');
+    let charOffset = 0;
+    for (let i = 0; i < Math.min(targetLine, lines.length); i++) {
+      charOffset += lines[i].length + 1;
+    }
+    charOffset = Math.min(charOffset, normalizedValue.length);
+
+    const applyJump = () => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      const offsetTop = measureTextareaOffsetTop(ta, charOffset);
+      // Suppress reverse scroll-sync bounce so programmatic outline jump doesn't fight preview scrollIntoView
+      suppressScrollSyncUntilRef.current = Date.now() + 320;
+      ta.setSelectionRange(charOffset, charOffset);
+      ta.scrollTop = Math.max(0, offsetTop - 20);
+    };
+
+    applyJump();
+    const rafId = requestAnimationFrame(applyJump);
+    return () => cancelAnimationFrame(rafId);
+  }, [scrollToLineRequest, normalizedValue]);
+
   const handleScroll = (e: React.UIEvent<HTMLTextAreaElement>) => {
     if (!onScrollRatio) return;
+    if (Date.now() < suppressScrollSyncUntilRef.current) return;
     const el = e.currentTarget;
     const maxScroll = el.scrollHeight - el.clientHeight;
     if (maxScroll > 0) {

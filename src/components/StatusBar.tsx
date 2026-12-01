@@ -1,9 +1,14 @@
 import React from 'react';
+import { CircleArrowUp, Download, RefreshCw } from 'lucide-react';
 import { getMessages } from '../lib/i18n';
-import type { DocTab, Language } from '../types';
+import type { DocTab, Language, UpdateInfo, UpdateProgress } from '../types';
 
 interface StatusBarProps {
   language: Language;
+  availableUpdate: UpdateInfo | null;
+  updateProgress?: UpdateProgress | null;
+  onDownloadUpdate?: () => void;
+  onInstallUpdate?: () => void;
   tab: DocTab;
   isDirty: boolean;
   wordCount: number;
@@ -14,6 +19,10 @@ interface StatusBarProps {
 
 export const StatusBar: React.FC<StatusBarProps> = ({
   language,
+  availableUpdate,
+  updateProgress = null,
+  onDownloadUpdate,
+  onInstallUpdate,
   tab,
   isDirty,
   wordCount,
@@ -21,6 +30,66 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   onRevealPath,
 }) => {
   const msg = getMessages(language);
+
+  const renderUpdateControl = () => {
+    if (!availableUpdate) return null;
+
+    if (!availableUpdate.canInstallInApp) {
+      return (
+        <a
+          className="status-update"
+          href={availableUpdate.releaseUrl}
+          target="_blank"
+          rel="noreferrer"
+        >
+          <CircleArrowUp size={12} aria-hidden="true" />
+          <span>{msg.status.updateAvailable(availableUpdate.version)}</span>
+        </a>
+      );
+    }
+
+    if (updateProgress?.phase === 'downloading') {
+      return (
+        <span className="status-update status-update-progress" aria-live="polite">
+          <Download size={12} aria-hidden="true" />
+          <span>{msg.status.updateDownloading(updateProgress.percent ?? 0)}</span>
+        </span>
+      );
+    }
+
+    if (updateProgress?.phase === 'verifying') {
+      return (
+        <span className="status-update status-update-progress" aria-live="polite">
+          <RefreshCw size={11.5} className="spin-icon" aria-hidden="true" />
+          <span>{msg.status.updateVerifying}</span>
+        </span>
+      );
+    }
+
+    if (updateProgress?.phase === 'ready') {
+      return (
+        <button
+          type="button"
+          className="status-update status-update-ready"
+          onClick={onInstallUpdate}
+        >
+          <CircleArrowUp size={12} aria-hidden="true" />
+          <span>{msg.status.updateRestartInstall(availableUpdate.version)}</span>
+        </button>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        className="status-update"
+        onClick={onDownloadUpdate}
+      >
+        <CircleArrowUp size={12} aria-hidden="true" />
+        <span>{msg.status.updateAvailable(availableUpdate.version)}</span>
+      </button>
+    );
+  };
 
   return (
     <footer className="quiet-footer">
@@ -44,6 +113,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
         <span>{msg.status.wordCount(wordCount)}</span>
         <span>·</span>
         <span>{msg.status.readingTime(readingMinutes)}</span>
+        {renderUpdateControl()}
       </div>
     </footer>
   );

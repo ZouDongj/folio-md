@@ -1,0 +1,244 @@
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const FOLIO_REPOSITORY = 'amber616314-byte/folio-md';
+const STABLE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const ALLOWED_DOWNLOAD_HOSTS = new Set([
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+]);
+
+function isAllowedDownloadUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' && ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function isWindowsInstalledBuild({
+  platform = process.platform,
+  execPath = process.execPath,
+  env = process.env,
+  existsSync = fs.existsSync,
+} = {}) {
+  if (platform !== 'win32') return false;
+  if (env && env.PORTABLE_EXECUTABLE_FILE) return false;
+  if (typeof execPath !== 'string' || !execPath) return false;
+  try {
+    const uninstallerPath = path.join(path.dirname(execPath), 'Uninstall Folio.exe');
+    return Boolean(existsSync(uninstallerPath));
+  } catch {
+    return false;
+  }
+}
+
+async function checkForUpdate(
+  fetchRelease,
+  currentVersion,
+  { platform = process.platform, arch = process.arch, execPath = process.execPath, env = process.env, existsSync = fs.existsSync } = process
+) {
+  if (!['win32', 'darwin'].includes(platform)) return null;
+
+  try {
+    const response = await fetchRelease(
+      `https://api.github.com/repos/${FOLIO_REPOSITORY}/releases/latest`,
+      {
+        headers: { Accept: 'application/vnd.github+json' },
+        credentials: 'omit',
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+      }
+    );
+    if (!response.ok) return undefined;
+
+    const release = await response.json();
+    if (typeof release?.tag_name !== 'string' || release.draft || release.prerelease) return null;
+
+    const tag = release.tag_name;
+    const version = tag.replace(/^v/, '');
+    if (!STABLE_VERSION.test(version) || version.localeCompare(currentVersion, 'en', { numeric: true }) <= 0) {
+      return null;
+    }
+
+    const assetName = platform === 'darwin'
+      ? `Folio-${version}-${arch}.dmg`
+      : `Folio-Setup-${version}.exe`;
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    const matchedAsset = assets.find(
+      (asset) => asset?.name === assetName && asset.state === 'uploaded' && asset.size > 0
+    );
+    if (!matchedAsset) {
+      return null;
+    }
+
+    const baseInfo = {
+      version,
+      releaseUrl: `https://github.com/${FOLIO_REPOSITORY}/releases/tag/${tag}`,
+    };
+
+    if (isAllowedDownloadUrl(matchedAsset.browser_download_url)) {
+      return {
+        ...baseInfo,
+        assetName: matchedAsset.name,
+        downloadUrl: matchedAsset.browser_download_url,
+        assetSize: matchedAsset.size,
+        assetDigest: typeof matchedAsset.digest === 'string' ? matchedAsset.digest : undefined,
+        canInstallInApp: isWindowsInstalledBuild({ platform, execPath, env, existsSync }),
+      };
+    }
+
+    return baseInfo;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Downloads a verified release installer into a dedicated temp directory with real-time progress,
+ * byte-length verification, and optional SHA-256 digest check before atomic rename.
+ */
+async function downloadUpdateAsset(fetchFn, updateInfo, { tempDir, onProgress } = {}) {
+  if (!updateInfo || !isAllowedDownloadUrl(updateInfo.downloadUrl) || !updateInfo.assetName) {
+    return { ok: false, error: 'Invalid update download metadata' };
+  }
+
+  const safeName = path.basename(updateInfo.assetName);
+  if (!/^Folio-Setup-[0-9.]+\.exe$/i.test(safeName)) {
+    return { ok: false, error: 'Unsupported installer filename' };
+  }
+
+  const updateDir = path.join(tempDir || os.tmpdir(), 'folio-updates');
+  await fs.promises.mkdir(updateDir, { recursive: true });
+  const finalPath = path.join(updateDir, safeName);
+  const partPath = `${finalPath}.part-${process.pid}-${Date.now()}`;
+
+  const emitProgress = (payload) => {
+    if (typeof onProgress === 'function') {
+      try {
+        onProgress(payload);
+      } catch {
+        // ignore progress listener errors
+      }
+    }
+  };
+
+  let handle = null;
+  try {
+    emitProgress({
+      phase: 'downloading',
+      version: updateInfo.version,
+      downloaded: 0,
+      total: updateInfo.assetSize || 0,
+      percent: 0,
+    });
+
+    const response = await fetchFn(updateInfo.downloadUrl, {
+      credentials: 'omit',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(120000),
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    if (response.url && !isAllowedDownloadUrl(response.url)) {
+      throw new Error('Unexpected redirect host');
+    }
+
+    const total = Number(response.headers?.get?.('content-length')) || updateInfo.assetSize || 0;
+    const hash = crypto.createHash('sha256');
+    let downloaded = 0;
+    let lastEmitAt = 0;
+
+    handle = await fs.promises.open(partPath, 'w');
+
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = Buffer.from(value);
+        await handle.writeFile(chunk);
+        hash.update(chunk);
+        downloaded += chunk.length;
+        const now = Date.now();
+        if (now - lastEmitAt >= 120 || (total > 0 && downloaded >= total)) {
+          lastEmitAt = now;
+          const percent = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 0;
+          emitProgress({
+            phase: 'downloading',
+            version: updateInfo.version,
+            downloaded,
+            total,
+            percent,
+          });
+        }
+      }
+    } else {
+      const buf = Buffer.from(await response.arrayBuffer());
+      await handle.writeFile(buf);
+      hash.update(buf);
+      downloaded = buf.length;
+    }
+
+    await handle.sync().catch(() => {});
+    await handle.close();
+    handle = null;
+
+    emitProgress({
+      phase: 'verifying',
+      version: updateInfo.version,
+      downloaded,
+      total: total || downloaded,
+      percent: 100,
+    });
+
+    if (updateInfo.assetSize && downloaded !== updateInfo.assetSize) {
+      throw new Error(`Size mismatch (${downloaded} != ${updateInfo.assetSize})`);
+    }
+    if (typeof updateInfo.assetDigest === 'string' && updateInfo.assetDigest.startsWith('sha256:')) {
+      const expectedHex = updateInfo.assetDigest.slice('sha256:'.length).trim().toLowerCase();
+      const actualHex = hash.digest('hex').toLowerCase();
+      if (expectedHex && actualHex !== expectedHex) {
+        throw new Error('SHA-256 digest verification failed');
+      }
+    }
+
+    await fs.promises.rename(partPath, finalPath);
+
+    emitProgress({
+      phase: 'ready',
+      version: updateInfo.version,
+      downloaded,
+      total: total || downloaded,
+      percent: 100,
+    });
+
+    return { ok: true, installerPath: finalPath, version: updateInfo.version };
+  } catch (err) {
+    if (handle) {
+      await handle.close().catch(() => {});
+    }
+    await fs.promises.unlink(partPath).catch(() => {});
+    const message = err instanceof Error ? err.message : String(err);
+    emitProgress({
+      phase: 'error',
+      version: updateInfo.version,
+      error: message,
+    });
+    return { ok: false, error: message };
+  }
+}
+
+module.exports = {
+  checkForUpdate,
+  downloadUpdateAsset,
+  isAllowedDownloadUrl,
+  isWindowsInstalledBuild,
+};

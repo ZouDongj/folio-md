@@ -128,6 +128,11 @@ export interface Messages {
     draft: string;
     wordCount: (count: number) => string;
     readingTime: (minutes: number) => string;
+    updateAvailable: (version: string) => string;
+    updateDownloading: (percent: number) => string;
+    updateVerifying: string;
+    updateRestartInstall: (version: string) => string;
+    updateDownloadFailed: string;
   };
   editor: {
     sourceAria: string;
@@ -342,6 +347,11 @@ const ZH_CN: Messages = {
     draft: '草稿',
     wordCount: (n) => `${n.toLocaleString()} 字`,
     readingTime: (m) => `约 ${m} 分钟`,
+    updateAvailable: (version) => `新版 v${version}`,
+    updateDownloading: (percent) => `下载更新 ${percent}%`,
+    updateVerifying: '校验安装包…',
+    updateRestartInstall: (version) => `重启安装 v${version}`,
+    updateDownloadFailed: '内置更新下载失败，已改为打开发布页',
   },
   editor: {
     sourceAria: 'Markdown 编辑器',
@@ -564,6 +574,11 @@ const EN: Messages = {
     draft: 'Draft',
     wordCount: (n) => `${n.toLocaleString()} ${n === 1 ? 'word' : 'words'}`,
     readingTime: (m) => `${m} min read`,
+    updateAvailable: (version) => `v${version} available`,
+    updateDownloading: (percent) => `Downloading ${percent}%`,
+    updateVerifying: 'Verifying update…',
+    updateRestartInstall: (version) => `Restart to install v${version}`,
+    updateDownloadFailed: 'In-app update download failed; opening release page instead',
   },
   editor: {
     sourceAria: 'Markdown editor',

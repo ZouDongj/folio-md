@@ -17,6 +17,7 @@ interface PreviewPaneProps {
   contentWidth: ContentWidth;
   findQuery: string;
   findIndex: number;
+  scrollToHeadingRequest?: { id: string; token: number; instant?: boolean } | null;
   onFindMatchCount: (count: number) => void;
   onActiveHeadingChange: (id: string | null) => void;
   onScrolledChange?: (isScrolled: boolean) => void;
@@ -200,6 +201,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   contentWidth,
   findQuery,
   findIndex,
+  scrollToHeadingRequest = null,
   onFindMatchCount,
   onActiveHeadingChange,
   onScrolledChange,
@@ -216,6 +218,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const lightboxBodyRef = useRef<HTMLDivElement>(null);
   const panOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const hitsRef = useRef<HTMLElement[]>([]);
+  const lastHandledHeadingTokenRef = useRef<number>(0);
   const contentWidthRef = useRef<ContentWidth>(contentWidth);
   contentWidthRef.current = contentWidth;
   const languageRef = useRef<Language>(language);
@@ -268,6 +271,27 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       onFindMatchCount(0);
     }
   }, [html]);
+
+  // Deterministic heading jump that runs right after PreviewPane mounts and injects `html`
+  useEffect(() => {
+    if (!scrollToHeadingRequest) return;
+    if (scrollToHeadingRequest.token === lastHandledHeadingTokenRef.current) return;
+    const article = articleRef.current;
+    const container = scrollContainerRef.current;
+    if (!article || !container) return;
+
+    const target = article.querySelector<HTMLElement>(`[id="${CSS.escape(scrollToHeadingRequest.id)}"]`);
+    if (!target) return;
+
+    lastHandledHeadingTokenRef.current = scrollToHeadingRequest.token;
+    const targetTop =
+      target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 20;
+    if (scrollToHeadingRequest.instant) {
+      container.scrollTo({ top: Math.max(0, targetTop), behavior: 'instant' });
+    } else {
+      container.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+    }
+  }, [scrollToHeadingRequest, html, articleRef, scrollContainerRef]);
 
   // Lazy-load & render Mermaid diagrams only when the document actually contains Mermaid blocks
   // Separating this from DOM injection also makes theme switches instant on non-Mermaid documents.

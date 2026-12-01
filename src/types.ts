@@ -6,6 +6,25 @@ export type ContentWidth = 'narrow' | 'comfortable' | 'wide' | 'full';
 export type SidebarTab = 'files' | 'outline';
 export type Language = 'zh-CN' | 'en';
 
+export interface UpdateInfo {
+  version: string;
+  releaseUrl: string;
+  assetName?: string;
+  downloadUrl?: string;
+  assetSize?: number;
+  assetDigest?: string;
+  canInstallInApp?: boolean;
+}
+
+export interface UpdateProgress {
+  phase: 'downloading' | 'verifying' | 'ready' | 'error';
+  version: string;
+  downloaded?: number;
+  total?: number;
+  percent?: number;
+  error?: string;
+}
+
 export interface FileTreeNode {
   name: string;
   path: string;
@@ -18,6 +37,7 @@ export interface TocItem {
   id: string;
   text: string;
   level: number;
+  line?: number;
 }
 
 export type FileEncoding = 'utf-8' | 'gb18030' | 'utf-16le' | 'utf-16be' | 'unknown';
@@ -159,6 +179,10 @@ export interface FolioAPI {
   ) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }>;
 
   setThemeOverlay: (color: string, symbolColor: string) => Promise<void>;
+  checkForUpdate: () => Promise<UpdateInfo | null | undefined>;
+  downloadUpdate?: (update: UpdateInfo) => Promise<{ ok: boolean; installerPath?: string; error?: string }>;
+  installUpdate?: () => Promise<{ ok: boolean; error?: string }>;
+  onUpdateProgress?: (cb: (progress: UpdateProgress) => void) => () => void;
   setLanguage?: (language: Language) => Promise<void>;
   confirmUnsavedClose?: (titles: string[]) => Promise<'save' | 'discard' | 'cancel'>;
   confirmOverwriteConflict?: (title: string) => Promise<boolean>;

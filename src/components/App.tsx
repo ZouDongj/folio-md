@@ -11,11 +11,12 @@ import { EditorPane, clearSourceEditorTabState } from './EditorPane';
 import { PreviewPane } from './PreviewPane';
 import { FindBar } from './FindBar';
 import { StatusBar } from './StatusBar';
-import type { AppSettings, DocTab, FileTreeNode, ThemeId } from '../types';
+import type { AppSettings, DocTab, FileTreeNode, ThemeId, UpdateInfo, UpdateProgress } from '../types';
 
 const RichEditorPane = lazy(() => import('./RichEditorPane'));
 
 const SETTINGS_KEY = 'folio-md-settings-v2';
+const UPDATE_CHECK_INTERVAL = 24 * 60 * 60 * 1000;
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'claude-light',
@@ -225,6 +226,33 @@ export const App: React.FC = () => {
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+  const [editorScrollRequest, setEditorScrollRequest] = useState<{ line: number; token: number } | null>(null);
+  const [previewScrollRequest, setPreviewScrollRequest] = useState<{ id: string; token: number; instant?: boolean } | null>(null);
+
+  useEffect(() => {
+    const api = window.folioAPI;
+    if (!api) return;
+
+    let disposed = false;
+    const refreshUpdate = async () => {
+      const update = await api.checkForUpdate().catch(() => undefined);
+      if (!disposed && update !== undefined) setAvailableUpdate(update);
+    };
+    const startupCheck = window.setTimeout(refreshUpdate, 0);
+    const scheduledCheck = window.setInterval(refreshUpdate, UPDATE_CHECK_INTERVAL);
+    const unsubProgress = api.onUpdateProgress?.((progress) => {
+      if (!disposed) setUpdateProgress(progress);
+    });
+
+    return () => {
+      disposed = true;
+      window.clearTimeout(startupCheck);
+      window.clearInterval(scheduledCheck);
+      unsubProgress?.();
+    };
+  }, []);
 
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const previewArticleRef = useRef<HTMLElement>(null);
@@ -1006,21 +1034,81 @@ export const App: React.FC = () => {
     }
   }, [activeTab.title, activeTab.content, activeTab.dirPath, rendered.html, settings, isExporting, pushToast, msg]);
 
+  const handleDownloadUpdate = useCallback(async () => {
+    if (!availableUpdate || !window.folioAPI) return;
+    if (!availableUpdate.canInstallInApp || !window.folioAPI.downloadUpdate) {
+      window.folioAPI.openExternal(availableUpdate.releaseUrl);
+      return;
+    }
+    setUpdateProgress({
+      phase: 'downloading',
+      version: availableUpdate.version,
+      percent: 0,
+    });
+    const res = await window.folioAPI.downloadUpdate(availableUpdate);
+    if (!res.ok) {
+      setUpdateProgress(null);
+      pushToast(msg.status.updateDownloadFailed, true);
+      window.folioAPI.openExternal(availableUpdate.releaseUrl);
+    }
+  }, [availableUpdate, pushToast, msg]);
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (!window.folioAPI?.installUpdate) return;
+    const flushedActive = flushActiveRichEditor();
+    const currentTabs = tabsRef.current.map((t) =>
+      flushedActive !== null && t.id === activeTabId ? { ...t, content: flushedActive } : t
+    );
+    const dirtyTabs = currentTabs.filter((t) => t.content !== t.savedContent);
+
+    if (dirtyTabs.length > 0) {
+      const choice = window.folioAPI.confirmUnsavedClose
+        ? await window.folioAPI.confirmUnsavedClose(dirtyTabs.map((t) => t.title))
+        : window.confirm(msg.toasts.confirmCloseUnsaved(dirtyTabs[0].title))
+          ? 'discard'
+          : 'cancel';
+
+      if (choice === 'cancel') return;
+      if (choice === 'save') {
+        for (const tab of dirtyTabs) {
+          setActiveTabId(tab.id);
+          const saved = await saveTab(tab);
+          if (!saved) return;
+        }
+      }
+    }
+
+    const res = await window.folioAPI.installUpdate();
+    if (!res.ok && availableUpdate) {
+      setUpdateProgress(null);
+      pushToast(res.error || msg.status.updateDownloadFailed, true);
+      window.folioAPI.openExternal(availableUpdate.releaseUrl);
+    }
+  }, [activeTabId, saveTab, availableUpdate, pushToast, msg]);
+
   const handleJumpToHeading = useCallback(
     (id: string) => {
+      const tocItem = rendered.toc.find((t) => t.id === id);
+      const targetLine = tocItem?.line;
+      const token = Date.now() + Math.random();
+
       if (settings.viewMode === 'edit') {
         updateSettings({ viewMode: 'split' });
-        setTimeout(() => {
-          const el = previewArticleRef.current?.querySelector(`[id="${CSS.escape(id)}"]`);
-          el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }, 60);
+        if (typeof targetLine === 'number') {
+          setEditorScrollRequest({ line: targetLine, token });
+        }
+        setPreviewScrollRequest({ id, token, instant: true });
+      } else if (settings.viewMode === 'split') {
+        if (typeof targetLine === 'number') {
+          setEditorScrollRequest({ line: targetLine, token });
+        }
+        setPreviewScrollRequest({ id, token, instant: false });
       } else {
-        const el = previewArticleRef.current?.querySelector(`[id="${CSS.escape(id)}"]`);
-        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        setPreviewScrollRequest({ id, token, instant: false });
       }
       setActiveHeadingId(id);
     },
-    [settings.viewMode, updateSettings]
+    [rendered.toc, settings.viewMode, updateSettings]
   );
 
   const handleFindMatchCount = useCallback((c: number) => {
@@ -1436,6 +1524,7 @@ export const App: React.FC = () => {
                   editorMode={settings.editorMode}
                   findQuery={settings.viewMode === 'edit' ? findQuery : ''}
                   findIndex={findIndex}
+                  scrollToLineRequest={editorScrollRequest}
                   onFindMatchCount={settings.viewMode === 'edit' ? handleFindMatchCount : undefined}
                   onChangeEditorMode={(mode) => updateSettings({ editorMode: mode })}
                   onChange={handleContentChange}
@@ -1455,6 +1544,7 @@ export const App: React.FC = () => {
                 contentWidth={settings.contentWidth}
                 findQuery={findQuery}
                 findIndex={findIndex}
+                scrollToHeadingRequest={previewScrollRequest}
                 onFindMatchCount={handleFindMatchCount}
                 onActiveHeadingChange={setActiveHeadingId}
                 onScrolledChange={setIsScrolled}
@@ -1478,6 +1568,10 @@ export const App: React.FC = () => {
 
         <StatusBar
           language={settings.language}
+          availableUpdate={availableUpdate}
+          updateProgress={updateProgress}
+          onDownloadUpdate={handleDownloadUpdate}
+          onInstallUpdate={handleInstallUpdate}
           tab={activeTab}
           isDirty={isDirty}
           wordCount={rendered.wordCount}

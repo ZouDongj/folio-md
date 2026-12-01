@@ -4,11 +4,16 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { checkForUpdate, downloadUpdateAsset } = require('../electron/updates.cjs');
 
 const REPO_DIR = path.join(__dirname, '..');
 const DIST_DIR = path.join(REPO_DIR, 'dist');
 const ICON_PATH = path.join(REPO_DIR, 'build', 'icon.png');
 const MAIN_SRC = fs.readFileSync(path.join(REPO_DIR, 'electron', 'main.cjs'), 'utf8');
+const UPDATE_FIXTURE = {
+  version: '1.10.0',
+  releaseUrl: 'https://github.com/amber616314-byte/folio-md/releases/tag/v1.10.0',
+};
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -132,6 +137,84 @@ async function runTests() {
   const reEncoded = encodeUtf8Buffer(decodedBom.content, decodedBom.lineEnding, decodedBom.hasBom);
   assert.deepEqual(reEncoded, bomCrlfRaw, 'UTF-8 BOM + CRLF must round-trip byte-for-byte');
   console.log('PASS [3/19] UTF-16 LE BOM decoding, UTF-8 BOM + CRLF round-trip & atomic write verified');
+
+  const windows = { platform: 'win32', arch: 'x64' };
+  const mac = { platform: 'darwin', arch: 'arm64' };
+  const release = {
+    tag_name: 'v1.10.0',
+    assets: [{ name: 'Folio-Setup-1.10.0.exe', state: 'uploaded', size: 1024 }],
+  };
+  const fetchRelease = (data) => async () => ({ ok: true, json: async () => data });
+  assert.deepEqual(await checkForUpdate(fetchRelease(release), '1.9.0', windows), UPDATE_FIXTURE);
+  assert.equal(await checkForUpdate(fetchRelease(release), '1.10.0', windows), null);
+  assert.equal(await checkForUpdate(fetchRelease(release), '1.11.0', windows), null);
+  assert.equal(await checkForUpdate(fetchRelease({ ...release, prerelease: true }), '1.9.0', windows), null);
+  assert.equal(await checkForUpdate(fetchRelease({ ...release, assets: [] }), '1.9.0', windows), null);
+  assert.equal(await checkForUpdate(fetchRelease(release), '1.9.0', mac), null);
+  const macRelease = {
+    ...release,
+    assets: [{ name: 'Folio-1.10.0-arm64.dmg', state: 'uploaded', size: 1024 }],
+  };
+  assert.deepEqual(await checkForUpdate(fetchRelease(macRelease), '1.9.0', mac), UPDATE_FIXTURE);
+  assert.equal(await checkForUpdate(async () => { throw new Error('Offline'); }, '1.9.0', windows), undefined);
+
+  // Verify in-app download metadata & installed vs portable/mac detection + SHA-256 download verifier
+  const fakeInstallerBytes = Buffer.from('MZ-FAKE-FOLIO-INSTALLER-PAYLOAD-1234567890');
+  const fakeDigest = 'sha256:' + require('node:crypto').createHash('sha256').update(fakeInstallerBytes).digest('hex');
+  const fullWinRelease = {
+    tag_name: 'v1.10.0',
+    assets: [
+      {
+        name: 'Folio-Setup-1.10.0.exe',
+        state: 'uploaded',
+        size: fakeInstallerBytes.length,
+        digest: fakeDigest,
+        browser_download_url: 'https://github.com/amber616314-byte/folio-md/releases/download/v1.10.0/Folio-Setup-1.10.0.exe',
+      },
+    ],
+  };
+  const installedEnv = {
+    platform: 'win32',
+    arch: 'x64',
+    execPath: 'C:\\Apps\\Folio\\Folio.exe',
+    env: {},
+    existsSync: (p) => String(p).endsWith('Uninstall Folio.exe'),
+  };
+  const portableEnv = {
+    ...installedEnv,
+    env: { PORTABLE_EXECUTABLE_FILE: 'C:\\Portable\\Folio-Portable.exe' },
+  };
+  const zipEnv = {
+    ...installedEnv,
+    existsSync: () => false,
+  };
+  const installedUpdate = await checkForUpdate(fetchRelease(fullWinRelease), '1.9.0', installedEnv);
+  assert.equal(installedUpdate.canInstallInApp, true, 'Installed Windows build must enable in-app update');
+  assert.equal((await checkForUpdate(fetchRelease(fullWinRelease), '1.9.0', portableEnv)).canInstallInApp, false, 'Portable EXE must not run NSIS installer in-app');
+  assert.equal((await checkForUpdate(fetchRelease(fullWinRelease), '1.9.0', zipEnv)).canInstallInApp, false, 'Portable ZIP without uninstaller must not run NSIS installer in-app');
+
+  const progressEvents = [];
+  const mockDownloadFetch = async () => ({
+    ok: true,
+    url: installedUpdate.downloadUrl,
+    headers: { get: () => String(fakeInstallerBytes.length) },
+    arrayBuffer: async () => fakeInstallerBytes,
+  });
+  const dlOk = await downloadUpdateAsset(mockDownloadFetch, installedUpdate, {
+    tempDir: tmpDir,
+    onProgress: (p) => progressEvents.push(p.phase),
+  });
+  assert.equal(dlOk.ok, true, `downloadUpdateAsset must succeed on valid digest: ${dlOk.error}`);
+  assert.ok(fs.existsSync(dlOk.installerPath), 'Downloaded installer must exist on disk');
+  assert.ok(progressEvents.includes('downloading') && progressEvents.includes('verifying') && progressEvents.includes('ready'));
+
+  const dlBadHash = await downloadUpdateAsset(
+    mockDownloadFetch,
+    { ...installedUpdate, assetDigest: 'sha256:0000000000000000000000000000000000000000000000000000000000000000' },
+    { tempDir: tmpDir }
+  );
+  assert.equal(dlBadHash.ok, false, 'downloadUpdateAsset must reject mismatched SHA-256 digest');
+  console.log('PASS Update checks & Windows in-app SHA-256 updater verified');
 
   // 3-8. Real headless Chromium/Electron Renderer E2E suite against built dist/
   const { server, url } = await startStaticServer(DIST_DIR);
@@ -295,9 +378,27 @@ async function runTests() {
             '\`\`\`',
           ].join('\\n'),
         },
+        [normKey(dir + '/long-outline.md')]: {
+          filePath: winDir + '\\\\long-outline.md',
+          name: 'long-outline.md',
+          encoding: 'utf-8',
+          content: [
+            '# Long Outline Document',
+            '',
+            ...Array.from({ length: 8 }, (_, idx) => {
+              const n = idx + 1;
+              const filler = Array.from(
+                { length: 8 },
+                (_, p) => \`Section \${n} paragraph \${p + 1}: Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.\`
+              ).join('\\n\\n');
+              return \`## Section \${n}: Target Heading \${n}\\n\\n\${filler}\`;
+            }),
+          ].join('\\n\\n'),
+        },
       };
 
       window.__E2E__ = {
+        updateChecks: 0,
         writes: [],
         exportedHtml: null,
         exportedPdfHtml: null,
@@ -314,6 +415,10 @@ async function runTests() {
       };
 
       window.folioAPI = {
+        checkForUpdate: async () => {
+          window.__E2E__.updateChecks += 1;
+          return ${JSON.stringify(UPDATE_FIXTURE)};
+        },
         getInitialPath: async () => winDir + '\\\\alpha.md',
         statPath: async (p) => {
           const f = files[normKey(p)];
@@ -404,12 +509,28 @@ async function runTests() {
     const evalJS = (code) => win.webContents.executeJavaScript(code, true);
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-    // Wait for alpha.md to render
+    // Wait for the initial document and version notice to render.
     for (let i = 0; i < 60; i++) {
-      const h1 = await evalJS(`document.querySelector('.md-body h1')?.textContent || ''`);
-      if (h1 === 'Alpha Document') break;
+      const ready = await evalJS(`document.querySelector('.md-body h1')?.textContent === 'Alpha Document' &&
+        Boolean(document.querySelector('.status-update'))`);
+      if (ready) break;
       await sleep(100);
     }
+
+    let openedReleaseUrl = null;
+    win.webContents.setWindowOpenHandler(({ url: openedUrl }) => {
+      openedReleaseUrl = openedUrl;
+      return { action: 'deny' };
+    });
+    const updateLabel = await evalJS(`(() => {
+      const link = document.querySelector('.status-update');
+      link?.click();
+      return link?.textContent;
+    })()`);
+    assert.equal(updateLabel, 'v1.10.0 available');
+    assert.equal(await evalJS('window.__E2E__.updateChecks'), 1);
+    assert.equal(openedReleaseUrl, UPDATE_FIXTURE.releaseUrl);
+    console.log('PASS Automatic startup check links to the release from the status bar');
 
     // TEST 3: Relative link in Read mode + XSS blocked + Click opens beta.md in new tab
     const readLinks = await evalJS(`(() => {
@@ -891,9 +1012,68 @@ async function runTests() {
     );
     const releaseYml = fs.readFileSync(path.join(REPO_DIR, '.github', 'workflows', 'release.yml'), 'utf8');
     assert.ok(releaseYml.includes('build-macos:') && releaseYml.includes('runs-on: macos-latest'), 'GitHub Actions must include macOS DMG build job');
-    console.log('PASS [22/22] macOS 1024px icon, native menu, open-file handler & Actions DMG workflow verified');
+    console.log('PASS [22/23] macOS 1024px icon, native menu, open-file handler & Actions DMG workflow verified');
 
-    console.log('\nALL 22 REGRESSION TESTS PASSED!');
+    // TEST 23: Clicking outline heading from Edit mode switches to Split and syncs BOTH left source & right preview!
+    await evalJS(`window.__E2E__.openPathCb(${JSON.stringify(tmpDirUnix + '/long-outline.md')})`);
+    await sleep(300);
+    // Open left sidebar, switch to Outline tab, and enter Edit mode
+    await evalJS(`document.querySelector('button[data-action="expand-sidebar"]')?.click()`);
+    await sleep(150);
+    await evalJS(`Array.from(document.querySelectorAll('.sidebar-nav-tab')).find(b => b.textContent.includes('Outline'))?.click()`);
+    await sleep(150);
+    await evalJS(`document.querySelector('button[data-view-mode="edit"]').click()`);
+    await sleep(250);
+    // Click Section 7 in the Outline while in Edit mode -> must auto-switch to Split AND jump left source to Section 7!
+    await evalJS(`Array.from(document.querySelectorAll('.toc-item')).find(b => b.textContent.includes('Section 7')).click()`);
+    await sleep(450);
+    const jumpState = await evalJS(`(() => {
+      const ta = document.querySelector('.editor-textarea');
+      const preview = document.querySelector('.preview-pane');
+      const targetHeading = '## Section 7: Target Heading 7';
+      return {
+        isSplit: Boolean(document.querySelector('.panes.split')),
+        taScrollTop: ta ? Math.round(ta.scrollTop) : -1,
+        taSelectionStart: ta ? ta.selectionStart : -1,
+        expectedOffset: ta ? ta.value.indexOf(targetHeading) : -2,
+        previewScrollTop: preview ? Math.round(preview.scrollTop) : -1,
+      };
+    })()`);
+    assert.equal(jumpState.isSplit, true, 'Clicking outline in Edit mode must switch to Split mode');
+    assert.equal(
+      jumpState.taSelectionStart,
+      jumpState.expectedOffset,
+      `Left source caret must land on exact Section 7 line offset, got: ${JSON.stringify(jumpState)}`
+    );
+    assert.ok(
+      jumpState.taScrollTop > 300 && jumpState.previewScrollTop > 300,
+      `Both left source (${jumpState.taScrollTop}px) and right preview (${jumpState.previewScrollTop}px) must scroll down to Section 7`
+    );
+
+    // Also test jumping to Section 2 while ALREADY in Split mode
+    await evalJS(`Array.from(document.querySelectorAll('.toc-item')).find(b => b.textContent.includes('Section 2')).click()`);
+    await sleep(350);
+    const jumpBackState = await evalJS(`(() => {
+      const ta = document.querySelector('.editor-textarea');
+      const targetHeading = '## Section 2: Target Heading 2';
+      return {
+        taScrollTop: ta ? Math.round(ta.scrollTop) : -1,
+        taSelectionStart: ta ? ta.selectionStart : -1,
+        expectedOffset: ta ? ta.value.indexOf(targetHeading) : -2,
+      };
+    })()`);
+    assert.equal(
+      jumpBackState.taSelectionStart,
+      jumpBackState.expectedOffset,
+      `Clicking Section 2 in Split mode must move left source caret to Section 2, got: ${JSON.stringify(jumpBackState)}`
+    );
+    assert.ok(
+      jumpBackState.taScrollTop < jumpState.taScrollTop,
+      `Clicking Section 2 in Split mode must scroll left source back upward (${jumpBackState.taScrollTop} < ${jumpState.taScrollTop})`
+    );
+    console.log('PASS [23/23] Outline jump from Edit/Split syncs exact left source heading line & right preview');
+
+    console.log('\nALL 23 REGRESSION TESTS PASSED!');
   } finally {
     if (win && !win.isDestroyed()) win.destroy();
     server.close();

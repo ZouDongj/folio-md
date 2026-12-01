@@ -28,6 +28,9 @@ contextBridge.exposeInMainWorld('folioAPI', {
   exportHtml: (html, defaultName) => ipcRenderer.invoke('export:html', { html, defaultName }),
 
   // Window & system
+  checkForUpdate: () => ipcRenderer.invoke('app:check-for-update'),
+  downloadUpdate: (updateInfo) => ipcRenderer.invoke('app:download-update', updateInfo),
+  installUpdate: () => ipcRenderer.invoke('app:install-update'),
   setThemeOverlay: (color, symbolColor) =>
     ipcRenderer.invoke('window:set-theme-overlay', { color, symbolColor }),
   setLanguage: (language) => ipcRenderer.invoke('app:set-language', language),
@@ -68,5 +71,10 @@ contextBridge.exposeInMainWorld('folioAPI', {
     const handler = () => cb();
     ipcRenderer.on('app:request-close', handler);
     return () => ipcRenderer.removeListener('app:request-close', handler);
+  },
+  onUpdateProgress: (cb) => {
+    const handler = (_event, payload) => cb(payload);
+    ipcRenderer.on('app:update-progress', handler);
+    return () => ipcRenderer.removeListener('app:update-progress', handler);
   },
 });

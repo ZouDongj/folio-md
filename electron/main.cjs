@@ -1,9 +1,11 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu } = require('electron');
+const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
+const { checkForUpdate, downloadUpdateAsset } = require('./updates.cjs');
 
 const isDev = !app.isPackaged && (process.env.FOLIO_DEV || '').trim() === '1';
 const isMac = process.platform === 'darwin';
@@ -33,6 +35,8 @@ let watchedFolderPath = null;
 let selfWriteGuard = new Map(); // filePath -> timestamp
 let pendingInitialPath = extractPathFromArgv(process.argv);
 let currentLanguage = 'en';
+let downloadedUpdate = null; // { version, installerPath }
+let activeUpdateDownload = null;
 
 const IMAGE_MIME_TYPES = {
   '.png': 'image/png',
@@ -676,6 +680,57 @@ ipcMain.handle('app:get-initial-path', () => {
   const p = pendingInitialPath;
   pendingInitialPath = null;
   return p;
+});
+
+ipcMain.handle('app:check-for-update', () => checkForUpdate(net.fetch, app.getVersion()));
+
+ipcMain.handle('app:download-update', async (_event, updateInfo) => {
+  if (process.platform !== 'win32') {
+    return { ok: false, error: 'In-app installer is only supported on Windows' };
+  }
+  if (activeUpdateDownload) {
+    return activeUpdateDownload;
+  }
+  activeUpdateDownload = downloadUpdateAsset(net.fetch, updateInfo, {
+    onProgress: (progress) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('app:update-progress', progress);
+      }
+    },
+  }).then((result) => {
+    if (result.ok && result.installerPath) {
+      downloadedUpdate = { version: result.version, installerPath: result.installerPath };
+    }
+    return result;
+  }).finally(() => {
+    activeUpdateDownload = null;
+  });
+  return activeUpdateDownload;
+});
+
+ipcMain.handle('app:install-update', async () => {
+  if (process.platform !== 'win32' || !downloadedUpdate?.installerPath) {
+    return { ok: false, error: 'No downloaded update ready' };
+  }
+  const installerPath = downloadedUpdate.installerPath;
+  if (!fs.existsSync(installerPath)) {
+    downloadedUpdate = null;
+    return { ok: false, error: 'Downloaded installer no longer exists' };
+  }
+  try {
+    const child = spawn(installerPath, [], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    isQuittingConfirmed = true;
+    setTimeout(() => {
+      app.quit();
+    }, 150);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message || 'Failed to launch installer' };
+  }
 });
 
 ipcMain.handle('window:set-theme-overlay', (_event, { color, symbolColor }) => {

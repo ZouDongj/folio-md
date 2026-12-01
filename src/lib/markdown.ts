@@ -301,8 +301,10 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
     const id = count === 0 ? baseSlug : `${baseSlug}-${count + 1}`;
 
     token.attrSet('id', id);
+    const line =
+      Array.isArray(token.map) && typeof token.map[0] === 'number' ? token.map[0] : undefined;
     if (level >= 1 && level <= 4 && rawText) {
-      renderEnv?.toc.push({ id, text: rawText, level });
+      renderEnv?.toc.push({ id, text: rawText, level, line });
     }
     return defaultHeadingOpen(tokens, idx, options, env, self);
   };
