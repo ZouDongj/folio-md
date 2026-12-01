@@ -16,7 +16,8 @@ import type { AppSettings, DocTab, FileTreeNode, ThemeId, UpdateInfo, UpdateProg
 const RichEditorPane = lazy(() => import('./RichEditorPane'));
 
 const SETTINGS_KEY = 'folio-md-settings-v2';
-const UPDATE_CHECK_INTERVAL = 24 * 60 * 60 * 1000;
+const UPDATE_CHECK_INTERVAL = 6 * 60 * 60 * 1000;
+const UPDATE_RETRY_COOLDOWN = 5 * 60 * 1000;
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'claude-light',
@@ -236,12 +237,40 @@ export const App: React.FC = () => {
     if (!api) return;
 
     let disposed = false;
+    let inFlight = false;
+    let lastAttemptAt = 0;
+    let lastCheckFailed = false;
     const refreshUpdate = async () => {
-      const update = await api.checkForUpdate().catch(() => undefined);
-      if (!disposed && update !== undefined) setAvailableUpdate(update);
+      if (disposed || inFlight) return;
+      inFlight = true;
+      lastAttemptAt = Date.now();
+      try {
+        const update = await api.checkForUpdate().catch(() => undefined);
+        if (disposed) return;
+        if (update === undefined) {
+          lastCheckFailed = true;
+        } else {
+          lastCheckFailed = false;
+          setAvailableUpdate(update);
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+    const maybeRetryUpdate = () => {
+      if (disposed || inFlight) return;
+      const elapsed = Date.now() - lastAttemptAt;
+      if (lastCheckFailed ? elapsed >= UPDATE_RETRY_COOLDOWN : elapsed >= UPDATE_CHECK_INTERVAL) {
+        void refreshUpdate();
+      }
+    };
+    const handleOnline = () => {
+      if (lastCheckFailed) void refreshUpdate();
     };
     const startupCheck = window.setTimeout(refreshUpdate, 0);
     const scheduledCheck = window.setInterval(refreshUpdate, UPDATE_CHECK_INTERVAL);
+    window.addEventListener('focus', maybeRetryUpdate);
+    window.addEventListener('online', handleOnline);
     const unsubProgress = api.onUpdateProgress?.((progress) => {
       if (!disposed) setUpdateProgress(progress);
     });
@@ -250,6 +279,8 @@ export const App: React.FC = () => {
       disposed = true;
       window.clearTimeout(startupCheck);
       window.clearInterval(scheduledCheck);
+      window.removeEventListener('focus', maybeRetryUpdate);
+      window.removeEventListener('online', handleOnline);
       unsubProgress?.();
     };
   }, []);

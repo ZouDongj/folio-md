@@ -5,11 +5,98 @@ const path = require('path');
 
 const FOLIO_REPOSITORY = 'amber616314-byte/folio-md';
 const STABLE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const UPDATE_CHECK_TIMEOUT_MS = 10000;
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'github.com',
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
 ]);
+
+function extractReleaseTagFromUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl, 'https://github.com');
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') {
+      return null;
+    }
+    const prefix = `/${FOLIO_REPOSITORY}/releases/tag/`;
+    if (!parsed.pathname.toLowerCase().startsWith(prefix.toLowerCase())) {
+      return null;
+    }
+    const rawTag = decodeURIComponent(parsed.pathname.slice(prefix.length).split('/')[0] || '');
+    return rawTag || null;
+  } catch {
+    return null;
+  }
+}
+
+async function checkForUpdateViaWebRedirect(
+  fetchRelease,
+  currentVersion,
+  { platform, arch, execPath, env, existsSync }
+) {
+  try {
+    const latestRes = await fetchRelease(
+      `https://github.com/${FOLIO_REPOSITORY}/releases/latest`,
+      {
+        method: 'HEAD',
+        headers: { 'User-Agent': `Folio/${currentVersion}` },
+        credentials: 'omit',
+        redirect: 'follow',
+        signal: AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS),
+      }
+    );
+    const locationOrUrl = latestRes?.headers?.get?.('location') || latestRes?.url || '';
+    const tag = extractReleaseTagFromUrl(locationOrUrl);
+    if (!tag) {
+      return latestRes?.ok ? null : undefined;
+    }
+
+    const version = tag.replace(/^v/, '');
+    if (!STABLE_VERSION.test(version) || version.localeCompare(currentVersion, 'en', { numeric: true }) <= 0) {
+      return null;
+    }
+
+    const assetName = platform === 'darwin'
+      ? `Folio-${version}-${arch}.dmg`
+      : `Folio-Setup-${version}.exe`;
+    const downloadUrl = `https://github.com/${FOLIO_REPOSITORY}/releases/download/${tag}/${assetName}`;
+
+    const headRes = await fetchRelease(downloadUrl, {
+      method: 'HEAD',
+      headers: { 'User-Agent': `Folio/${currentVersion}` },
+      credentials: 'omit',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS),
+    });
+    if (headRes?.status === 404) {
+      return null;
+    }
+    if (!headRes?.ok) {
+      return undefined;
+    }
+    if (headRes.url && !isAllowedDownloadUrl(headRes.url)) {
+      return null;
+    }
+
+    const contentLengthHeader = headRes.headers?.get?.('content-length');
+    const assetSize = contentLengthHeader ? Number(contentLengthHeader) : 0;
+    if (contentLengthHeader !== null && contentLengthHeader !== undefined && (!Number.isFinite(assetSize) || assetSize <= 0)) {
+      return null;
+    }
+
+    return {
+      version,
+      releaseUrl: `https://github.com/${FOLIO_REPOSITORY}/releases/tag/${tag}`,
+      assetName,
+      downloadUrl,
+      ...(assetSize > 0 ? { assetSize } : {}),
+      canInstallInApp: isWindowsInstalledBuild({ platform, execPath, env, existsSync }),
+    };
+  } catch {
+    return undefined;
+  }
+}
 
 function isAllowedDownloadUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl) return false;
@@ -49,13 +136,24 @@ async function checkForUpdate(
     const response = await fetchRelease(
       `https://api.github.com/repos/${FOLIO_REPOSITORY}/releases/latest`,
       {
-        headers: { Accept: 'application/vnd.github+json' },
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `Folio/${currentVersion}`,
+        },
         credentials: 'omit',
         redirect: 'error',
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS),
       }
     );
-    if (!response.ok) return undefined;
+    if (!response.ok) {
+      return checkForUpdateViaWebRedirect(fetchRelease, currentVersion, {
+        platform,
+        arch,
+        execPath,
+        env,
+        existsSync,
+      });
+    }
 
     const release = await response.json();
     if (typeof release?.tag_name !== 'string' || release.draft || release.prerelease) return null;
@@ -95,7 +193,13 @@ async function checkForUpdate(
 
     return baseInfo;
   } catch {
-    return undefined;
+    return checkForUpdateViaWebRedirect(fetchRelease, currentVersion, {
+      platform,
+      arch,
+      execPath,
+      env,
+      existsSync,
+    });
   }
 }
 

@@ -214,7 +214,64 @@ async function runTests() {
     { tempDir: tmpDir }
   );
   assert.equal(dlBadHash.ok, false, 'downloadUpdateAsset must reject mismatched SHA-256 digest');
-  console.log('PASS Update checks & Windows in-app SHA-256 updater verified');
+
+  // Verify 403 API rate-limit automatically falls back to rate-limit-free web /releases/latest redirect + HEAD asset check
+  const rateLimitedFallbackFetch = async (targetUrl, opts = {}) => {
+    if (targetUrl.startsWith('https://api.github.com/')) {
+      return { ok: false, status: 403, json: async () => ({ message: 'API rate limit exceeded' }) };
+    }
+    if (targetUrl.endsWith('/releases/latest') && opts.method === 'HEAD') {
+      return {
+        ok: true,
+        status: 200,
+        url: 'https://github.com/amber616314-byte/folio-md/releases/tag/v1.10.0',
+        headers: { get: () => null },
+      };
+    }
+    if (targetUrl.endsWith('/releases/download/v1.10.0/Folio-Setup-1.10.0.exe') && opts.method === 'HEAD') {
+      return {
+        ok: true,
+        status: 200,
+        url: 'https://release-assets.githubusercontent.com/folio/Folio-Setup-1.10.0.exe',
+        headers: { get: (k) => (k.toLowerCase() === 'content-length' ? String(fakeInstallerBytes.length) : null) },
+      };
+    }
+    return { ok: false, status: 404, headers: { get: () => null } };
+  };
+  const fallbackUpdate = await checkForUpdate(rateLimitedFallbackFetch, '1.9.0', installedEnv);
+  assert.deepEqual(fallbackUpdate, {
+    version: '1.10.0',
+    releaseUrl: 'https://github.com/amber616314-byte/folio-md/releases/tag/v1.10.0',
+    assetName: 'Folio-Setup-1.10.0.exe',
+    downloadUrl: 'https://github.com/amber616314-byte/folio-md/releases/download/v1.10.0/Folio-Setup-1.10.0.exe',
+    assetSize: fakeInstallerBytes.length,
+    canInstallInApp: true,
+  });
+  assert.equal(
+    await checkForUpdate(rateLimitedFallbackFetch, '1.10.0', installedEnv),
+    null,
+    'Fallback must return null when already on latest version'
+  );
+  assert.equal(
+    await checkForUpdate(rateLimitedFallbackFetch, '1.9.0', mac),
+    null,
+    'Fallback must return null when platform asset HEAD returns 404'
+  );
+  const evilRedirectFetch = async (targetUrl) => {
+    if (targetUrl.startsWith('https://api.github.com/')) return { ok: false, status: 403 };
+    return {
+      ok: true,
+      status: 200,
+      url: 'https://evil.example/amber616314-byte/folio-md/releases/tag/v1.10.0',
+      headers: { get: () => null },
+    };
+  };
+  assert.equal(
+    await checkForUpdate(evilRedirectFetch, '1.9.0', installedEnv),
+    null,
+    'Fallback must reject redirects outside github.com'
+  );
+  console.log('PASS Update checks, 403 rate-limit fallback & Windows in-app SHA-256 updater verified');
 
   // 3-8. Real headless Chromium/Electron Renderer E2E suite against built dist/
   const { server, url } = await startStaticServer(DIST_DIR);
