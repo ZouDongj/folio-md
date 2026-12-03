@@ -371,6 +371,14 @@ export const App: React.FC = () => {
     const targetTabId = activeTab.id;
     window.folioAPI.readFile(filePath).then((res) => {
       if (cancelled || !res.ok || res.content === undefined) return;
+      const current = tabsRef.current.find((tab) => tab.id === targetTabId);
+      if (
+        !current || current.filePath !== filePath ||
+        current.savedContent !== activeTab.savedContent || current.mtimeMs !== activeTab.mtimeMs ||
+        current.sourceEncoding !== activeTab.sourceEncoding || current.externalConflict !== activeTab.externalConflict
+      ) return;
+      if (res.content === current.savedContent && (!res.encoding || res.encoding === current.sourceEncoding)) return;
+      flushActiveRichEditor();
       setTabs((prev) =>
         prev.map((tab) => {
           if (tab.id !== targetTabId) return tab;
@@ -379,8 +387,6 @@ export const App: React.FC = () => {
           const nextHasBom = res.hasBom ?? tab.hasBom;
           const encodingChanged = Boolean(res.encoding && res.encoding !== tab.sourceEncoding);
           const contentChanged = res.content !== tab.savedContent;
-          if (!contentChanged && !encodingChanged) return tab;
-
           const tabDirty = tab.content !== tab.savedContent;
           if (!tabDirty) {
             return {
@@ -548,6 +554,11 @@ export const App: React.FC = () => {
     const unsubFile = window.folioAPI.onFileExternalChange(
       ({ filePath, content, encoding, lineEnding, hasBom, mtimeMs }) => {
         const targetKey = normalizePathKey(filePath);
+        const diskChanged = tabsRef.current.some((tab) =>
+          normalizePathKey(tab.filePath) === targetKey &&
+          (content !== tab.savedContent || (encoding && encoding !== tab.sourceEncoding))
+        );
+        if (diskChanged) flushActiveRichEditor();
         setTabs((prev) =>
           prev.map((tab) => {
             if (!tab.filePath || normalizePathKey(tab.filePath) !== targetKey) return tab;
@@ -766,6 +777,8 @@ export const App: React.FC = () => {
         const other = prev.find(isDestination);
         if (other && (other.content !== other.savedContent || !prev.some((t) => t.id === targetTab.id))) {
           // Keep the destination's live draft if it changed while the write was pending.
+          const observedOwnWrite = other.externalConflict === targetTab.content &&
+            (!other.externalConflictEncoding || other.externalConflictEncoding === 'utf-8');
           return prev.map((t) => t.id === other.id ? {
             ...t,
             content: t.content === t.savedContent ? targetTab.content : t.content,
@@ -774,6 +787,11 @@ export const App: React.FC = () => {
             sourceEncoding: 'utf-8',
             lineEnding: targetTab.lineEnding,
             hasBom: targetTab.hasBom,
+            ...(observedOwnWrite && {
+              externalConflict: null,
+              externalConflictMtimeMs: null,
+              externalConflictEncoding: null,
+            }),
           } : t);
         }
         if (other) setActiveTabId((id) => id === other.id ? targetTab.id : id);

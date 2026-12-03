@@ -12,15 +12,29 @@ function installFileFixture(dir) {
   window.folioAPI = {
     getInitialPath: async () => path.join(dir, 'A.md'),
     statPath: async () => ({ ok: true, isFile: true }),
-    readFile: async (p) => ({ ...fileInfo(p), content: await fs.readFile(p, 'utf8'), encoding: 'utf-8' }),
+    readFile: async (p) => {
+      const content = await fs.readFile(p, 'utf8');
+      if (fixture.holdRead === p) {
+        fixture.holdRead = null;
+        await new Promise((resolve) => { fixture.finishRead = resolve; });
+        fixture.finishRead = null;
+      }
+      return { ...fileInfo(p), content, encoding: 'utf-8' };
+    },
     writeFile: async (p, content) => {
       if (fixture.holdWrite) {
         await new Promise((resolve) => { fixture.finishWrite = resolve; });
         fixture.holdWrite = false;
         fixture.finishWrite = null;
       }
-      await fs.writeFile(p, content, 'utf8');
+      await fs.writeFile(p + '.tmp', content, 'utf8');
+      await fs.rename(p + '.tmp', p);
       fixture.writes++;
+      if (fixture.holdAck) {
+        fixture.holdAck = false;
+        await new Promise((resolve) => { fixture.acknowledgeWrite = resolve; });
+        fixture.acknowledgeWrite = null;
+      }
       return fileInfo(p);
     },
     saveAsDialog: async () => fileInfo(path.join(dir, 'B.md')),
@@ -28,7 +42,7 @@ function installFileFixture(dir) {
     onRequestClose: (cb) => { fixture.close = cb; return () => {}; },
     confirmUnsavedClose: async () => 'save',
     confirmClose: async () => { fixture.closed++; },
-    onFileExternalChange: () => () => {},
+    onFileExternalChange: (cb) => { fixture.fileChanged = cb; return () => {}; },
     onFolderChanged: () => () => {},
     onOpenPathFromOS: () => () => {},
     checkForUpdate: async () => null,
@@ -59,7 +73,7 @@ module.exports = async function testDocumentSaves(url, tmpDir) {
   };
   const key = (letter, shift = false) =>
     `window.dispatchEvent(new KeyboardEvent('keydown', {key:${JSON.stringify(letter)}, ctrlKey:true, shiftKey:${shift}, bubbles:true}));`;
-  const editHeading = (value) => js(`{
+  const editHeading = (value, afterEdit = '') => js(`(async () => {
     const heading = document.querySelector('.ProseMirror h1');
     heading.parentElement.focus();
     const range = document.createRange();
@@ -68,7 +82,9 @@ module.exports = async function testDocumentSaves(url, tmpDir) {
     sel.removeAllRanges();
     sel.addRange(range);
     document.execCommand('insertText', false, ${JSON.stringify(value)});
-  }`);
+    await Promise.resolve();
+    ${afterEdit}
+  })()`);
   const headingIs = (v) => until("document.querySelector('.ProseMirror h1')?.textContent === " + JSON.stringify(v));
   const selectTab = (name) => `Array.from(document.querySelectorAll('.doc-tab')).find(el => el.textContent.trim() === '${name}').click();`;
   try {
@@ -116,22 +132,81 @@ module.exports = async function testDocumentSaves(url, tmpDir) {
     await headingIs('Draft A');
     await js("saveFixture.holdWrite = true;" + key('s', true));
     await until("typeof saveFixture.finishWrite === 'function'");
+    await js('saveFixture.holdRead = ' + JSON.stringify(b));
     await js(selectTab('B'));
     await headingIs('B typed during save');
+    await until("typeof saveFixture.finishRead === 'function'");
     await editHeading('New draft at destination');
     const writesBeforeRelease = await js('saveFixture.writes');
     await js('saveFixture.finishWrite()');
     await until(`saveFixture.writes === ${writesBeforeRelease + 1} && document.title.includes('● B.md')`);
+    await js('saveFixture.finishRead()');
+    await until("saveFixture.finishRead === null");
     await headingIs('New draft at destination');
+    assert.equal(await js("Boolean(document.querySelector('.conflict-banner'))"), false);
     await js(key('s'));
     await until(`saveFixture.writes === ${writesBeforeRelease + 2} && !document.title.includes('●')`);
     assert.equal(fs.readFileSync(b, 'utf8').trim(), '# New draft at destination');
+
+    for (const external of [false, true]) {
+      await js(selectTab('A'));
+      await headingIs('Draft A');
+      await js("saveFixture.holdAck = true;" + key('s', true));
+      await until("typeof saveFixture.acknowledgeWrite === 'function'");
+      if (external) {
+        fs.writeFileSync(b + '.external', '# Separate external write\n');
+        fs.renameSync(b + '.external', b);
+      }
+      await js('saveFixture.holdRead = ' + JSON.stringify(b));
+      await js(selectTab('B'));
+      await until("typeof saveFixture.finishRead === 'function'");
+      await headingIs(external ? 'Draft after own write' : 'New draft at destination');
+      const draft = external ? 'Draft after external write' : 'Draft after own write';
+      await editHeading(draft, 'saveFixture.finishRead()');
+      await until("Boolean(document.querySelector('.conflict-banner'))");
+      const prompts = await js('saveFixture.closePrompts');
+      await js('saveFixture.acknowledgeWrite();' + key('s'));
+      if (external) {
+        await until(`saveFixture.closePrompts === ${prompts + 1}`);
+        await headingIs(draft);
+        assert.equal(fs.readFileSync(b, 'utf8').trim(), '# Separate external write');
+        await js("document.querySelector('.conflict-actions button').click()");
+        await headingIs('Separate external write');
+      } else {
+        await until("!document.title.includes('●') && !document.querySelector('.conflict-banner')");
+        assert.equal(fs.readFileSync(b, 'utf8').trim(), '# ' + draft);
+      }
+    }
     await js(selectTab('A'));
     await headingIs('Draft A');
     await js(key('s', true));
     await until("document.title.includes('B.md') && !document.querySelector('.doc-tab')");
     assert.equal(fs.readFileSync(b, 'utf8').trim(), '# Draft A');
     console.log('PASS Saving, closing and switching tabs preserves each document on disk and edits in flight');
+
+    await js(`window.folioAPI.openFileDialog = async () => [${JSON.stringify(a)}]; ${key('o')}`);
+    await until("document.title.includes('A.md')");
+    fs.writeFileSync(b + '.external', '# External B\n');
+    fs.renameSync(b + '.external', b);
+    await js('saveFixture.holdRead = ' + JSON.stringify(b));
+    await js(selectTab('B'));
+    await until("typeof saveFixture.finishRead === 'function'");
+    await headingIs('Draft A');
+    await editHeading('Typed during the disk check', 'saveFixture.finishRead()');
+    await until("Boolean(document.querySelector('.conflict-banner'))");
+    await headingIs('Typed during the disk check');
+    assert.match(await js('document.title'), /● B\.md/);
+
+    await js("document.querySelector('.conflict-actions button').click()");
+    await headingIs('External B');
+    fs.writeFileSync(b + '.external', '# Watcher update\n');
+    fs.renameSync(b + '.external', b);
+    const change = { filePath: b, content: '# Watcher update\n', encoding: 'utf-8' };
+    await editHeading('Typed during the watcher update', `saveFixture.fileChanged(${JSON.stringify(change)})`);
+    await until("Boolean(document.querySelector('.conflict-banner'))");
+    await headingIs('Typed during the watcher update');
+    assert.match(await js('document.title'), /● B\.md/);
+    console.log('PASS Disk checks and file watcher updates preserve pending rich text and flag external conflicts');
   } finally {
     win.destroy();
   }
