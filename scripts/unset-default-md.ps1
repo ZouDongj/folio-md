@@ -2,17 +2,26 @@
 
 Remove-Item -Path "HKCU:\Software\Classes\Folio.Markdown" -Recurse -Force
 Remove-Item -Path "HKCU:\Software\Classes\Folio.Text" -Recurse -Force
-Remove-ItemProperty -Path "HKCU:\Software\Classes\.txt\OpenWithProgids" -Name "Folio.Text"
 Remove-Item -Path "HKCU:\Software\Classes\Applications\Folio.exe" -Recurse -Force
-Remove-Item -Path "HKCU:\Software\Folio" -Recurse -Force
+Remove-Item -LiteralPath "HKCU:\Software\Folio\Capabilities" -Recurse -Force
 Remove-ItemProperty -Path "HKCU:\Software\RegisteredApplications" -Name "Folio"
 
-foreach ($ext in @(".md", ".markdown")) {
-  $val = (Get-ItemProperty -Path "HKCU:\Software\Classes\$ext" -Name "(Default)" -ErrorAction SilentlyContinue)."(Default)"
-  if ($val -eq "Folio.Markdown") {
-    Remove-Item -Path "HKCU:\Software\Classes\$ext" -Recurse -Force
+$savedDefaults = Get-Item -LiteralPath "HKCU:\Software\Folio\AssociationDefaults"
+foreach ($ext in @(".md", ".markdown", ".mdown", ".mkd", ".mdx", ".txt")) {
+  $progId = if ($ext -eq ".txt") { "Folio.Text" } else { "Folio.Markdown" }
+  $extKey = "HKCU:\Software\Classes\$ext"
+  Remove-ItemProperty -LiteralPath "$extKey\OpenWithProgids" -Name $progId
+  $val = (Get-ItemProperty -LiteralPath $extKey -Name "(Default)" -ErrorAction SilentlyContinue)."(Default)"
+  if ($val -eq $progId) {
+    $previous = if ($savedDefaults) { $savedDefaults.GetValue($ext) }
+    if ($previous) {
+      Set-ItemProperty -LiteralPath $extKey -Name "(Default)" -Value $previous
+    } else {
+      Remove-ItemProperty -LiteralPath $extKey -Name "(Default)"
+    }
   }
 }
+Remove-Item -LiteralPath "HKCU:\Software\Folio\AssociationDefaults" -Force
 
 Add-Type -TypeDefinition @"
 using System;

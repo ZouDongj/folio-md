@@ -1,12 +1,13 @@
 import tokensCss from '../styles/tokens.css?inline';
 import markdownCss from '../styles/markdown.css?inline';
 import katexCss from 'katex/dist/katex.min.css?inline';
+import { cssFontFamily } from './fonts';
 import { fromBase64 } from './markdown';
 import { renderMermaidSafe } from './mermaidRuntime';
 import type { AppSettings, ThemeId } from '../types';
 
-function escapeTitle(str: string): string {
-  return str.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+function escapeHtml(str: string): string {
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 /**
@@ -230,12 +231,16 @@ export async function buildStandaloneHtml(
     }
   `;
 
+  const fontAttribute = settings.fontStyle === 'custom' && settings.customFontFamily
+    ? ` style="--custom-font-family: ${escapeHtml(cssFontFamily(settings.customFontFamily))}"`
+    : '';
+
   return `<!DOCTYPE html>
-<html lang="${settings.language || 'en'}" data-theme="${exportTheme}" data-font="${settings.fontStyle}" data-width="comfortable"${useLandscapePdf ? ' data-pdf-landscape="true"' : ''}>
+<html lang="${settings.language || 'en'}" data-theme="${exportTheme}" data-font="${settings.fontStyle}"${fontAttribute} data-width="comfortable"${useLandscapePdf ? ' data-pdf-landscape="true"' : ''}>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${escapeTitle(title)}</title>
+  <title>${escapeHtml(title)}</title>
   ${hasMath ? `<style>${katexCss}</style>` : ''}
   <style>${tokensCss}</style>
   <style>${markdownCss}</style>

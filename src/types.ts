@@ -1,5 +1,5 @@
 export type ThemeId = 'claude-light' | 'claude-dark' | 'sepia' | 'midnight';
-export type FontStyle = 'editorial' | 'serif' | 'sans';
+export type FontStyle = 'editorial' | 'serif' | 'sans' | 'system' | 'custom';
 export type ViewMode = 'read' | 'split' | 'edit';
 export type EditorMode = 'wysiwyg' | 'source';
 export type ContentWidth = 'narrow' | 'comfortable' | 'wide' | 'full';
@@ -70,6 +70,7 @@ export interface RecentFile {
 export interface AppSettings {
   theme: ThemeId;
   fontStyle: FontStyle;
+  customFontFamily: string;
   fontSize: number; // 14 - 22
   contentWidth: ContentWidth;
   language: Language;
@@ -127,17 +128,12 @@ export interface FolioAPI {
     diskMtimeMs?: number;
     error?: string;
   }>;
-  saveAsDialog: (
-    defaultName: string,
-    content: string,
-    options?: { lineEnding?: LineEnding; hasBom?: boolean }
-  ) => Promise<{
+  saveAsDialog: (defaultName: string) => Promise<{
     ok: boolean;
     canceled?: boolean;
     filePath?: string;
     name?: string;
     dir?: string;
-    mtimeMs?: number;
     error?: string;
   }>;
   createFileInFolder: (

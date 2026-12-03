@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AlignRight,
   Download,
@@ -40,9 +40,10 @@ const THEMES: { id: ThemeId; bg: string; accent: string }[] = [
 ];
 
 const FONTS: { id: FontStyle; previewFont: string }[] = [
-  { id: 'editorial', previewFont: 'var(--font-serif)' },
-  { id: 'serif', previewFont: 'var(--font-serif)' },
-  { id: 'sans', previewFont: 'var(--font-sans)' },
+  { id: 'editorial', previewFont: 'var(--preset-serif)' },
+  { id: 'serif', previewFont: 'var(--preset-serif)' },
+  { id: 'sans', previewFont: 'var(--preset-sans)' },
+  { id: 'system', previewFont: 'system-ui' },
 ];
 
 const WIDTHS: ContentWidth[] = ['narrow', 'comfortable', 'wide', 'full'];
@@ -51,6 +52,94 @@ const LANGUAGES: { id: Language; labelKey: 'langZh' | 'langEn' }[] = [
   { id: 'zh-CN', labelKey: 'langZh' },
   { id: 'en', labelKey: 'langEn' },
 ];
+
+type LocalFontList =
+  | { status: 'idle' | 'loading' | 'error' }
+  | { status: 'ready'; families: string[]; focusSelect: boolean };
+
+function LocalFontPicker({
+  settings, onUpdateSettings,
+}: Pick<TitleBarProps, 'settings' | 'onUpdateSettings'>) {
+  const [list, setList] = useState<LocalFontList>({ status: 'idle' });
+  const loadButton = useRef<HTMLButtonElement>(null);
+  const selectRef = useRef<HTMLSelectElement>(null);
+  const msg = getMessages(settings.language).appearance;
+  const selected = settings.fontStyle === 'custom' ? settings.customFontFamily : '';
+
+  useLayoutEffect(() => {
+    if (list.status === 'ready' && list.focusSelect && navigator.userActivation.isActive) {
+      selectRef.current?.showPicker();
+    }
+  }, [list]);
+
+  async function loadFonts() {
+    if (list.status === 'loading') return;
+    const fontWindow: Window & {
+      queryLocalFonts?: () => Promise<{ family: string }[]>;
+    } = window;
+    if (!fontWindow.queryLocalFonts) {
+      setList({ status: 'error' });
+      return;
+    }
+    setList({ status: 'loading' });
+    try {
+      const faces = await fontWindow.queryLocalFonts();
+      const names = new Set(faces.map((face) => face.family).filter(Boolean));
+      const collator = new Intl.Collator(settings.language);
+      setList({
+        status: 'ready',
+        families: [...names].sort(collator.compare),
+        focusSelect: document.activeElement === loadButton.current,
+      });
+    } catch {
+      setList({ status: 'error' });
+    }
+  }
+
+  if (list.status === 'ready' && list.families.length > 0) {
+    return (
+      <select
+        id="local-font-family"
+        ref={selectRef}
+        className={`choice-btn local-font-control ${selected ? 'active' : ''}`}
+        aria-label={msg.fonts.custom}
+        autoFocus={list.focusSelect}
+        value={selected}
+        onChange={(e) => onUpdateSettings({ fontStyle: 'custom', customFontFamily: e.target.value })}
+      >
+        <option value="" disabled hidden>{msg.selectLocalFont}</option>
+        {selected && !list.families.includes(selected) && (
+          <option value={selected} disabled>{msg.missingLocalFont(selected)}</option>
+        )}
+        {list.families.map((family) => <option key={family} value={family}>{family}</option>)}
+      </select>
+    );
+  }
+
+  const statusText = list.status === 'error' ? msg.localFontsError
+    : list.status === 'ready' ? msg.noLocalFonts : '';
+  let buttonText = selected || msg.selectLocalFont;
+  if (list.status === 'loading') buttonText = msg.loadingLocalFonts;
+  if (statusText) buttonText = msg.retryLocalFonts;
+
+  return (
+    <>
+      <button
+        type="button"
+        data-font-id="custom"
+        ref={loadButton}
+        className={`choice-btn local-font-control ${selected ? 'active' : ''}`}
+        title={selected ? `${msg.fonts.custom} · ${selected}` : msg.selectLocalFont}
+        aria-haspopup="listbox"
+        aria-disabled={list.status === 'loading'}
+        onClick={loadFonts}
+      >
+        <span>{buttonText}</span>
+      </button>
+      {statusText && <div className="local-font-status" role="status">{statusText}</div>}
+    </>
+  );
+}
 
 export const TitleBar: React.FC<TitleBarProps> = ({
   settings,
@@ -70,6 +159,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 }) => {
   const [openMenu, setOpenMenu] = useState<'appearance' | 'export' | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const appearanceButton = useRef<HTMLButtonElement>(null);
   const msg = getMessages(settings.language);
 
   useEffect(() => {
@@ -231,6 +321,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <button
             type="button"
             data-action="appearance-menu"
+            ref={appearanceButton}
+            aria-expanded={openMenu === 'appearance'}
             className={`icon-btn ${openMenu === 'appearance' ? 'active' : ''}`}
             onClick={() => setOpenMenu(openMenu === 'appearance' ? null : 'appearance')}
             title={msg.topbar.appearanceTitle}
@@ -238,7 +330,17 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <span className="aa-glyph">Aa</span>
           </button>
           {openMenu === 'appearance' && (
-            <div className="popover-menu">
+            <div
+              className="popover-menu appearance-popover"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  if (e.currentTarget.querySelector('select:open')) return;
+                  setOpenMenu(null);
+                  appearanceButton.current?.focus();
+                }
+              }}
+            >
               <div className="popover-section">
                 <div className="popover-label">{msg.appearance.paperAndTheme}</div>
                 <div className="theme-grid">
@@ -269,6 +371,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                     <button
                       key={f.id}
                       type="button"
+                      data-font-id={f.id}
+                      aria-pressed={settings.fontStyle === f.id}
                       className={`choice-btn ${settings.fontStyle === f.id ? 'active' : ''}`}
                       style={{ fontFamily: f.previewFont }}
                       onClick={() => onUpdateSettings({ fontStyle: f.id })}
@@ -277,6 +381,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                     </button>
                   ))}
                 </div>
+                <LocalFontPicker settings={settings} onUpdateSettings={onUpdateSettings} />
               </div>
 
               <div className="popover-section">

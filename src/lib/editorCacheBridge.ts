@@ -1,5 +1,5 @@
 type ClearFn = (tabId: string) => void;
-type FlushFn = () => string | null;
+type FlushFn = () => void;
 
 const tabClearHandlers = new Set<ClearFn>();
 let activeRichFlusher: FlushFn | null = null;
@@ -19,6 +19,6 @@ export function setActiveRichEditorFlusher(fn: FlushFn | null): void {
   activeRichFlusher = fn;
 }
 
-export function flushActiveRichEditor(): string | null {
-  return activeRichFlusher ? activeRichFlusher() : null;
+export function flushActiveRichEditor(): void {
+  activeRichFlusher?.();
 }

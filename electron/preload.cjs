@@ -8,8 +8,7 @@ contextBridge.exposeInMainWorld('folioAPI', {
   readFile: (filePath) => ipcRenderer.invoke('file:read', filePath),
   writeFile: (filePath, content, options) =>
     ipcRenderer.invoke('file:write', { filePath, content, ...(options || {}) }),
-  saveAsDialog: (defaultName, content, options) =>
-    ipcRenderer.invoke('file:save-as-dialog', { defaultName, content, ...(options || {}) }),
+  saveAsDialog: (defaultName) => ipcRenderer.invoke('file:save-as-dialog', defaultName),
   createFileInFolder: (folderPath, fileName, initialContent) =>
     ipcRenderer.invoke('file:create-in-folder', { folderPath, fileName, initialContent }),
   revealInExplorer: (targetPath) => ipcRenderer.invoke('file:reveal-in-explorer', targetPath),

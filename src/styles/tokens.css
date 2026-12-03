@@ -4,10 +4,12 @@
    ========================================================================== */
 
 :root {
-  --font-sans: 'Figtree Variable', 'Noto Sans SC', 'PingFang SC', 'Segoe UI Variable Text',
+  --preset-sans: 'Figtree Variable', 'Noto Sans SC', 'PingFang SC', 'Segoe UI Variable Text',
     'Microsoft YaHei UI', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-serif: 'Source Serif 4 Variable', 'Noto Serif SC', 'Source Han Serif SC',
+  --preset-serif: 'Source Serif 4 Variable', 'Noto Serif SC', 'Source Han Serif SC',
     'Songti SC', 'Georgia', serif;
+  --font-sans: var(--preset-sans);
+  --font-serif: var(--preset-serif);
   --font-mono: 'JetBrains Mono Variable', 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
 
   /* Default: Claude Editorial Pairing (Serif headings + Humanist Sans prose) */
@@ -263,6 +265,15 @@
 [data-font='sans'] {
   --heading-font: var(--font-sans);
   --reading-font: var(--font-sans);
+}
+[data-font='system'],
+[data-font='custom'] {
+  --font-sans: system-ui, sans-serif;
+  --font-serif: var(--font-sans);
+  --source-font: var(--font-sans);
+}
+[data-font='custom'] {
+  --font-sans: var(--custom-font-family, system-ui), system-ui, sans-serif;
 }
 
 /* Reading measure */

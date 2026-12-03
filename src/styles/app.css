@@ -17,6 +17,10 @@
   -webkit-app-region: no-drag;
 }
 
+:where([data-font='system'], [data-font='custom']) :where(button, input, select, textarea) {
+  font-family: inherit;
+}
+
 /* ==========================================================================
    1. Full-Height Claude-Style Left Sidebar
    ========================================================================== */
@@ -543,6 +547,7 @@
 
 /* Rare terracotta primary CTA (only when Save is dirty) */
 .icon-btn.primary {
+  flex-shrink: 0;
   background: var(--accent);
   color: #ffffff;
   padding: 0 11px;
@@ -734,6 +739,12 @@
   padding: 5px;
 }
 
+.appearance-popover {
+  width: 272px;
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
+}
+
 @keyframes popIn {
   from {
     opacity: 0;
@@ -833,6 +844,102 @@
   background: var(--bg-hover);
   color: var(--text-heading);
   font-weight: 550;
+}
+
+.local-font-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin-top: 8px;
+  padding-inline: 10px;
+  text-align: left;
+}
+
+.local-font-control span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+select.local-font-control,
+select.local-font-control::picker(select) {
+  appearance: base-select;
+}
+
+button.local-font-control::after,
+select.local-font-control::picker-icon {
+  content: '';
+  width: 6px;
+  height: 6px;
+  margin-inline: 2px;
+  flex: none;
+  border: solid var(--text-secondary);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+
+select.local-font-control:open::picker-icon {
+  transform: translateY(1px) rotate(225deg);
+}
+
+.local-font-control:focus-visible {
+  outline: 1px solid var(--text-secondary);
+  outline-offset: 2px;
+}
+
+select.local-font-control::picker(select) {
+  inline-size: anchor-size(width);
+  max-block-size: min(224px, 40vh);
+  margin-block: 4px;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-subtle);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.local-font-control option {
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  font-weight: 400;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.local-font-control option:checked {
+  background: var(--bg-active);
+  color: var(--text-heading);
+  font-weight: 550;
+}
+
+.local-font-control option::checkmark {
+  order: 1;
+  margin-inline-start: auto;
+  color: var(--accent);
+}
+
+.local-font-control option:is(:hover, :focus-visible) {
+  background: var(--bg-hover);
+}
+
+.local-font-control option:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: -1px;
+}
+
+.local-font-control option:disabled {
+  color: var(--text-muted);
+}
+
+.local-font-status {
+  margin-top: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
 .font-size-control {
@@ -1150,14 +1257,23 @@
   padding-left: 0;
 }
 
-.rich-editor-prosemirror ul[data-type='taskList'] > li {
+.rich-editor-prosemirror ol > li[data-checked] > label {
+  margin-inline-end: 0.4em;
+}
+
+.rich-editor-prosemirror ol > li[data-checked] > div,
+.rich-editor-prosemirror ol > li[data-checked] > div > p:first-child {
+  display: inline;
+}
+
+.rich-editor-prosemirror ul > li[data-checked] {
   display: flex;
   align-items: flex-start;
   gap: 0.65em;
   margin: 0.42em 0;
 }
 
-.rich-editor-prosemirror ul[data-type='taskList'] > li > label {
+.rich-editor-prosemirror ul > li[data-checked] > label {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
@@ -1165,7 +1281,7 @@
   user-select: none;
 }
 
-.rich-editor-prosemirror ul[data-type='taskList'] > li > label > input[type='checkbox'] {
+.rich-editor-prosemirror li[data-checked] > label > input[type='checkbox'] {
   appearance: none;
   -webkit-appearance: none;
   position: relative;
@@ -1178,16 +1294,16 @@
   cursor: pointer;
 }
 
-.rich-editor-prosemirror ul[data-type='taskList'] > li > label > input[type='checkbox']:hover {
+.rich-editor-prosemirror li[data-checked] > label > input[type='checkbox']:hover {
   border-color: var(--text-secondary);
 }
 
-.rich-editor-prosemirror ul[data-type='taskList'] > li > label > input[type='checkbox']:checked {
+.rich-editor-prosemirror li[data-checked] > label > input[type='checkbox']:checked {
   background: var(--check-fill);
   border-color: var(--check-fill);
 }
 
-.rich-editor-prosemirror ul[data-type='taskList'] > li > label > input[type='checkbox']:checked::after {
+.rich-editor-prosemirror li[data-checked] > label > input[type='checkbox']:checked::after {
   content: '';
   position: absolute;
   left: 4.2px;
@@ -1199,12 +1315,12 @@
   transform: rotate(42deg);
 }
 
-.rich-editor-prosemirror ul[data-type='taskList'] > li > div {
+.rich-editor-prosemirror ul > li[data-checked] > div {
   flex: 1 1 auto;
   min-width: 0;
 }
 
-.rich-editor-prosemirror ul[data-type='taskList'] > li > div > p {
+.rich-editor-prosemirror ul > li[data-checked] > div > p {
   margin-bottom: 0.35em;
 }
 
@@ -1217,7 +1333,7 @@
   padding: 32px 38px 140px;
   background: var(--bg-canvas);
   color: var(--text-primary);
-  font-family: var(--font-mono);
+  font-family: var(--source-font, var(--font-mono));
   font-size: 13.75px;
   line-height: 1.82;
   tab-size: 2;

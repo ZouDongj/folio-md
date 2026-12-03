@@ -14,6 +14,7 @@ interface PreviewPaneProps {
   theme: ThemeId;
   fontSize: number;
   fontStyle: FontStyle;
+  customFontFamily: string;
   contentWidth: ContentWidth;
   findQuery: string;
   findIndex: number;
@@ -21,7 +22,7 @@ interface PreviewPaneProps {
   onFindMatchCount: (count: number) => void;
   onActiveHeadingChange: (id: string | null) => void;
   onScrolledChange?: (isScrolled: boolean) => void;
-  onToggleTask: (taskIndex: number) => void;
+  onToggleTask: (sourceLine: number) => void;
   onOpenRelativeLink?: (resolvedPath: string, hash?: string) => void;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   articleRef: React.RefObject<HTMLElement | null>;
@@ -198,6 +199,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   theme,
   fontSize,
   fontStyle,
+  customFontFamily,
   contentWidth,
   findQuery,
   findIndex,
@@ -359,7 +361,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     return () => {
       cancelAnimationFrame(rafId);
     };
-  }, [fontSize, fontStyle, contentWidth, language]);
+  }, [fontSize, fontStyle, customFontFamily, contentWidth, language]);
 
   // Re-evaluate once after initial web fonts finish loading, and whenever container width changes
   useEffect(() => {
@@ -648,13 +650,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     }
 
     // 3. Task list checkbox toggle
-    const checkbox = target.closest<HTMLInputElement>('input.task-list-item-checkbox');
+    const checkbox = target.closest<HTMLInputElement>('input.task-list-item-checkbox[data-task-line]');
     if (checkbox) {
       e.preventDefault();
-      const idx = Number(checkbox.getAttribute('data-task-index'));
-      if (!Number.isNaN(idx)) {
-        onToggleTask(idx);
-      }
+      onToggleTask(Number(checkbox.dataset.taskLine));
       return;
     }
 

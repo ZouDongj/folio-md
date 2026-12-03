@@ -82,6 +82,12 @@ export interface Messages {
     themes: Record<ThemeId, string>;
     typographyFont: string;
     fonts: Record<FontStyle, string>;
+    selectLocalFont: string;
+    loadingLocalFonts: string;
+    localFontsError: string;
+    noLocalFonts: string;
+    retryLocalFonts: string;
+    missingLocalFont: (family: string) => string;
     fontSize: string;
     decreaseFont: string;
     increaseFont: string;
@@ -229,6 +235,7 @@ export interface Messages {
     createdFile: (name: string) => string;
     confirmCloseUnsaved: (title: string) => string;
     saveFailed: string;
+    saveAsTargetDirty: (name: string) => string;
     savedFile: (name: string) => string;
     pdfExported: string;
     pdfExportFailed: string;
@@ -297,7 +304,15 @@ const ZH_CN: Messages = {
       editorial: '混排',
       serif: '衬线',
       sans: '无衬线',
+      system: '跟随系统字体',
+      custom: '本机字体',
     },
+    selectLocalFont: '选择本机字体…',
+    loadingLocalFonts: '正在读取字体…',
+    localFontsError: '无法读取本机字体。',
+    noLocalFonts: '未找到可用的本机字体。',
+    retryLocalFonts: '重新读取本机字体',
+    missingLocalFont: (family) => `${family}（未安装）`,
     fontSize: '正文字号',
     decreaseFont: '减小字号',
     increaseFont: '增大字号',
@@ -458,6 +473,7 @@ const ZH_CN: Messages = {
     createdFile: (name) => `已创建 ${name}`,
     confirmCloseUnsaved: (title) => `「${title}」有未保存的更改，确定关闭？`,
     saveFailed: '保存失败',
+    saveAsTargetDirty: (name) => `「${name}」在另一个标签页中有未保存的更改。请先保存该标签页，或选择其他文件名。`,
     savedFile: (name) => `已保存 ${name}`,
     pdfExported: 'PDF 已导出',
     pdfExportFailed: '导出 PDF 失败',
@@ -526,7 +542,15 @@ const EN: Messages = {
       editorial: 'Editorial',
       serif: 'Serif',
       sans: 'Sans',
+      system: 'System font',
+      custom: 'Installed fonts',
     },
+    selectLocalFont: 'Choose an installed font…',
+    loadingLocalFonts: 'Loading fonts…',
+    localFontsError: 'Couldn’t read installed fonts.',
+    noLocalFonts: 'No installed fonts found.',
+    retryLocalFonts: 'Reload installed fonts',
+    missingLocalFont: (family) => `${family} (not installed)`,
     fontSize: 'Font Size',
     decreaseFont: 'Decrease font size',
     increaseFont: 'Increase font size',
@@ -687,6 +711,7 @@ const EN: Messages = {
     createdFile: (name) => `Created ${name}`,
     confirmCloseUnsaved: (title) => `"${title}" has unsaved changes. Close anyway?`,
     saveFailed: 'Failed to save file',
+    saveAsTargetDirty: (name) => `“${name}” has unsaved changes in another tab. Save that tab first or choose a different name.`,
     savedFile: (name) => `Saved ${name}`,
     pdfExported: 'PDF exported',
     pdfExportFailed: 'Failed to export PDF',

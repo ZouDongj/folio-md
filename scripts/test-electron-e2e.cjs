@@ -137,6 +137,7 @@ async function runTests() {
   const reEncoded = encodeUtf8Buffer(decodedBom.content, decodedBom.lineEnding, decodedBom.hasBom);
   assert.deepEqual(reEncoded, bomCrlfRaw, 'UTF-8 BOM + CRLF must round-trip byte-for-byte');
   console.log('PASS [3/19] UTF-16 LE BOM decoding, UTF-8 BOM + CRLF round-trip & atomic write verified');
+  await require('./test-file-integrity.cjs')({ atomicWriteFile, tmpDir });
 
   const windows = { platform: 'win32', arch: 'x64' };
   const mac = { platform: 'darwin', arch: 'arm64' };
@@ -1289,7 +1290,11 @@ async function runTests() {
     assert.equal(brandVersionText, `v${pkgJson.version}`, `Sidebar brand must display current version v${pkgJson.version}`);
     console.log('PASS [24/24] Recent files management & sidebar version badge verified');
 
-    console.log('\nALL 24 REGRESSION TESTS PASSED!');
+    await require('./test-rich-roundtrip.cjs')(evalJS, sleep);
+    await require('./test-preview-cases.cjs')({ win, tmpDir, inlineLocalImagesInHtml });
+    await require('./test-document-saves.cjs')(url, tmpDir);
+    await require('./test-fonts.cjs')();
+    console.log('\nALL REGRESSION TESTS PASSED!');
   } finally {
     if (win && !win.isDestroyed()) win.destroy();
     server.close();

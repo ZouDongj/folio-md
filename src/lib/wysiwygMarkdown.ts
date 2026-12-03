@@ -2,7 +2,7 @@ import MarkdownIt from 'markdown-it';
 import taskLists from 'markdown-it-task-lists';
 import DOMPurify from 'dompurify';
 import TurndownService from 'turndown';
-import { SAFE_URI_REGEXP, resolveLocalPath } from './markdown';
+import { SAFE_URI_REGEXP, mathPlugin, resolveLocalPath } from './markdown';
 
 interface EditorParseEnv {
   [key: string]: unknown;
@@ -20,6 +20,73 @@ function createEditorMarkdownParser(): InstanceType<typeof MarkdownIt> {
   });
 
   md.use(taskLists, { enabled: true, label: false });
+  md.use(mathPlugin);
+
+  const sourceBlock = (source: string) =>
+    '<pre data-markdown-source="block">' + md.utils.escapeHtml(source) + '</pre>\n';
+  const sourceInline = (source: string) =>
+    '<code data-markdown-source="inline">' + md.utils.escapeHtml(source) + '</code>';
+
+  md.renderer.rules.math_inline = (tokens, idx) => sourceInline(tokens[idx].markup);
+  md.renderer.rules.math_block = (tokens, idx) => sourceBlock(tokens[idx].markup);
+  md.renderer.rules.html_block = (tokens, idx) => sourceBlock(tokens[idx].content.replace(/\n$/, ''));
+  md.renderer.rules.softbreak = () => '<br data-markdown-break="soft">';
+  md.renderer.rules.ordered_list_open = (tokens, idx, options, _env, renderer) => {
+    tokens[idx].attrSet('data-delimiter', tokens[idx].markup);
+    return renderer.renderToken(tokens, idx, options);
+  };
+
+  // A footnote definition occupies its original position, including indented paragraphs.
+  md.block.ruler.before('reference', 'editor_footnote_definition', (state, start, end, silent) => {
+    const line = state.src.slice(state.bMarks[start] + state.tShift[start], state.eMarks[start]);
+    if (!/^\[\^[^\]\s]+\]:/.test(line)) return false;
+    if (silent) return true;
+    const paragraphTerminators = md.block.ruler.getRules('paragraph');
+    let next = start + 1;
+    while (next < end) {
+      const continuation = state.skipEmptyLines(next);
+      if (continuation >= end || state.sCount[continuation] < state.blkIndent) break;
+      if (state.sCount[continuation] < state.blkIndent + 4 &&
+          (continuation > next || paragraphTerminators.some((rule) => rule(state, next, end, true)))) break;
+      next = continuation + 1;
+    }
+    const token = state.push('editor_footnote_definition', '', 0);
+    token.content = state.getLines(start, next, state.blkIndent, false);
+    state.line = next;
+    return true;
+  }, { alt: ['paragraph', 'reference'] });
+  md.renderer.rules.editor_footnote_definition = (tokens, idx) => sourceBlock(tokens[idx].content);
+
+  md.inline.ruler.before('link', 'editor_reference', (state, silent) => {
+    const start = state.pos;
+    const next = state.src.charAt(start + 1);
+    const isInlineNote = state.src[start] === '^' && next === '[';
+    const isLabel = state.src[start] === '[' && (next === '^' || next === '!');
+    if (!isInlineNote && !isLabel) return false;
+    const end = md.helpers.parseLinkLabel(state, start + (isInlineNote ? 1 : 0));
+    if (end < 0) return false;
+    const raw = state.src.slice(start, end + 1);
+    if (isLabel && next === '!' && !/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i.test(raw)) return false;
+    if (!silent) state.push('editor_reference', '', 0).content = raw;
+    state.pos = end + 1;
+    return true;
+  });
+  md.renderer.rules.editor_reference = (tokens, idx) => sourceInline(tokens[idx].content);
+
+  // Capture authored inline HTML before task lists generate their checkbox markup.
+  md.core.ruler.before('github-task-lists', 'editor_inline_source', (state) => {
+    for (const block of state.tokens) {
+      for (const child of block.children || []) {
+        if (child.type === 'html_inline') {
+          child.type = 'editor_inline_source';
+        } else if (child.type === 'text_special' && child.info === 'escape') {
+          child.type = 'editor_inline_source';
+          child.content = child.markup;
+        }
+      }
+    }
+  });
+  md.renderer.rules.editor_inline_source = (tokens, idx) => sourceInline(tokens[idx].content);
 
   const defaultImage =
     md.renderer.rules.image ||
@@ -54,35 +121,9 @@ const editorMdParser = createEditorMarkdownParser();
 function normalizeTaskListsForTipTap(html: string): string {
   const doc = new DOMParser().parseFromString(html, 'text/html');
 
-  // Split mixed lists (containing both plain <li> and li.task-list-item) into contiguous
-  // plain <ul> and task <ul data-type="taskList"> segments so TipTap never adds fake checkboxes.
-  Array.from(doc.querySelectorAll('ul.contains-task-list')).forEach((ul) => {
-    const directItems = Array.from(ul.children).filter((child) => child.tagName === 'LI');
-    const hasTask = directItems.some((li) => li.classList.contains('task-list-item'));
-    const hasPlain = directItems.some((li) => !li.classList.contains('task-list-item'));
-
-    if (hasTask && hasPlain && ul.parentNode) {
-      let currentList: HTMLUListElement | null = null;
-      let currentIsTask: boolean | null = null;
-
-      for (const li of directItems) {
-        const isTask = li.classList.contains('task-list-item');
-        if (!currentList || currentIsTask !== isTask) {
-          currentList = doc.createElement('ul');
-          if (isTask) {
-            currentList.setAttribute('data-type', 'taskList');
-          }
-          ul.parentNode.insertBefore(currentList, ul);
-          currentIsTask = isTask;
-        }
-        currentList.appendChild(li);
-      }
-      ul.remove();
-    } else if (hasTask) {
-      ul.setAttribute('data-type', 'taskList');
-      ul.removeAttribute('class');
-    } else {
-      ul.removeAttribute('class');
+  doc.querySelectorAll('ul.contains-task-list').forEach((list) => {
+    if (Array.from(list.children).every((li) => li.classList.contains('task-list-item'))) {
+      list.setAttribute('data-type', 'taskList');
     }
   });
 
@@ -111,6 +152,9 @@ function normalizeTaskListsForTipTap(html: string): string {
     li.removeAttribute('class');
   });
 
+  if (doc.body.lastElementChild && doc.body.lastElementChild.tagName !== 'P') {
+    doc.body.appendChild(doc.createElement('p'));
+  }
   return doc.body.innerHTML;
 }
 
@@ -128,6 +172,15 @@ export function markdownToEditorHtml(source: string, dirPath: string | null = nu
   });
 }
 
+function listItemPrefix(item: Element): string {
+  const list = item.parentElement;
+  if (!list || list.tagName !== 'OL') return '- ';
+  const start = Number(list.getAttribute('start') || 1);
+  const index = Array.from(list.children).indexOf(item);
+  const delimiter = list.getAttribute('data-delimiter') === ')' ? ')' : '.';
+  return String(start + index) + delimiter + ' ';
+}
+
 function createMarkdownSerializer(): TurndownService {
   const td = new TurndownService({
     headingStyle: 'atx',
@@ -138,13 +191,23 @@ function createMarkdownSerializer(): TurndownService {
     emDelimiter: '*',
     strongDelimiter: '**',
     linkStyle: 'inlined',
+    preformattedCode: true,
   });
 
-  // Keep normal prose, Chinese text, LaTeX backslashes (\pi, \frac), Windows paths,
-  // identifiers (foo_bar), alerts ([!NOTE]), and footnotes ([^1]) untouched.
-  td.escape = (str: string) => {
-    return str.replace(/^\s*(#{1,6}\s)/gm, '\\$1');
-  };
+  td.addRule('markdownSource', {
+    filter: (node) => node.hasAttribute('data-markdown-source'),
+    replacement: (_content, node) => {
+      const text = node.textContent || '';
+      return (node as Element).getAttribute('data-markdown-source') === 'block'
+        ? '\n\n' + text + '\n\n'
+        : text;
+    },
+  });
+
+  td.addRule('softBreak', {
+    filter: (node) => node.nodeName === 'BR' && node.getAttribute('data-markdown-break') === 'soft',
+    replacement: () => '\n',
+  });
 
   // Strikethrough
   td.addRule('strikethrough', {
@@ -217,11 +280,12 @@ function createMarkdownSerializer(): TurndownService {
     replacement: (content, node) => {
       const el = node as HTMLElement;
       const checked = el.getAttribute('data-checked') === 'true';
+      const prefix = listItemPrefix(el);
       const cleaned = content
         .replace(/^\n+/, '')
         .replace(/\n+$/, '')
-        .replace(/\n/gm, '\n  ');
-      return `- [${checked ? 'x' : ' '}] ${cleaned}\n`;
+        .replace(/\n/g, '\n' + ' '.repeat(prefix.length));
+      return `${prefix}[${checked ? 'x' : ' '}] ${cleaned}\n`;
     },
   });
 
@@ -232,18 +296,11 @@ function createMarkdownSerializer(): TurndownService {
       (node as HTMLElement).getAttribute('data-type') !== 'taskItem' &&
       !(node as HTMLElement).hasAttribute('data-checked'),
     replacement: (content, node) => {
+      const prefix = listItemPrefix(node as Element);
       const cleaned = content
         .replace(/^\n+/, '')
         .replace(/\n+$/, '')
-        .replace(/\n/gm, '\n  ');
-      const parent = node.parentNode as HTMLElement | null;
-      let prefix = '- ';
-      if (parent && parent.nodeName === 'OL') {
-        const start = Number(parent.getAttribute('start') || '1');
-        const siblings = Array.from(parent.children).filter((c) => c.nodeName === 'LI');
-        const index = siblings.indexOf(node as Element);
-        prefix = `${start + Math.max(0, index)}. `;
-      }
+        .replace(/\n/g, '\n' + ' '.repeat(prefix.length));
       return `${prefix}${cleaned}${node.nextSibling && !/\n$/.test(cleaned) ? '\n' : ''}`;
     },
   });
@@ -341,51 +398,10 @@ export function splitYamlFrontmatter(source: string): { frontmatter: string; bod
 }
 
 /**
- * Collapses runs of 3+ consecutive newlines into 2 newlines ONLY outside fenced code blocks,
- * preserving intentional blank lines inside Python triple-quoted strings, heredocs, etc.
- */
-function collapseBlankLinesOutsideFences(md: string): string {
-  const lines = md.replace(/\r\n/g, '\n').split('\n');
-  const out: string[] = [];
-  let fenceChar = '';
-  let fenceLen = 0;
-  let blankRun = 0;
-
-  for (const line of lines) {
-    const trimmed = line.trimStart();
-    if (!fenceChar) {
-      const openMatch = trimmed.match(/^(`{3,}|~{3,})/);
-      if (openMatch) {
-        fenceChar = openMatch[1][0];
-        fenceLen = openMatch[1].length;
-        blankRun = 0;
-        out.push(line);
-        continue;
-      }
-      if (line.trim() === '') {
-        blankRun += 1;
-        if (blankRun <= 1) out.push('');
-      } else {
-        blankRun = 0;
-        out.push(line);
-      }
-    } else {
-      out.push(line);
-      const closeMatch = trimmed.match(/^(`{3,}|~{3,})[ \t]*$/);
-      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
-        fenceChar = '';
-        fenceLen = 0;
-      }
-    }
-  }
-  return out.join('\n');
-}
-
-/**
  * Serializes TipTap's editor HTML cleanly back into standard GFM Markdown.
  */
 export function editorHtmlToMarkdown(html: string): string {
   const md = markdownSerializer.turndown(html);
-  const normalized = collapseBlankLinesOutsideFences(md).trimEnd();
+  const normalized = md.trimEnd();
   return normalized ? `${normalized}\n` : '';
 }

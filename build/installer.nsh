@@ -7,6 +7,7 @@
   Var ChkAssocTxt
   Var OptAssocMd
   Var OptAssocTxt
+  Var ExistingFolio
   Var FolioZhSidebarHandle
 
   ; Bilingual installer strings (1033 = English, 2052 = Simplified Chinese)
@@ -19,8 +20,8 @@
   LangString FOLIO_FINISH_TITLE 1033 "Folio Setup Complete"
   LangString FOLIO_FINISH_TITLE 2052 "Folio 安装完成"
 
-  LangString FOLIO_FINISH_TEXT 1033 "Folio has been installed on your computer.$\r$\n$\r$\nYou can now double-click any local .md file to read and edit in Folio, or launch it below."
-  LangString FOLIO_FINISH_TEXT 2052 "Folio 已成功安装到你的电脑。$\r$\n$\r$\n现在可以直接双击本地 .md 文档使用 Folio 阅读与编辑，或勾选下方选项立即启动。"
+  LangString FOLIO_FINISH_TEXT 1033 "Folio has been installed on your computer."
+  LangString FOLIO_FINISH_TEXT 2052 "Folio 已成功安装到你的电脑。"
 
   LangString FOLIO_FINISH_RUN 1033 "Launch Folio now"
   LangString FOLIO_FINISH_RUN 2052 "立即启动 Folio"
@@ -34,8 +35,8 @@
   LangString FOLIO_ASSOC_PROMPT 1033 "Select the file types you want to associate with Folio:"
   LangString FOLIO_ASSOC_PROMPT 2052 "请勾选需要关联的文件类型："
 
-  LangString FOLIO_ASSOC_MD 1033 "Associate Markdown files (.md / .markdown) with custom M bookmark icon"
-  LangString FOLIO_ASSOC_MD 2052 "关联 Markdown 文档（.md / .markdown），使用专属 M 书签图标"
+  LangString FOLIO_ASSOC_MD 1033 "Associate Markdown files (.md, .markdown, .mdown, .mkd, .mdx)"
+  LangString FOLIO_ASSOC_MD 2052 "关联 Markdown 文档（.md、.markdown、.mdown、.mkd、.mdx）"
 
   LangString FOLIO_ASSOC_TXT 1033 "Associate Plain Text files (.txt) with custom T bookmark icon"
   LangString FOLIO_ASSOC_TXT 2052 "关联纯文本文档（.txt），使用专属 T 书签图标"
@@ -60,6 +61,17 @@
   !ifndef BUILD_UNINSTALLER
     StrCpy $OptAssocMd "1"
     StrCpy $OptAssocTxt "0"
+    ReadRegStr $ExistingFolio HKCU "Software\Folio\Capabilities" "ApplicationName"
+    ${If} $ExistingFolio == "Folio"
+      ReadRegStr $0 HKCU "Software\Folio\Capabilities\FileAssociations" ".md"
+      ${If} $0 != "Folio.Markdown"
+        StrCpy $OptAssocMd "0"
+      ${EndIf}
+      ReadRegStr $0 HKCU "Software\Folio\Capabilities\FileAssociations" ".txt"
+      ${If} $0 == "Folio.Text"
+        StrCpy $OptAssocTxt "1"
+      ${EndIf}
+    ${EndIf}
     StrCpy $FolioZhSidebarHandle "0"
     InitPluginsDir
     File "/oname=$PLUGINSDIR\sidebar-zh.bmp" "${BUILD_RESOURCES_DIR}\installerSidebar-zh.bmp"
@@ -163,20 +175,69 @@
   !endif
 !macroend
 
+!macro forMarkdownExtensions ACTION PROGID
+  !insertmacro ${ACTION} ".md" "${PROGID}"
+  !insertmacro ${ACTION} ".markdown" "${PROGID}"
+  !insertmacro ${ACTION} ".mdown" "${PROGID}"
+  !insertmacro ${ACTION} ".mkd" "${PROGID}"
+  !insertmacro ${ACTION} ".mdx" "${PROGID}"
+!macroend
+
+!macro registerAssociation EXT PROGID
+  WriteRegStr HKCU "Software\Classes\Applications\Folio.exe\SupportedTypes" "${EXT}" ""
+  WriteRegStr HKCU "Software\Classes\${EXT}\OpenWithProgids" "${PROGID}" ""
+  WriteRegStr HKCU "Software\Folio\Capabilities\FileAssociations" "${EXT}" "${PROGID}"
+  !if "${PROGID}" == "Folio.Markdown"
+    ReadRegStr $0 HKCU "Software\Classes\${EXT}" ""
+    ${If} $0 == ""
+      WriteRegStr HKCU "Software\Classes\${EXT}" "" "${PROGID}"
+    ${EndIf}
+  !endif
+!macroend
+
+!macro removeAssociation EXT PROGID
+  DeleteRegValue HKCU "Software\Classes\Applications\Folio.exe\SupportedTypes" "${EXT}"
+  DeleteRegValue HKCU "Software\Classes\${EXT}\OpenWithProgids" "${PROGID}"
+  DeleteRegValue HKCU "Software\Folio\Capabilities\FileAssociations" "${EXT}"
+  ReadRegStr $0 HKCU "Software\Classes\${EXT}" ""
+  ${If} $0 == "${PROGID}"
+    ReadRegStr $1 HKCU "Software\Folio\AssociationDefaults" "${EXT}"
+    ${If} $1 == ""
+      DeleteRegValue HKCU "Software\Classes\${EXT}" ""
+    ${Else}
+      WriteRegStr HKCU "Software\Classes\${EXT}" "" "$1"
+    ${EndIf}
+  ${EndIf}
+  DeleteRegValue HKCU "Software\Folio\AssociationDefaults" "${EXT}"
+  DeleteRegKey /ifempty HKCU "Software\Folio\AssociationDefaults"
+!macroend
+
+!macro clearOrphanedAssociation EXT PROGID
+  ReadRegStr $0 HKCU "Software\Classes\${EXT}" ""
+  ${If} $0 == "${PROGID}"
+    ClearErrors
+    EnumRegKey $1 HKCR "${PROGID}" 0
+    ${If} ${Errors}
+      DeleteRegValue HKCU "Software\Classes\${EXT}" ""
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro customInstall
   ; Register application entry for Open With
   WriteRegStr HKCU "Software\Classes\Applications\Folio.exe" "FriendlyAppName" "Folio"
   WriteRegStr HKCU "Software\Classes\Applications\Folio.exe\DefaultIcon" "" '"$INSTDIR\Folio.exe",0'
   WriteRegStr HKCU "Software\Classes\Applications\Folio.exe\shell\open\command" "" '"$INSTDIR\Folio.exe" "%1"'
-  WriteRegStr HKCU "Software\Classes\Applications\Folio.exe\SupportedTypes" ".md" ""
-  WriteRegStr HKCU "Software\Classes\Applications\Folio.exe\SupportedTypes" ".markdown" ""
-  WriteRegStr HKCU "Software\Classes\Applications\Folio.exe\SupportedTypes" ".txt" ""
 
   WriteRegStr HKCU "Software\Folio\Capabilities" "ApplicationName" "Folio"
   WriteRegStr HKCU "Software\Folio\Capabilities" "ApplicationDescription" "$(FOLIO_APP_DESC)"
   WriteRegStr HKCU "Software\RegisteredApplications" "Folio" "Software\Folio\Capabilities"
 
-  ; Optional: Markdown (.md / .markdown) with M icon
+  ${If} $ExistingFolio == "Folio"
+    !insertmacro forMarkdownExtensions clearOrphanedAssociation "Markdown Document"
+    !insertmacro clearOrphanedAssociation ".txt" "Text Document"
+  ${EndIf}
+
   ${If} $OptAssocMd == "1"
     WriteRegStr HKCU "Software\Classes\Folio.Markdown" "" "$(FOLIO_MD_DESC)"
     WriteRegStr HKCU "Software\Classes\Folio.Markdown\DefaultIcon" "" '"$INSTDIR\resources\md-file.ico",0'
@@ -184,18 +245,10 @@
     WriteRegStr HKCU "Software\Classes\Folio.Markdown\shell\open" "Icon" '"$INSTDIR\Folio.exe",0'
     WriteRegStr HKCU "Software\Classes\Folio.Markdown\shell\open\command" "" '"$INSTDIR\Folio.exe" "%1"'
 
-    WriteRegStr HKCU "Software\Classes\.md" "" "Folio.Markdown"
-    WriteRegStr HKCU "Software\Classes\.md" "PerceivedType" "text"
-    WriteRegStr HKCU "Software\Classes\.md" "Content Type" "text/markdown"
-    WriteRegStr HKCU "Software\Classes\.md\OpenWithProgids" "Folio.Markdown" ""
-
-    WriteRegStr HKCU "Software\Classes\.markdown" "" "Folio.Markdown"
-    WriteRegStr HKCU "Software\Classes\.markdown" "PerceivedType" "text"
-    WriteRegStr HKCU "Software\Classes\.markdown" "Content Type" "text/markdown"
-    WriteRegStr HKCU "Software\Classes\.markdown\OpenWithProgids" "Folio.Markdown" ""
-
-    WriteRegStr HKCU "Software\Folio\Capabilities\FileAssociations" ".md" "Folio.Markdown"
-    WriteRegStr HKCU "Software\Folio\Capabilities\FileAssociations" ".markdown" "Folio.Markdown"
+    !insertmacro forMarkdownExtensions registerAssociation "Folio.Markdown"
+  ${Else}
+    !insertmacro forMarkdownExtensions removeAssociation "Folio.Markdown"
+    DeleteRegKey HKCU "Software\Classes\Folio.Markdown"
   ${EndIf}
 
   ; Optional: Plain Text (.txt) with T icon
@@ -206,32 +259,26 @@
     WriteRegStr HKCU "Software\Classes\Folio.Text\shell\open" "Icon" '"$INSTDIR\Folio.exe",0'
     WriteRegStr HKCU "Software\Classes\Folio.Text\shell\open\command" "" '"$INSTDIR\Folio.exe" "%1"'
 
-    WriteRegStr HKCU "Software\Classes\.txt\OpenWithProgids" "Folio.Text" ""
-    WriteRegStr HKCU "Software\Folio\Capabilities\FileAssociations" ".txt" "Folio.Text"
+    !insertmacro registerAssociation ".txt" "Folio.Text"
+  ${Else}
+    !insertmacro removeAssociation ".txt" "Folio.Text"
+    DeleteRegKey HKCU "Software\Classes\Folio.Text"
   ${EndIf}
 
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 !macroend
 
 !macro customUnInstall
-  DeleteRegKey HKCU "Software\Classes\Folio.Markdown"
-  DeleteRegKey HKCU "Software\Classes\Folio.Text"
-  DeleteRegKey HKCU "Software\Classes\Applications\Folio.exe"
-  DeleteRegKey HKCU "Software\Folio"
-  DeleteRegValue HKCU "Software\RegisteredApplications" "Folio"
-  DeleteRegValue HKCU "Software\Classes\.md\OpenWithProgids" "Folio.Markdown"
-  DeleteRegValue HKCU "Software\Classes\.markdown\OpenWithProgids" "Folio.Markdown"
-  DeleteRegValue HKCU "Software\Classes\.txt\OpenWithProgids" "Folio.Text"
+  ${IfNot} ${isUpdated}
+    !insertmacro forMarkdownExtensions removeAssociation "Folio.Markdown"
+    !insertmacro removeAssociation ".txt" "Folio.Text"
+    DeleteRegKey HKCU "Software\Classes\Folio.Markdown"
+    DeleteRegKey HKCU "Software\Classes\Folio.Text"
+    DeleteRegKey HKCU "Software\Classes\Applications\Folio.exe"
+    DeleteRegKey HKCU "Software\Folio\Capabilities"
+    DeleteRegKey /ifempty HKCU "Software\Folio"
+    DeleteRegValue HKCU "Software\RegisteredApplications" "Folio"
 
-  ReadRegStr $0 HKCU "Software\Classes\.md" ""
-  ${If} $0 == "Folio.Markdown"
-    DeleteRegValue HKCU "Software\Classes\.md" ""
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
   ${EndIf}
-
-  ReadRegStr $0 HKCU "Software\Classes\.markdown" ""
-  ${If} $0 == "Folio.Markdown"
-    DeleteRegValue HKCU "Software\Classes\.markdown" ""
-  ${EndIf}
-
-  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 !macroend

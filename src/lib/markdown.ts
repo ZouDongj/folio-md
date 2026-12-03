@@ -72,13 +72,25 @@ export function resolveLocalPath(baseDir: string, relPath: string): string {
   return baseParts.join('/');
 }
 
+function resolveDocumentImages(root: ParentNode, dirPath: string): void {
+  for (const image of root.querySelectorAll('img[src]')) {
+    const src = image.getAttribute('src')!.trim();
+    if (!src) continue;
+    const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(src);
+    const hasDrive = /^[a-z]:(?:[/\\]|%5c)/i.test(src);
+    if (hasScheme && !hasDrive) continue;
+
+    image.setAttribute('src', `folio-file://local?path=${encodeURIComponent(resolveLocalPath(dirPath, src))}`);
+  }
+}
+
 /**
  * Custom KaTeX math plugin for markdown-it:
  * Supports $$...$$, \[...\], $...$, and \(...\)
  */
-function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
+export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
   // Inline math: $...$ and \(...\)
-  md.inline.ruler.after('escape', 'math_inline', (state, silent) => {
+  md.inline.ruler.before('escape', 'math_inline', (state, silent) => {
     const start = state.pos;
     const src = state.src;
     const max = state.posMax;
@@ -86,10 +98,11 @@ function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
     // \( ... \)
     if (src.charCodeAt(start) === 0x5c && src.charCodeAt(start + 1) === 0x28) {
       const end = src.indexOf('\\)', start + 2);
-      if (end !== -1 && end > start + 2) {
+      if (end > start + 2 && end + 2 <= max) {
         if (!silent) {
           const token = state.push('math_inline', 'math', 0);
           token.content = src.slice(start + 2, end).trim();
+          token.markup = src.slice(start, end + 2);
         }
         state.pos = end + 2;
         return true;
@@ -132,6 +145,7 @@ function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
     if (!silent) {
       const token = state.push('math_inline', 'math', 0);
       token.content = src.slice(start + 1, found);
+      token.markup = src.slice(start, found + 1);
     }
     state.pos = found + 1;
     return true;
@@ -166,6 +180,7 @@ function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
       const token = state.push('math_block', 'math', 0);
       token.block = true;
       token.content = content;
+      token.markup = state.getLines(startLine, startLine + 1, state.blkIndent, false);
       token.map = [startLine, startLine + 1];
       state.line = startLine + 1;
       return true;
@@ -196,6 +211,7 @@ function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
     const token = state.push('math_block', 'math', 0);
     token.block = true;
     token.content = lines.join('\n').trim();
+    token.markup = state.getLines(startLine, nextLine + 1, state.blkIndent, false);
     token.map = [startLine, nextLine + 1];
     state.line = nextLine + 1;
     return true;
@@ -267,7 +283,6 @@ interface RenderEnv {
   [key: symbol]: unknown;
   toc: TocItem[];
   slugCounter: Map<string, number>;
-  dirPath: string | null;
   language: Language;
 }
 
@@ -283,28 +298,44 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
   md.use(taskLists, { enabled: true, label: false });
   md.use(footnote);
 
+  md.core.ruler.after('github-task-lists', 'task_source_line', (state) => {
+    for (let i = 2; i < state.tokens.length; i++) {
+      const inline = state.tokens[i];
+      const item = state.tokens[i - 2];
+      if (inline.type !== 'inline' || !inline.map || item.type !== 'list_item_open') continue;
+      if (!String(item.attrGet('class') || '').split(' ').includes('task-list-item')) continue;
+      const checkbox = inline.children![0];
+      checkbox.content = checkbox.content.replace('<input ', `<input data-task-line="${inline.map[0]}" `);
+    }
+  });
+
   // Heading IDs + TOC extraction
   const defaultHeadingOpen =
     md.renderer.rules.heading_open ||
     ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
 
   md.renderer.rules.heading_open = (tokens, idx, options, env, self) => {
-    const renderEnv = env as RenderEnv | undefined;
+    const renderEnv = env as RenderEnv;
     const token = tokens[idx];
     const level = Number(token.tag.slice(1));
     const inlineToken = tokens[idx + 1];
     const rawText = inlineToken ? inlineToken.content.replace(/[*_`~[\]()]/g, '').trim() : '';
 
     const baseSlug = slugifyHeading(rawText);
-    const count = renderEnv?.slugCounter.get(baseSlug) || 0;
-    renderEnv?.slugCounter.set(baseSlug, count + 1);
-    const id = count === 0 ? baseSlug : `${baseSlug}-${count + 1}`;
+    const slugs = renderEnv.slugCounter;
+    let suffix = slugs.get(baseSlug) || 0;
+    let id = baseSlug;
+    while (slugs.has(id)) {
+      id = `${baseSlug}-${++suffix}`;
+    }
+    slugs.set(baseSlug, Math.max(1, suffix));
+    slugs.set(id, 1);
 
     token.attrSet('id', id);
     const line =
       Array.isArray(token.map) && typeof token.map[0] === 'number' ? token.map[0] : undefined;
     if (level >= 1 && level <= 4 && rawText) {
-      renderEnv?.toc.push({ id, text: rawText, level, line });
+      renderEnv.toc.push({ id, text: rawText, level, line });
     }
     return defaultHeadingOpen(tokens, idx, options, env, self);
   };
@@ -360,27 +391,6 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
   md.renderer.rules.table_open = () => '<div class="table-scroll"><table>';
   md.renderer.rules.table_close = () => '</table></div>';
 
-  // Resolve relative local images via folio-file://
-  const defaultImage =
-    md.renderer.rules.image ||
-    ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
-
-  md.renderer.rules.image = (tokens, idx, options, env, self) => {
-    const renderEnv = env as RenderEnv | undefined;
-    const token = tokens[idx];
-    const rawSrc = token.attrGet('src');
-    const src = rawSrc != null ? String(rawSrc) : null;
-    if (
-      src &&
-      renderEnv?.dirPath &&
-      !/^(https?:|data:|blob:|folio-file:|file:)/i.test(src)
-    ) {
-      const abs = resolveLocalPath(renderEnv.dirPath, src);
-      token.attrSet('src', `folio-file://local?path=${encodeURIComponent(abs)}`);
-    }
-    return defaultImage(tokens, idx, options, env, self);
-  };
-
   return md;
 }
 
@@ -394,27 +404,21 @@ export function renderMarkdown(
   const env: RenderEnv = {
     toc: [],
     slugCounter: new Map<string, number>(),
-    dirPath,
     language,
   };
 
-  // Track task list item indices and normalize checkbox attributes cleanly
-  let taskIndex = 0;
   const rawRendered = mdEngine.render(source, env);
   const toc = env.toc;
-  const withTaskIdx = rawRendered.replace(
-    /<input class="task-list-item-checkbox"([^>]*)>/g,
-    (_m, attrs: string) => {
-      const isChecked = /\bchecked\b/i.test(attrs);
-      return `<input type="checkbox" class="task-list-item-checkbox" data-task-index="${taskIndex++}" data-checked="${
-        isChecked ? 'true' : 'false'
-      }"${isChecked ? ' checked' : ''}>`;
-    }
-  );
+  const withAlerts = transformAlerts(rawRendered, language);
+  let content: string | DocumentFragment = withAlerts;
+  if (dirPath && /<img\b/i.test(withAlerts)) {
+    const template = document.createElement('template');
+    template.innerHTML = withAlerts;
+    resolveDocumentImages(template.content, dirPath);
+    content = template.content;
+  }
 
-  const withAlerts = transformAlerts(withTaskIdx, language);
-
-  const sanitized = DOMPurify.sanitize(withAlerts, {
+  const sanitized = DOMPurify.sanitize(content, {
     ADD_TAGS: [
       'math',
       'semantics',
@@ -440,8 +444,7 @@ export function renderMarkdown(
       'target',
       'data-copy-b64',
       'data-mermaid-b64',
-      'data-task-index',
-      'data-checked',
+      'data-task-line',
       'checked',
       'type',
       'disabled',

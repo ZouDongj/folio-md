@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { FileUp, Plus, X } from 'lucide-react';
 import { getMessages, resolveInitialLanguage } from '../lib/i18n';
+import { cssFontFamily } from '../lib/fonts';
 import { clearAllTabEditorCaches, flushActiveRichEditor } from '../lib/editorCacheBridge';
 import { renderMarkdown } from '../lib/markdown';
 import { getWelcomeMarkdown } from '../lib/welcomeDoc';
@@ -22,6 +23,7 @@ const UPDATE_RETRY_COOLDOWN = 5 * 60 * 1000;
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'claude-light',
   fontStyle: 'editorial',
+  customFontFamily: '',
   fontSize: 16,
   contentWidth: 'comfortable',
   language: 'en',
@@ -85,70 +87,12 @@ const TEXT_DOC_EXTENSIONS = new Set([
   '.conf',
 ]);
 
-function toggleNthTaskInMarkdown(source: string, targetIndex: number): string {
+function toggleTaskAtLine(source: string, line: number): string {
   const lines = source.split('\n');
-  let fenceChar = '';
-  let fenceLen = 0;
-  let inIndentedCode = false;
-  let prevWasBlankOrStart = true;
-  let prevWasListItem = false;
-  let taskIdx = 0;
-
-  for (let i = 0; i < lines.length; i++) {
-    const rawLine = lines[i];
-    const withoutQuote = rawLine.replace(/^(?:\s*>\s*)+/, '');
-    const trimmed = withoutQuote.trimStart();
-
-    if (!inIndentedCode) {
-      if (!fenceChar) {
-        const openFence = withoutQuote.match(/^[ ]{0,3}(`{3,}|~{3,})/);
-        if (openFence) {
-          fenceChar = openFence[1][0];
-          fenceLen = openFence[1].length;
-          prevWasBlankOrStart = false;
-          prevWasListItem = false;
-          continue;
-        }
-      } else {
-        const closeFence = withoutQuote.match(/^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/);
-        if (closeFence && closeFence[1][0] === fenceChar && closeFence[1].length >= fenceLen) {
-          fenceChar = '';
-          fenceLen = 0;
-        }
-        continue;
-      }
-    }
-
-    if (trimmed === '') {
-      prevWasBlankOrStart = true;
-      continue;
-    }
-
-    const isIndented4 = /^(?: {4}|\t)/.test(withoutQuote);
-    if (inIndentedCode) {
-      if (isIndented4) continue;
-      inIndentedCode = false;
-    } else if (isIndented4 && prevWasBlankOrStart && !prevWasListItem) {
-      inIndentedCode = true;
-      continue;
-    }
-
-    const match = rawLine.match(/^((?:\s*>\s*)*\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\]\s+.*)$/);
-    if (match) {
-      if (taskIdx === targetIndex) {
-        const nextMark = match[2] === ' ' ? 'x' : ' ';
-        lines[i] = `${match[1]}${nextMark}${match[3]}`;
-        break;
-      }
-      taskIdx++;
-      prevWasListItem = true;
-      prevWasBlankOrStart = false;
-      continue;
-    }
-
-    prevWasListItem = /^[ ]{0,3}(?:[-*+]|\d+\.)\s+/.test(withoutQuote);
-    prevWasBlankOrStart = false;
-  }
+  if (!Object.hasOwn(lines, line)) return source;
+  lines[line] = lines[line].replace(/\[([ xX])\]/, (_marker, state: string) =>
+    state === ' ' ? '[x]' : '[ ]'
+  );
   return lines.join('\n');
 }
 
@@ -180,7 +124,7 @@ export const App: React.FC = () => {
   const isMac = appPlatform === 'darwin';
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
   const msg = useMemo(() => getMessages(settings.language), [settings.language]);
-  const [tabs, setTabs] = useState<DocTab[]>(() => {
+  const [tabs, setTabState] = useState<DocTab[]>(() => {
     const initialLang = settings.language;
     const initialMsg = getMessages(initialLang);
     if (typeof window !== 'undefined' && window.folioAPI) {
@@ -289,7 +233,23 @@ export const App: React.FC = () => {
   const previewArticleRef = useRef<HTMLElement>(null);
   const dragCounterRef = useRef(0);
   const tabsRef = useRef<DocTab[]>(tabs);
-  tabsRef.current = tabs;
+  const setTabs = useCallback((update: (current: DocTab[]) => DocTab[]) => {
+    const next = update(tabsRef.current);
+    tabsRef.current = next;
+    setTabState(next);
+  }, []);
+  const previousTabsRef = useRef(tabs);
+  useEffect(() => {
+    const openIds = new Set(tabs.map((tab) => tab.id));
+    for (const { id: tabId } of previousTabsRef.current) {
+      if (!openIds.has(tabId)) {
+        clearAllTabEditorCaches(tabId);
+        clearSourceEditorTabState(tabId);
+      }
+    }
+    previousTabsRef.current = tabs;
+  }, [tabs]);
+  const saveQueue = useRef(Promise.resolve());
   const closingInProgressRef = useRef(false);
 
   const activeTab = useMemo(
@@ -363,7 +323,6 @@ export const App: React.FC = () => {
   useEffect(() => {
     const root = document.documentElement;
     root.setAttribute('data-theme', settings.theme);
-    root.setAttribute('data-font', settings.fontStyle);
     root.setAttribute('data-width', settings.contentWidth);
     root.setAttribute('data-platform', appPlatform);
     root.lang = settings.language;
@@ -371,7 +330,17 @@ export const App: React.FC = () => {
     const overlay = THEME_OVERLAY_COLORS[settings.theme];
     window.folioAPI?.setThemeOverlay(overlay.color, overlay.symbol);
     window.folioAPI?.setLanguage?.(settings.language);
-  }, [settings.theme, settings.fontStyle, settings.contentWidth, settings.language, appPlatform]);
+  }, [settings.theme, settings.contentWidth, settings.language, appPlatform]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.font = settings.fontStyle;
+    if (settings.fontStyle === 'custom' && settings.customFontFamily) {
+      root.style.setProperty('--custom-font-family', cssFontFamily(settings.customFontFamily));
+    } else {
+      root.style.removeProperty('--custom-font-family');
+    }
+  }, [settings.fontStyle, settings.customFontFamily]);
 
   // Keep unmodified welcome guide synced with active UI language
   useEffect(() => {
@@ -703,14 +672,13 @@ export const App: React.FC = () => {
   const handleCloseTab = useCallback(
     (tabId: string, e?: React.MouseEvent) => {
       e?.stopPropagation();
-      const target = tabs.find((t) => t.id === tabId);
-      if (target && target.content !== target.savedContent) {
+      flushActiveRichEditor();
+      const target = tabsRef.current.find((t) => t.id === tabId);
+      if (!target) return;
+      if (target.content !== target.savedContent) {
         const ok = window.confirm(msg.toasts.confirmCloseUnsaved(target.title));
         if (!ok) return;
       }
-
-      clearAllTabEditorCaches(tabId);
-      clearSourceEditorTabState(tabId);
 
       setTabs((prev) => {
         if (prev.length <= 1) {
@@ -736,16 +704,20 @@ export const App: React.FC = () => {
         return next;
       });
     },
-    [tabs, activeTabId, settings.language, msg]
+    [activeTabId, settings.language, msg, setTabs]
   );
 
-  const handleContentChange = useCallback(
-    (nextContent: string) => {
+  const changeTabContent = useCallback(
+    (tabId: string, nextContent: string) => {
       setTabs((prev) =>
-        prev.map((t) => (t.id === activeTab.id ? { ...t, content: nextContent } : t))
+        prev.map((t) => (t.id === tabId ? { ...t, content: nextContent } : t))
       );
     },
-    [activeTab.id]
+    [setTabs]
+  );
+  const handleContentChange = useCallback(
+    (content: string) => changeTabContent(activeTab.id, content),
+    [activeTab.id, changeTabContent]
   );
 
   const confirmOverwrite = useCallback(
@@ -759,18 +731,12 @@ export const App: React.FC = () => {
   );
 
   const saveTabAs = useCallback(
-    async (targetTab: DocTab, contentOverride?: string): Promise<boolean> => {
+    async (targetTab: DocTab): Promise<boolean> => {
       if (!window.folioAPI) return false;
-      const flushed =
-        contentOverride ??
-        (targetTab.id === activeTabId ? (flushActiveRichEditor() ?? targetTab.content) : targetTab.content);
       const defaultName = targetTab.title.endsWith('.md')
         ? targetTab.title
         : `${targetTab.title}.md`;
-      const res = await window.folioAPI.saveAsDialog(defaultName, flushed, {
-        lineEnding: targetTab.lineEnding || '\n',
-        hasBom: Boolean(targetTab.hasBom),
-      });
+      const res = await window.folioAPI.saveAsDialog(defaultName);
       if (res.canceled) return false;
       if (!res.ok || !res.filePath) {
         pushToast(res.error || msg.toasts.saveFailed, true);
@@ -778,18 +744,41 @@ export const App: React.FC = () => {
       }
 
       const savedKey = normalizePathKey(res.filePath);
+      const isDestination = (t: DocTab) =>
+        t.id !== targetTab.id && normalizePathKey(t.filePath) === savedKey;
+      flushActiveRichEditor();
+      if (!tabsRef.current.some((t) => t.id === targetTab.id)) return false;
+      const destination = tabsRef.current.find(isDestination);
+      if (destination && destination.content !== destination.savedContent) {
+        pushToast(msg.toasts.saveAsTargetDirty(destination.title), true);
+        return false;
+      }
+      const written = await window.folioAPI.writeFile(res.filePath, targetTab.content, {
+        lineEnding: targetTab.lineEnding,
+        hasBom: targetTab.hasBom,
+      });
+      if (!written.ok) {
+        pushToast(written.error || msg.toasts.saveFailed, true);
+        return false;
+      }
+      flushActiveRichEditor();
       setTabs((prev) => {
-        // Deduplicate if Save As overwrote a file already open in another tab
-        const duplicateIds = prev
-          .filter((t) => t.id !== targetTab.id && t.filePath && normalizePathKey(t.filePath) === savedKey)
-          .map((t) => t.id);
-        duplicateIds.forEach((dupId) => {
-          clearAllTabEditorCaches(dupId);
-          clearSourceEditorTabState(dupId);
-        });
-        const dupSet = new Set(duplicateIds);
+        const other = prev.find(isDestination);
+        if (other && (other.content !== other.savedContent || !prev.some((t) => t.id === targetTab.id))) {
+          // Keep the destination's live draft if it changed while the write was pending.
+          return prev.map((t) => t.id === other.id ? {
+            ...t,
+            content: t.content === t.savedContent ? targetTab.content : t.content,
+            savedContent: targetTab.content,
+            mtimeMs: written.mtimeMs,
+            sourceEncoding: 'utf-8',
+            lineEnding: targetTab.lineEnding,
+            hasBom: targetTab.hasBom,
+          } : t);
+        }
+        if (other) setActiveTabId((id) => id === other.id ? targetTab.id : id);
         return prev
-          .filter((t) => !dupSet.has(t.id))
+          .filter((t) => !isDestination(t))
           .map((t) =>
             t.id === targetTab.id
               ? {
@@ -797,9 +786,8 @@ export const App: React.FC = () => {
                   title: res.name || t.title,
                   filePath: res.filePath!,
                   dirPath: res.dir || null,
-                  content: flushed,
-                  savedContent: flushed,
-                  mtimeMs: res.mtimeMs,
+                  savedContent: targetTab.content,
+                  mtimeMs: written.mtimeMs,
                   sourceEncoding: 'utf-8',
                   encodingBannerDismissed: false,
                   isWelcome: false,
@@ -814,25 +802,18 @@ export const App: React.FC = () => {
       pushToast(msg.toasts.savedFile(res.name || defaultName));
       return true;
     },
-    [activeTabId, recordRecentFile, pushToast, msg]
+    [setTabs, recordRecentFile, pushToast, msg]
   );
 
   const saveTab = useCallback(
-    async (targetTab: DocTab): Promise<boolean> => {
+    async (snapshot: DocTab): Promise<boolean> => {
       if (!window.folioAPI) return false;
-      const latestContent =
-        targetTab.id === activeTabId ? (flushActiveRichEditor() ?? targetTab.content) : targetTab.content;
-      const effectiveTab: DocTab =
-        latestContent !== targetTab.content ? { ...targetTab, content: latestContent } : targetTab;
-
-      if (!effectiveTab.filePath) {
-        return saveTabAs(effectiveTab, latestContent);
-      }
+      if (!snapshot.filePath) return saveTabAs(snapshot);
 
       // Never rewrite an unchanged file on disk (protects legacy/GBK files and avoids needless disk writes)
       if (
-        effectiveTab.content === effectiveTab.savedContent &&
-        (effectiveTab.externalConflict === null || effectiveTab.externalConflict === undefined)
+        snapshot.content === snapshot.savedContent &&
+        (snapshot.externalConflict === null || snapshot.externalConflict === undefined)
       ) {
         return true;
       }
@@ -840,20 +821,20 @@ export const App: React.FC = () => {
       const promptEncodingDecision = async (enc: DocTab['sourceEncoding']): Promise<'utf8' | 'save-as' | 'cancel'> => {
         const encodingLabel = enc || 'unknown';
         if (window.folioAPI?.confirmEncodingSave) {
-          return window.folioAPI.confirmEncodingSave(effectiveTab.title, encodingLabel);
+          return window.folioAPI.confirmEncodingSave(snapshot.title, encodingLabel);
         }
-        return window.confirm(msg.encoding.confirmConvert(effectiveTab.title, encodingLabel))
+        return window.confirm(msg.encoding.confirmConvert(snapshot.title, encodingLabel))
           ? 'utf8'
           : 'cancel';
       };
 
       // If this file was decoded from a legacy non-UTF-8 encoding (e.g. GBK/UTF-16), confirm before converting to UTF-8
       let encodingConfirmed = false;
-      if (effectiveTab.sourceEncoding && effectiveTab.sourceEncoding !== 'utf-8') {
-        const encChoice = await promptEncodingDecision(effectiveTab.sourceEncoding);
+      if (snapshot.sourceEncoding && snapshot.sourceEncoding !== 'utf-8') {
+        const encChoice = await promptEncodingDecision(snapshot.sourceEncoding);
         if (encChoice === 'cancel') return false;
         if (encChoice === 'save-as') {
-          return saveTabAs(effectiveTab, latestContent);
+          return saveTabAs(snapshot);
         }
         encodingConfirmed = true;
       }
@@ -862,21 +843,21 @@ export const App: React.FC = () => {
       let confirmedDiskContent: string | undefined;
       let confirmedDiskEncoding: DocTab['sourceEncoding'];
 
-      if (effectiveTab.externalConflict !== null && effectiveTab.externalConflict !== undefined) {
-        const ok = await confirmOverwrite(effectiveTab.title);
+      if (snapshot.externalConflict !== null && snapshot.externalConflict !== undefined) {
+        const ok = await confirmOverwrite(snapshot.title);
         if (!ok) return false;
         forceWrite = true;
-        confirmedDiskContent = effectiveTab.externalConflict;
-        confirmedDiskEncoding = effectiveTab.externalConflictEncoding ?? undefined;
+        confirmedDiskContent = snapshot.externalConflict;
+        confirmedDiskEncoding = snapshot.externalConflictEncoding ?? undefined;
       }
 
       const writePayload = () =>
-        window.folioAPI!.writeFile(effectiveTab.filePath!, effectiveTab.content, {
-          lineEnding: effectiveTab.lineEnding || '\n',
-          hasBom: Boolean(effectiveTab.hasBom),
-          expectedMtimeMs: effectiveTab.mtimeMs,
-          expectedSavedContent: effectiveTab.savedContent,
-          expectedEncoding: encodingConfirmed ? undefined : effectiveTab.sourceEncoding,
+        window.folioAPI!.writeFile(snapshot.filePath!, snapshot.content, {
+          lineEnding: snapshot.lineEnding || '\n',
+          hasBom: Boolean(snapshot.hasBom),
+          expectedMtimeMs: snapshot.mtimeMs,
+          expectedSavedContent: snapshot.savedContent,
+          expectedEncoding: encodingConfirmed ? undefined : snapshot.sourceEncoding,
           expectedExists: true,
           confirmedDiskContent,
           confirmedDiskEncoding,
@@ -889,8 +870,8 @@ export const App: React.FC = () => {
       for (let attempt = 0; attempt < 3 && !res.ok; attempt++) {
         if (res.missingOnDisk) {
           const recreate = window.folioAPI.confirmMissingFile
-            ? await window.folioAPI.confirmMissingFile(effectiveTab.title)
-            : window.confirm(msg.conflict.confirmOverwrite(effectiveTab.title));
+            ? await window.folioAPI.confirmMissingFile(snapshot.title)
+            : window.confirm(msg.conflict.confirmOverwrite(snapshot.title));
           if (!recreate) return false;
           forceWrite = true;
           confirmedDiskContent = undefined;
@@ -903,7 +884,7 @@ export const App: React.FC = () => {
           const detectedEnc = res.diskEncoding;
           setTabs((prev) =>
             prev.map((t) =>
-              t.id === effectiveTab.id
+              t.id === snapshot.id
                 ? {
                     ...t,
                     sourceEncoding: detectedEnc,
@@ -915,7 +896,7 @@ export const App: React.FC = () => {
           const encChoice = await promptEncodingDecision(detectedEnc);
           if (encChoice === 'cancel') return false;
           if (encChoice === 'save-as') {
-            return saveTabAs(effectiveTab, latestContent);
+            return saveTabAs(snapshot);
           }
           encodingConfirmed = true;
           res = await writePayload();
@@ -925,7 +906,7 @@ export const App: React.FC = () => {
         if (res.conflict) {
           setTabs((prev) =>
             prev.map((t) =>
-              t.id === effectiveTab.id
+              t.id === snapshot.id
                 ? {
                     ...t,
                     externalConflict: res.diskContent ?? t.externalConflict,
@@ -935,7 +916,7 @@ export const App: React.FC = () => {
                 : t
             )
           );
-          const ok = await confirmOverwrite(effectiveTab.title);
+          const ok = await confirmOverwrite(snapshot.title);
           if (!ok) return false;
           forceWrite = true;
           confirmedDiskContent = res.diskContent;
@@ -953,11 +934,10 @@ export const App: React.FC = () => {
       }
       setTabs((prev) =>
         prev.map((t) =>
-          t.id === effectiveTab.id
+          t.id === snapshot.id
             ? {
                 ...t,
-                content: effectiveTab.content,
-                savedContent: effectiveTab.content,
+                savedContent: snapshot.content,
                 mtimeMs: res.mtimeMs,
                 sourceEncoding: 'utf-8',
                 encodingBannerDismissed: false,
@@ -968,25 +948,53 @@ export const App: React.FC = () => {
             : t
         )
       );
-      pushToast(msg.toasts.savedFile(effectiveTab.title));
+      pushToast(msg.toasts.savedFile(snapshot.title));
       return true;
     },
-    [activeTabId, saveTabAs, confirmOverwrite, pushToast, msg]
+    [setTabs, saveTabAs, confirmOverwrite, pushToast, msg]
   );
 
-  const handleSaveAs = useCallback(async () => {
-    await saveTabAs(activeTab);
-  }, [activeTab, saveTabAs]);
+  const requestSave = useCallback((tabId: string, saveAs = false) => {
+    const result = saveQueue.current.then(async () => {
+      flushActiveRichEditor();
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) return false;
+      return saveAs ? saveTabAs(tab) : saveTab(tab);
+    }).catch((error: unknown) => {
+      pushToast(error instanceof Error ? error.message : msg.toasts.saveFailed, true);
+      return false;
+    });
+    saveQueue.current = result.then(() => {});
+    return result;
+  }, [saveTab, saveTabAs, pushToast, msg]);
 
-  const handleSave = useCallback(async () => {
-    await saveTab(activeTab);
-  }, [activeTab, saveTab]);
+  const handleSaveAs = useCallback(() => requestSave(activeTab.id, true), [requestSave, activeTab.id]);
+  const handleSave = useCallback(() => requestSave(activeTab.id), [requestSave, activeTab.id]);
+
+  const getDirtyTabs = useCallback(() => {
+    flushActiveRichEditor();
+    return tabsRef.current.filter((t) => t.content !== t.savedContent);
+  }, []);
+
+  const confirmEditsBeforeExit = useCallback(async () => {
+    await saveQueue.current;
+    const dirty = getDirtyTabs();
+    if (!dirty.length) return true;
+    const choice = window.folioAPI?.confirmUnsavedClose
+      ? await window.folioAPI.confirmUnsavedClose(dirty.map((t) => t.title))
+      : window.confirm(msg.toasts.confirmCloseUnsaved(dirty[0].title)) ? 'discard' : 'cancel';
+    if (choice !== 'save') return choice === 'discard';
+    for (const tab of dirty) {
+      if (!await requestSave(tab.id)) return false;
+    }
+    return getDirtyTabs().length === 0;
+  }, [getDirtyTabs, requestSave, msg]);
 
   // Guard main window close against losing unsaved changes
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (window.folioAPI?.onRequestClose) return; // Handled via native Electron close dialog
-      const hasDirty = tabsRef.current.some((t) => t.content !== t.savedContent);
+      const hasDirty = getDirtyTabs().length > 0;
       if (hasDirty) {
         e.preventDefault();
         e.returnValue = '';
@@ -998,36 +1006,9 @@ export const App: React.FC = () => {
       if (closingInProgressRef.current) return;
       closingInProgressRef.current = true;
       try {
-        // Flush any pending debounced WYSIWYG edit before checking dirty state
-        const flushedActive = flushActiveRichEditor();
-        const currentTabs = tabsRef.current.map((t) =>
-          flushedActive !== null && t.id === activeTabId ? { ...t, content: flushedActive } : t
-        );
-        const dirtyTabs = currentTabs.filter((t) => t.content !== t.savedContent);
-        if (dirtyTabs.length === 0) {
+        if (await confirmEditsBeforeExit()) {
           await window.folioAPI?.confirmClose?.();
-          return;
         }
-
-        const choice = window.folioAPI?.confirmUnsavedClose
-          ? await window.folioAPI.confirmUnsavedClose(dirtyTabs.map((t) => t.title))
-          : window.confirm(msg.toasts.confirmCloseUnsaved(dirtyTabs[0].title))
-            ? 'discard'
-            : 'cancel';
-
-        if (choice === 'cancel') return;
-        if (choice === 'discard') {
-          await window.folioAPI?.confirmClose?.();
-          return;
-        }
-
-        // choice === 'save': save every dirty tab in order; abort close if any save is canceled or fails
-        for (const tab of dirtyTabs) {
-          setActiveTabId(tab.id);
-          const saved = await saveTab(tab);
-          if (!saved) return;
-        }
-        await window.folioAPI?.confirmClose?.();
       } finally {
         closingInProgressRef.current = false;
       }
@@ -1037,7 +1018,7 @@ export const App: React.FC = () => {
       window.removeEventListener('beforeunload', onBeforeUnload);
       unsubClose?.();
     };
-  }, [activeTabId, saveTab, msg]);
+  }, [getDirtyTabs, confirmEditsBeforeExit]);
 
   const handleExportPdf = useCallback(async () => {
     if (!window.folioAPI || isExporting) return;
@@ -1112,28 +1093,7 @@ export const App: React.FC = () => {
 
   const handleInstallUpdate = useCallback(async () => {
     if (!window.folioAPI?.installUpdate) return;
-    const flushedActive = flushActiveRichEditor();
-    const currentTabs = tabsRef.current.map((t) =>
-      flushedActive !== null && t.id === activeTabId ? { ...t, content: flushedActive } : t
-    );
-    const dirtyTabs = currentTabs.filter((t) => t.content !== t.savedContent);
-
-    if (dirtyTabs.length > 0) {
-      const choice = window.folioAPI.confirmUnsavedClose
-        ? await window.folioAPI.confirmUnsavedClose(dirtyTabs.map((t) => t.title))
-        : window.confirm(msg.toasts.confirmCloseUnsaved(dirtyTabs[0].title))
-          ? 'discard'
-          : 'cancel';
-
-      if (choice === 'cancel') return;
-      if (choice === 'save') {
-        for (const tab of dirtyTabs) {
-          setActiveTabId(tab.id);
-          const saved = await saveTab(tab);
-          if (!saved) return;
-        }
-      }
-    }
+    if (!await confirmEditsBeforeExit()) return;
 
     const res = await window.folioAPI.installUpdate();
     if (!res.ok && availableUpdate) {
@@ -1141,7 +1101,7 @@ export const App: React.FC = () => {
       pushToast(res.error || msg.status.updateDownloadFailed, true);
       window.folioAPI.openExternal(availableUpdate.releaseUrl);
     }
-  }, [activeTabId, saveTab, availableUpdate, pushToast, msg]);
+  }, [confirmEditsBeforeExit, availableUpdate, pushToast, msg]);
 
   const handleJumpToHeading = useCallback(
     (id: string) => {
@@ -1212,11 +1172,11 @@ export const App: React.FC = () => {
   );
 
   const handleToggleTask = useCallback(
-    (taskIndex: number) => {
-      const nextContent = toggleNthTaskInMarkdown(activeTab.content, taskIndex);
-      handleContentChange(nextContent);
+    (line: number) => {
+      if (activeTab.content !== deferredContent) return;
+      handleContentChange(toggleTaskAtLine(activeTab.content, line));
     },
-    [activeTab.content, handleContentChange]
+    [activeTab.content, deferredContent, handleContentChange]
   );
 
   const handleEditorScrollSync = useCallback((ratio: number) => {
@@ -1570,7 +1530,7 @@ export const App: React.FC = () => {
                     findIndex={findIndex}
                     onFindMatchCount={handleFindMatchCount}
                     onChangeEditorMode={(mode) => updateSettings({ editorMode: mode })}
-                    onChange={handleContentChange}
+                    onChange={changeTabContent}
                   />
                 </Suspense>
               ) : (
@@ -1600,6 +1560,7 @@ export const App: React.FC = () => {
                 theme={settings.theme}
                 fontSize={settings.fontSize}
                 fontStyle={settings.fontStyle}
+                customFontFamily={settings.customFontFamily}
                 contentWidth={settings.contentWidth}
                 findQuery={findQuery}
                 findIndex={findIndex}

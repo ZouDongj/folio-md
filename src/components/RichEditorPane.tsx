@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { EditorContent, Extension, useEditor } from '@tiptap/react';
+import { EditorContent, Extension, Node as EditorNode, useEditor } from '@tiptap/react';
 import { DOMParser as ProseMirrorDOMParser } from '@tiptap/pm/model';
 import { EditorState, Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import StarterKit from '@tiptap/starter-kit';
+import { BulletList, OrderedList } from '@tiptap/extension-list';
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
 import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
@@ -170,6 +171,30 @@ function createFindHighlightExtension() {
   });
 }
 
+function markdownSourceNode(inline: boolean) {
+  const type = inline ? 'inline' : 'block';
+  const tag = inline ? 'code' : 'pre';
+  return EditorNode.create({
+    name: inline ? 'markdownSourceInline' : 'markdownSourceBlock',
+    priority: 110,
+    inline,
+    group: type,
+    content: 'text*',
+    marks: '',
+    code: true,
+    defining: true,
+    parseHTML: () => [{
+      tag: tag + '[data-markdown-source="' + type + '"]',
+      priority: 60,
+      preserveWhitespace: 'full',
+    }],
+    renderHTML: () => [tag, { 'data-markdown-source': type }, 0],
+  });
+}
+
+const MarkdownSourceBlock = markdownSourceNode(false);
+const MarkdownSourceInline = markdownSourceNode(true);
+
 const FolioImage = Image.extend({
   addAttributes() {
     return {
@@ -181,6 +206,36 @@ const FolioImage = Image.extend({
       },
     };
   },
+});
+
+const FolioOrderedList = OrderedList.extend({
+  content: '(listItem | taskItem)+',
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      delimiter: {
+        default: '.',
+        parseHTML: (el) => el.getAttribute('data-delimiter') === ')' ? ')' : '.',
+        renderHTML: (attrs) => ({ 'data-delimiter': attrs.delimiter }),
+      },
+    };
+  },
+});
+
+const FolioBulletList = BulletList.extend({ content: '(listItem | taskItem)+' });
+
+const MarkdownBreaks = Extension.create({
+  name: 'markdownBreaks',
+  addGlobalAttributes: () => [{
+    types: ['hardBreak'],
+    attributes: {
+      soft: {
+        default: false,
+        parseHTML: (element) => element.getAttribute('data-markdown-break') === 'soft',
+        renderHTML: (attrs) => attrs.soft ? { 'data-markdown-break': 'soft' } : {},
+      },
+    },
+  }],
 });
 
 const textAlignAttribute = {
@@ -221,7 +276,7 @@ export interface RichEditorPaneProps {
   findIndex?: number;
   onFindMatchCount?: (count: number) => void;
   onChangeEditorMode: (mode: EditorMode) => void;
-  onChange: (next: string) => void;
+  onChange: (tabId: string, next: string) => void;
 }
 
 export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
@@ -238,9 +293,12 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
   onChange,
 }) => {
   const msg = getMessages(language);
-  const initialSplit = splitYamlFrontmatter(value);
+  const [initialContent] = useState(() => {
+    const { frontmatter, body } = splitYamlFrontmatter(value);
+    return { frontmatter, html: markdownToEditorHtml(body, dirPath) };
+  });
   const lastTabIdRef = useRef<string>(tabId);
-  const frontmatterRef = useRef<string>(initialSplit.frontmatter);
+  const frontmatterRef = useRef<string>(initialContent.frontmatter);
   const lastEmittedRef = useRef<string>(value);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -259,6 +317,8 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
     extensions: [
       StarterKit.configure({
         heading: { levels: [1, 2, 3, 4, 5, 6] },
+        orderedList: false,
+        bulletList: false,
         link: {
           openOnClick: false,
           autolink: true,
@@ -279,14 +339,20 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
         nested: true,
       }),
       FolioImage.configure({
+        inline: true,
         allowBase64: true,
       }),
+      MarkdownSourceBlock,
+      MarkdownSourceInline,
+      FolioOrderedList,
+      FolioBulletList,
+      MarkdownBreaks,
       Placeholder.configure({
         placeholder: () => placeholderRef.current,
       }),
       findExtensionRef.current,
     ],
-    content: markdownToEditorHtml(initialSplit.body, dirPath),
+    content: initialContent.html,
     editorProps: {
       attributes: {
         class: 'md-body rich-editor-prosemirror',
@@ -314,19 +380,18 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
         });
         if (nextMd !== lastEmittedRef.current) {
           lastEmittedRef.current = nextMd;
-          onChangeRef.current(nextMd);
+          onChangeRef.current(lastTabIdRef.current, nextMd);
         }
       }, delay);
     },
   });
 
-  const flushSyncNow = React.useCallback((): string | null => {
+  const flushSyncNow = React.useCallback(() => {
     if (syncTimerRef.current !== null) {
       window.clearTimeout(syncTimerRef.current);
       syncTimerRef.current = null;
     }
-    if (!editor || editor.isDestroyed) return null;
-    if (!hasPendingSyncRef.current) return lastEmittedRef.current;
+    if (!editor || editor.isDestroyed || !hasPendingSyncRef.current) return;
     hasPendingSyncRef.current = false;
     const bodyMd = editorHtmlToMarkdown(editor.getHTML());
     const nextMd = frontmatterRef.current ? `${frontmatterRef.current}${bodyMd}` : bodyMd;
@@ -337,9 +402,8 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
     });
     if (nextMd !== lastEmittedRef.current) {
       lastEmittedRef.current = nextMd;
-      onChangeRef.current(nextMd);
+      onChangeRef.current(lastTabIdRef.current, nextMd);
     }
-    return nextMd;
   }, [editor]);
 
   // Register synchronous flusher and restore cached per-tab EditorState on mount

@@ -59,7 +59,6 @@ const MAIN_STRINGS = {
     readFailed: '读取文件失败',
     writeFailed: '保存文件失败',
     saveAsTitle: '另存为 Markdown 文件',
-    saveFailed: '保存失败',
     fileExists: '该文件名已存在',
     createFailed: '创建文件失败',
     openFolderTitle: '打开文档文件夹',
@@ -98,7 +97,6 @@ const MAIN_STRINGS = {
     readFailed: 'Failed to read file',
     writeFailed: 'Failed to save file',
     saveAsTitle: 'Save As Markdown File',
-    saveFailed: 'Failed to save file',
     fileExists: 'A file with this name already exists',
     createFailed: 'Failed to create file',
     openFolderTitle: 'Open Workspace Folder',
@@ -224,7 +222,7 @@ async function atomicWriteFile(filePath, data) {
   try {
     handle = await fs.promises.open(tmpPath, 'w');
     await handle.writeFile(buf);
-    await handle.sync().catch(() => {});
+    await handle.sync();
     await handle.close();
     handle = null;
     await fs.promises.rename(tmpPath, filePath);
@@ -1011,7 +1009,7 @@ ipcMain.handle(
   }
 );
 
-ipcMain.handle('file:save-as-dialog', async (_event, { defaultName, content, lineEnding, hasBom }) => {
+ipcMain.handle('file:save-as-dialog', async (_event, defaultName) => {
   if (!mainWindow) return { ok: false, canceled: true };
   const t = getMainStrings();
   const result = await dialog.showSaveDialog(mainWindow, {
@@ -1025,21 +1023,12 @@ ipcMain.handle('file:save-as-dialog', async (_event, { defaultName, content, lin
   if (result.canceled || !result.filePath) {
     return { ok: false, canceled: true };
   }
-  try {
-    const outBuf = encodeUtf8Buffer(content, lineEnding || '\n', Boolean(hasBom));
-    selfWriteGuard.set(result.filePath, { ts: Date.now(), hash: hashBuffer(outBuf) });
-    await atomicWriteFile(result.filePath, outBuf);
-    const stat = await fs.promises.stat(result.filePath);
-    return {
-      ok: true,
-      filePath: result.filePath,
-      name: path.basename(result.filePath),
-      dir: path.dirname(result.filePath),
-      mtimeMs: stat.mtimeMs,
-    };
-  } catch (err) {
-    return { ok: false, error: err.message || t.saveFailed };
-  }
+  return {
+    ok: true,
+    filePath: result.filePath,
+    name: path.basename(result.filePath),
+    dir: path.dirname(result.filePath),
+  };
 });
 
 ipcMain.handle('file:create-in-folder', async (_event, { folderPath, fileName, initialContent }) => {
