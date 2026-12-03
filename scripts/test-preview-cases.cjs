@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
+const { fileURLToPath } = require('node:url');
 
 module.exports = async function testPreviewCases({ win, tmpDir, inlineLocalImagesInHtml }) {
   const evaluate = (code) => win.webContents.executeJavaScript(code, true);
@@ -15,7 +15,7 @@ module.exports = async function testPreviewCases({ win, tmpDir, inlineLocalImage
   };
 
   const filePath = path.join(tmpDir, 'preview-cases.md');
-  const imageName = 'preview figure #1.png';
+  const imageName = 'preview~ figure #1.png';
   const imagePath = path.join(tmpDir, imageName);
   const imageBytes = await fs.readFile(path.join(__dirname, '..', 'build', 'icon.png'));
   await fs.writeFile(imagePath, imageBytes);
@@ -74,9 +74,19 @@ module.exports = async function testPreviewCases({ win, tmpDir, inlineLocalImage
     await evaluate(`Array.from(document.querySelectorAll('.menu-item')).find(el => el.textContent.includes('${format}')).click()`);
     const html = await until('window.__E2E__.' + field);
     const published = format === 'HTML' ? await inlineLocalImagesInHtml(html) : html;
-    const expected = format === 'HTML' ? 'data:image/png;base64,' + imageBytes.toString('base64') : pathToFileURL(imagePath).href;
     const sources = await evaluate(`Array.from(new DOMParser().parseFromString(${JSON.stringify(published)}, 'text/html').images, el => el.getAttribute('src'))`);
-    assert.deepEqual(sources, [expected, expected]);
+    if (format === 'HTML') {
+      const expected = 'data:image/png;base64,' + imageBytes.toString('base64');
+      assert.deepEqual(sources, [expected, expected]);
+    } else {
+      const paths = sources.map((src) => {
+        const url = new URL(src);
+        assert.equal(url.protocol, 'file:');
+        assert.doesNotMatch(src, /[\s?#]/, 'PDF image URL must encode whitespace and contain no query or fragment');
+        return fileURLToPath(url);
+      });
+      assert.deepEqual(paths, [imagePath, imagePath]);
+    }
   }
   console.log('PASS Preview task source mapping, inline math, heading anchors and local HTML image exports');
 };
