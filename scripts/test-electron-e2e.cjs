@@ -380,6 +380,9 @@ async function runTests() {
         sandbox: false,
       },
     });
+    win.webContents.on('console-message', (_e, level, message, line, sourceId) => {
+      if (level >= 3) console.error(`[RENDERER ERROR] ${message} (${sourceId}:${line})`);
+    });
 
     const tmpDirUnix = tmpDir.replace(/\\/g, '/');
 
@@ -1573,12 +1576,18 @@ async function runTests() {
 
     // TEST 27: PinBoardApp lightweight window renders cleanly + Reading Session Restore (tabs + scroll + missing-file skip + double-click priority)
     await win.loadURL(`${url}/?window=pin`);
-    await sleep(300);
-    const pinAppCheck = await evalJS(`(() => ({
-      hasShell: Boolean(document.querySelector('.pin-shell')),
-      hasTitlebar: Boolean(document.querySelector('.pin-titlebar')),
-      hasAppSidebar: Boolean(document.querySelector('.sidebar')),
-    }))()`);
+    let pinAppCheck = { hasShell: false, hasTitlebar: false, hasAppSidebar: false, href: '', rootLen: 0 };
+    for (let i = 0; i < 50; i++) {
+      pinAppCheck = await evalJS(`(() => ({
+        hasShell: Boolean(document.querySelector('.pin-shell')),
+        hasTitlebar: Boolean(document.querySelector('.pin-titlebar')),
+        hasAppSidebar: Boolean(document.querySelector('.sidebar')),
+        href: location.href,
+        rootLen: (document.getElementById('root')?.innerHTML || '').length,
+      }))()`);
+      if (pinAppCheck.hasShell && pinAppCheck.hasTitlebar) break;
+      await sleep(100);
+    }
     assert.equal(pinAppCheck.hasShell && pinAppCheck.hasTitlebar, true, `PinBoardApp must render cleanly on ?window=pin, got: ${JSON.stringify(pinAppCheck)}`);
     assert.equal(pinAppCheck.hasAppSidebar, false, 'PinBoardApp must stay lightweight without main App sidebar');
 
