@@ -1,0 +1,33 @@
+name: Verify Folio
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/THEME-SPEC.md'
+      - 'docs/folio-theme.schema.json'
+      - 'electron/themeStore.cjs'
+      - 'electron/starter-themes/**'
+      - 'scripts/test-theme-schema.cjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/verify.yml'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  theme-schema:
+    name: Theme manifest schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run test:theme-schema

@@ -89,7 +89,6 @@ Choose the platform package, not the source archive or `.blockmap` update files.
 | `Ctrl + \` | Toggle left sidebar |
 | `Ctrl + F` | Find in document |
 | `Ctrl + +` / `Ctrl + -` | Increase / Decrease font size |
-
 | `Ctrl + ,` / `⌘,` | Settings |
 | `Ctrl + Shift + P` / `⌘⇧P` | Command palette |
 | `Alt + Shift + P` | Toggle desktop reference window |

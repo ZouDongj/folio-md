@@ -89,7 +89,6 @@ https://github.com/user-attachments/assets/2d5e17c1-1f58-48d8-9c45-6d31a0ffe6d8
 | `Ctrl + \` | 展开或收起左侧目录 |
 | `Ctrl + F` | 文内查找 |
 | `Ctrl + +` / `Ctrl + -` | 增大 / 减小正文字号 |
-
 | `Ctrl + ,` / `⌘,` | 设置 |
 | `Ctrl + Shift + P` / `⌘⇧P` | 命令面板 |
 | `Alt + Shift + P` | 呼出或隐藏桌面参考窗 |
