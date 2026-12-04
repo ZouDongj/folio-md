@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('folioAPI', {
   // Folder operations
   openFolderDialog: () => ipcRenderer.invoke('folder:open-dialog'),
   readFolderTree: (folderPath) => ipcRenderer.invoke('folder:read-tree', folderPath),
+  searchFolderContent: (folderPath, query) =>
+    ipcRenderer.invoke('folder:search-content', { folderPath, query }),
   statPath: (targetPath) => ipcRenderer.invoke('path:stat', targetPath),
 
   // Watchers
@@ -25,13 +27,35 @@ contextBridge.exposeInMainWorld('folioAPI', {
   // Exports
   exportPdf: (html, defaultName) => ipcRenderer.invoke('export:pdf', { html, defaultName }),
   exportHtml: (html, defaultName) => ipcRenderer.invoke('export:html', { html, defaultName }),
+  exportPng: (html, defaultName) => ipcRenderer.invoke('export:png', { html, defaultName }),
+
+  // Custom Theme Packages
+  listCustomThemes: () => ipcRenderer.invoke('theme:list'),
+  importCustomThemeDialog: () => ipcRenderer.invoke('theme:import-dialog'),
+  installCustomThemePath: (filePath) => ipcRenderer.invoke('theme:install-path', filePath),
+  removeCustomTheme: (id) => ipcRenderer.invoke('theme:remove', id),
+
+  // Desktop Excerpt (Pin Board)
+  pinGetState: () => ipcRenderer.invoke('pin:get-state'),
+  pinAddExcerpt: (excerpt) => ipcRenderer.invoke('pin:add-excerpt', excerpt),
+  pinRemoveExcerpt: (id) => ipcRenderer.invoke('pin:remove-excerpt', id),
+  pinClearExcerpts: () => ipcRenderer.invoke('pin:clear-excerpts'),
+  pinSelectExcerpt: (id) => ipcRenderer.invoke('pin:select-excerpt', id),
+  pinSetAlwaysOnTop: (flag) => ipcRenderer.invoke('pin:set-always-on-top', flag),
+  pinSetOpacity: (opacity) => ipcRenderer.invoke('pin:set-opacity', opacity),
+  pinSetHovering: (hovering) => ipcRenderer.invoke('pin:set-hovering', hovering),
+  pinToggleCollapse: () => ipcRenderer.invoke('pin:toggle-collapse'),
+  pinShow: () => ipcRenderer.invoke('pin:show'),
+  pinHide: () => ipcRenderer.invoke('pin:hide'),
+  pinSyncAppearance: (appearance) => ipcRenderer.invoke('pin:sync-appearance', appearance),
+  pinJumpToSource: (target) => ipcRenderer.invoke('pin:jump-to-source', target),
 
   // Window & system
   checkForUpdate: () => ipcRenderer.invoke('app:check-for-update'),
   downloadUpdate: (updateInfo) => ipcRenderer.invoke('app:download-update', updateInfo),
   installUpdate: () => ipcRenderer.invoke('app:install-update'),
-  setThemeOverlay: (color, symbolColor) =>
-    ipcRenderer.invoke('window:set-theme-overlay', { color, symbolColor }),
+  setThemeOverlay: (color, symbolColor, overlayColor) =>
+    ipcRenderer.invoke('window:set-theme-overlay', { color, symbolColor, overlayColor }),
   setLanguage: (language) => ipcRenderer.invoke('app:set-language', language),
   confirmUnsavedClose: (titles) => ipcRenderer.invoke('dialog:confirm-unsaved-close', titles),
   confirmOverwriteConflict: (title) => ipcRenderer.invoke('dialog:confirm-overwrite-conflict', title),
@@ -75,5 +99,20 @@ contextBridge.exposeInMainWorld('folioAPI', {
     const handler = (_event, payload) => cb(payload);
     ipcRenderer.on('app:update-progress', handler);
     return () => ipcRenderer.removeListener('app:update-progress', handler);
+  },
+  onPinStateChanged: (cb) => {
+    const handler = (_event, payload) => cb(payload);
+    ipcRenderer.on('pin:state-changed', handler);
+    return () => ipcRenderer.removeListener('pin:state-changed', handler);
+  },
+  onPinAppearanceChanged: (cb) => {
+    const handler = (_event, payload) => cb(payload);
+    ipcRenderer.on('pin:appearance-changed', handler);
+    return () => ipcRenderer.removeListener('pin:appearance-changed', handler);
+  },
+  onJumpToSource: (cb) => {
+    const handler = (_event, payload) => cb(payload);
+    ipcRenderer.on('app:jump-to-source', handler);
+    return () => ipcRenderer.removeListener('app:jump-to-source', handler);
   },
 });

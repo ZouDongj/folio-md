@@ -1,10 +1,11 @@
 import tokensCss from '../styles/tokens.css?inline';
 import markdownCss from '../styles/markdown.css?inline';
 import katexCss from 'katex/dist/katex.min.css?inline';
+import { buildCustomThemeExportCss, isBuiltInTheme } from './customThemes';
 import { cssFontFamily } from './fonts';
 import { fromBase64 } from './markdown';
 import { renderMermaidSafe } from './mermaidRuntime';
-import type { AppSettings, ThemeId } from '../types';
+import type { AppSettings, BuiltInThemeId, InstalledCustomTheme, ThemeId } from '../types';
 
 function escapeHtml(str: string): string {
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -61,13 +62,26 @@ export async function buildStandaloneHtml(
   fallbackHtml: string,
   title: string,
   settings: AppSettings,
-  forPdf: boolean
+  forPdf: boolean,
+  customTheme: InstalledCustomTheme | null = null
 ): Promise<string> {
   // For PDF, default to light print-friendly Claude Light unless user already chose a light theme
-  const exportTheme: ThemeId =
-    forPdf && (settings.theme === 'claude-dark' || settings.theme === 'midnight')
-      ? 'claude-light'
-      : settings.theme;
+  const useCustom = Boolean(customTheme && (!forPdf || customTheme.mode === 'light'));
+  const isDarkActive = customTheme
+    ? customTheme.mode === 'dark'
+    : settings.theme === 'claude-dark' || settings.theme === 'midnight';
+  const exportTheme: BuiltInThemeId = forPdf && isDarkActive
+    ? 'claude-light'
+    : useCustom && customTheme
+      ? customTheme.mode === 'dark'
+        ? 'claude-dark'
+        : 'claude-light'
+      : isBuiltInTheme(settings.theme)
+        ? settings.theme
+        : 'claude-light';
+  const customThemeCss = useCustom ? buildCustomThemeExportCss(customTheme) : '';
+  const customThemeAttr =
+    useCustom && customTheme ? ` data-custom-theme="${escapeHtml(customTheme.id)}"` : '';
 
   let workingRoot: HTMLElement;
   if (previewElement) {
@@ -93,9 +107,9 @@ export async function buildStandaloneHtml(
   // Render Mermaid diagrams if PreviewPane was unmounted (Edit mode) or still rendering
   await ensureMermaidRendered(workingRoot, exportTheme);
 
-  // Strip interactive copy/zoom/width controls for clean publication export
+  // Strip interactive copy/zoom/width/pin controls for clean publication export
   workingRoot
-    .querySelectorAll('.code-copy-btn, .mermaid-zoom-btn, .table-width-btn')
+    .querySelectorAll('.code-copy-btn, .mermaid-zoom-btn, .table-width-btn, .excerpt-pin-btn')
     .forEach((el) => el.remove());
 
   // Strip find highlights if any
@@ -236,18 +250,215 @@ export async function buildStandaloneHtml(
     : '';
 
   return `<!DOCTYPE html>
-<html lang="${settings.language || 'en'}" data-theme="${exportTheme}" data-font="${settings.fontStyle}"${fontAttribute} data-width="comfortable"${useLandscapePdf ? ' data-pdf-landscape="true"' : ''}>
+<html lang="${settings.language || 'en'}" data-theme="${exportTheme}"${customThemeAttr} data-font="${settings.fontStyle}"${fontAttribute} data-width="comfortable"${useLandscapePdf ? ' data-pdf-landscape="true"' : ''}>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeHtml(title)}</title>
   ${hasMath ? `<style>${katexCss}</style>` : ''}
   <style>${tokensCss}</style>
+  ${customThemeCss ? `<style>${customThemeCss}</style>` : ''}
   <style>${markdownCss}</style>
   <style>${extraExportCss}</style>
 </head>
 <body>
   <main class="export-page">
+    <article class="md-body">
+      ${bodyHtml}
+    </article>
+  </main>
+</body>
+</html>`;
+}
+
+/**
+ * Builds a clean paper-styled 760px HTML document preserving the active Folio theme
+ * for high-DPI PNG long-image capture via Electron CDP.
+ */
+export async function buildPngExportHtml(
+  previewElement: HTMLElement | null,
+  fallbackHtml: string,
+  title: string,
+  settings: AppSettings,
+  customTheme: InstalledCustomTheme | null = null
+): Promise<string> {
+  const exportTheme: BuiltInThemeId = customTheme
+    ? customTheme.mode === 'dark'
+      ? 'claude-dark'
+      : 'claude-light'
+    : isBuiltInTheme(settings.theme)
+      ? settings.theme
+      : 'claude-light';
+  const customThemeCss = customTheme ? buildCustomThemeExportCss(customTheme) : '';
+  const customThemeAttr = customTheme ? ` data-custom-theme="${escapeHtml(customTheme.id)}"` : '';
+
+  let workingRoot: HTMLElement;
+  if (previewElement) {
+    workingRoot = previewElement.cloneNode(true) as HTMLElement;
+  } else {
+    workingRoot = document.createElement('article');
+    workingRoot.innerHTML = fallbackHtml;
+  }
+
+  workingRoot.querySelectorAll<HTMLInputElement>('input.task-list-item-checkbox').forEach((cb) => {
+    const isChecked = cb.checked || cb.getAttribute('data-checked') === 'true' || cb.hasAttribute('checked');
+    cb.type = 'checkbox';
+    if (isChecked) {
+      cb.setAttribute('checked', 'checked');
+      cb.classList.add('is-checked');
+    } else {
+      cb.removeAttribute('checked');
+      cb.classList.remove('is-checked');
+    }
+  });
+
+  await ensureMermaidRendered(workingRoot, exportTheme);
+
+  workingRoot
+    .querySelectorAll('.code-copy-btn, .mermaid-zoom-btn, .table-width-btn, .excerpt-pin-btn')
+    .forEach((el) => el.remove());
+
+  workingRoot.querySelectorAll('mark.folio-find-hit').forEach((mark) => {
+    const parent = mark.parentNode;
+    if (parent) {
+      parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
+    }
+  });
+
+  workingRoot.querySelectorAll('img').forEach((img) => {
+    const src = img.getAttribute('src') || '';
+    if (src.startsWith('folio-file://local?path=')) {
+      const decoded = decodeURIComponent(src.slice('folio-file://local?path='.length));
+      img.setAttribute('src', localPathToFileUrl(decoded));
+    }
+  });
+
+  // Fit tables cleanly inside 760px long-image canvas with zero scrollbars
+  workingRoot.querySelectorAll<HTMLElement>('.table-scroll').forEach((wrap) => {
+    wrap.classList.remove('has-hscroll', 'is-wide-table', 'is-compact-override', 'is-many-cols');
+    const table = wrap.querySelector('table');
+    if (!table) return;
+    const colCount = table.querySelectorAll('thead th').length || table.rows[0]?.cells.length || 0;
+    table.querySelectorAll<HTMLElement>('th, td').forEach((cell) => {
+      cell.style.minWidth = '';
+    });
+    if (colCount >= 9) {
+      wrap.classList.add('png-ultra-wide-table');
+    } else if (colCount >= 6) {
+      wrap.classList.add('png-wide-table');
+    }
+  });
+
+  const bodyHtml = workingRoot.innerHTML;
+  const hasMath = bodyHtml.includes('katex');
+
+  const pngExportCss = `
+    html, body {
+      width: 760px !important;
+      height: auto !important;
+      overflow: visible !important;
+      background: var(--bg-canvas) !important;
+      color: var(--text-primary) !important;
+      margin: 0;
+      padding: 0;
+      -webkit-font-smoothing: antialiased;
+    }
+    .export-png-page {
+      width: 760px;
+      box-sizing: border-box;
+      padding: 52px 56px 56px;
+      background: var(--bg-canvas);
+    }
+    .md-body {
+      max-width: none !important;
+      font-size: ${settings.fontSize}px;
+    }
+    .md-body > :first-child { margin-top: 0 !important; }
+    .md-body > :last-child { margin-bottom: 0 !important; }
+    .md-body .table-scroll {
+      overflow: visible !important;
+      width: 100% !important;
+      max-width: 100% !important;
+    }
+    .md-body table {
+      width: 100% !important;
+      max-width: 100% !important;
+    }
+    .md-body th, .md-body td {
+      position: static !important;
+      min-width: 0 !important;
+      box-shadow: none !important;
+    }
+    .md-body .table-scroll.png-wide-table table {
+      table-layout: fixed !important;
+      font-size: 12px !important;
+    }
+    .md-body .table-scroll.png-wide-table th,
+    .md-body .table-scroll.png-wide-table td {
+      padding: 6px 8px !important;
+      white-space: normal !important;
+      word-break: break-word !important;
+    }
+    .md-body .table-scroll.png-ultra-wide-table table {
+      table-layout: fixed !important;
+      font-size: 10px !important;
+    }
+    .md-body .table-scroll.png-ultra-wide-table th,
+    .md-body .table-scroll.png-ultra-wide-table td {
+      padding: 4px 5px !important;
+      white-space: normal !important;
+      word-break: break-word !important;
+    }
+  `;
+
+  const fontAttribute = settings.fontStyle === 'custom' && settings.customFontFamily
+    ? ` style="--custom-font-family: ${escapeHtml(cssFontFamily(settings.customFontFamily))}"`
+    : '';
+
+  const pngBgImageUrl =
+    customTheme?.background && customTheme.background.type !== 'video'
+      ? customTheme.resolvedAssetPath
+        ? localPathToFileUrl(customTheme.resolvedAssetPath)
+        : customTheme.background.asset?.startsWith('data:image/')
+          ? customTheme.background.asset
+          : null
+      : null;
+  const pngBgPosMap: Record<string, string> = {
+    center: 'center center',
+    top: 'center top',
+    bottom: 'center bottom',
+    'top-left': 'left top',
+    'top-right': 'right top',
+    'bottom-left': 'left bottom',
+    'bottom-right': 'right bottom',
+  };
+  const pngBgPos = pngBgPosMap[customTheme?.background?.position || 'center'] || 'center center';
+  const pngBgStyle = pngBgImageUrl
+    ? `
+    body {
+      background-image: url("${pngBgImageUrl.replace(/"/g, '%22')}") !important;
+      background-size: cover !important;
+      background-position: ${pngBgPos} !important;
+    }
+    .export-png-page {
+      background: color-mix(in srgb, var(--bg-canvas) var(--theme-veil-opacity, 88%), transparent) !important;
+    }`
+    : '';
+
+  return `<!DOCTYPE html>
+<html lang="${settings.language || 'en'}" data-theme="${exportTheme}"${customThemeAttr} data-font="${settings.fontStyle}"${fontAttribute} data-width="comfortable" data-export-png="true">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=760, initial-scale=1.0" />
+  <title>${escapeHtml(title)}</title>
+  ${hasMath ? `<style>${katexCss}</style>` : ''}
+  <style>${tokensCss}</style>
+  ${customThemeCss ? `<style>${customThemeCss}</style>` : ''}
+  <style>${markdownCss}</style>
+  <style>${pngExportCss}${pngBgStyle}</style>
+</head>
+<body>
+  <main class="export-png-page">
     <article class="md-body">
       ${bodyHtml}
     </article>

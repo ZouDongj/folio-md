@@ -627,3 +627,115 @@
   border-radius: 4.5px;
   box-shadow: 0 1px 0 var(--border-subtle);
 }
+
+/* Desktop Excerpt — Hover Pin Actions & Jump Highlight */
+.md-body .card-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.md-body .code-block-header .excerpt-pin-btn,
+.md-body .mermaid-card-header .excerpt-pin-btn {
+  opacity: 0;
+  transition: opacity var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
+}
+
+.md-body .code-block-card:hover .excerpt-pin-btn,
+.md-body .code-block-card:focus-within .excerpt-pin-btn,
+.md-body .mermaid-card:hover .excerpt-pin-btn,
+.md-body .mermaid-card:focus-within .excerpt-pin-btn {
+  opacity: 1;
+}
+
+.md-body .katex-block,
+.md-body .folio-alert,
+.md-body .table-scroll {
+  position: relative;
+}
+
+.md-body .excerpt-pin-float {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 4;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--transition-fast), background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.md-body .table-scroll.has-hscroll .excerpt-pin-float {
+  right: 78px;
+}
+
+.md-body .katex-block:hover .excerpt-pin-float,
+.md-body .katex-block:focus-within .excerpt-pin-float,
+.md-body .folio-alert:hover .excerpt-pin-float,
+.md-body .folio-alert:focus-within .excerpt-pin-float,
+.md-body .table-scroll:hover .excerpt-pin-float,
+.md-body .table-scroll:focus-within .excerpt-pin-float {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.md-body .excerpt-pin-float:hover {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+}
+
+@keyframes folioJumpPulse {
+  0% {
+    background-color: color-mix(in srgb, var(--accent) 22%, transparent);
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  70% {
+    background-color: color-mix(in srgb, var(--accent) 12%, transparent);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.md-body .excerpt-jump-highlight {
+  border-radius: var(--radius-sm);
+  animation: folioJumpPulse 1.8s ease-out;
+}
+
+/* Custom Theme Optional Syntax Token Overrides */
+[data-custom-theme] .md-body .hljs-keyword,
+[data-custom-theme] .md-body .hljs-selector-tag {
+  color: var(--hljs-keyword, inherit);
+}
+[data-custom-theme] .md-body .hljs-string,
+[data-custom-theme] .md-body .hljs-attr {
+  color: var(--hljs-string, inherit);
+}
+[data-custom-theme] .md-body .hljs-comment,
+[data-custom-theme] .md-body .hljs-quote {
+  color: var(--hljs-comment, inherit);
+}
+[data-custom-theme] .md-body .hljs-number,
+[data-custom-theme] .md-body .hljs-literal {
+  color: var(--hljs-number, inherit);
+}
+[data-custom-theme] .md-body .hljs-title,
+[data-custom-theme] .md-body .hljs-title\.function_ {
+  color: var(--hljs-function, inherit);
+}
+[data-custom-theme] .md-body .hljs-type,
+[data-custom-theme] .md-body .hljs-built_in {
+  color: var(--hljs-type, inherit);
+}

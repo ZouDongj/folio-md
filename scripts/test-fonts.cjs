@@ -38,6 +38,7 @@ module.exports = async function testFonts() {
     await click('[data-view-mode="split"]');
     await waitFor("Boolean(document.querySelector('.editor-textarea') && document.querySelector('.md-body th'))");
     await click(appearance);
+    await click('[data-settings-tab="typography"]');
     await click('[data-font-id="system"]');
     await waitForMode('system');
     for (const family of await styles(surfaces)) assert.match(family, /^system-ui\b/);
@@ -83,6 +84,7 @@ module.exports = async function testFonts() {
       await waitFor("Boolean(document.querySelector('.rich-editor-prosemirror h1'))");
       await checkFamily(['.rich-editor-prosemirror h1']);
       await click(appearance);
+      await click('[data-settings-tab="typography"]');
       await click('[data-font-id="serif"]');
       await waitForMode('serif');
       assert.match((await styles(['.rich-editor-prosemirror h1']))[0], /Source Serif/);

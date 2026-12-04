@@ -1,0 +1,37 @@
+{
+  "$schema": "folio-theme/v1",
+  "id": "sage-mist",
+  "name": "Sage Mist",
+  "nameZh": "浅绿护眼",
+  "author": "Folio",
+  "description": "Soft botanical sage paper designed for comfortable long reading sessions",
+  "mode": "light",
+  "radius": "soft",
+  "colors": {
+    "bgCanvas": "#EFF6F0",
+    "bgSidebar": "#E5EFE7",
+    "bgElevated": "#F7FBF8",
+    "bgCodeBlock": "#E6F0E8",
+    "textHeading": "#1B3124",
+    "textPrimary": "#253D2F",
+    "textSecondary": "#516B5B",
+    "textMuted": "#789282",
+    "accent": "#2F7D57",
+    "border": "#CEE0D3",
+    "codeInlineBg": "#DDECE0",
+    "codeInlineText": "#236243"
+  },
+  "syntax": {
+    "keyword": "#256D4A",
+    "string": "#8C5A2B",
+    "comment": "#748E7E",
+    "number": "#2D6B8E",
+    "function": "#1F5E5B",
+    "type": "#6B4C8C"
+  },
+  "background": {
+    "type": "grain",
+    "opacity": 0.16,
+    "veilOpacity": 0.92
+  }
+}

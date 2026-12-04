@@ -1,10 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Minus, Plus, X } from 'lucide-react';
+import { Minus, Pin, Plus, X } from 'lucide-react';
 import { getMessages } from '../lib/i18n';
 import { fromBase64, resolveLocalPath } from '../lib/markdown';
 import { renderMermaidSafe } from '../lib/mermaidRuntime';
 import { clearManualTableOverrides, evaluateAllTables } from '../lib/tableLayout';
-import type { ContentWidth, FontStyle, Language, ThemeId, TocItem } from '../types';
+import type { ContentWidth, ExcerptKind, FontStyle, Language, ThemeId, TocItem } from '../types';
+
+export interface PinExcerptPayload {
+  title: string;
+  kind: ExcerptKind;
+  html: string;
+  plainText: string;
+  sourceHeading: string | null;
+  sourceLine: number | null;
+}
 
 interface PreviewPaneProps {
   language: Language;
@@ -19,9 +28,13 @@ interface PreviewPaneProps {
   findQuery: string;
   findIndex: number;
   scrollToHeadingRequest?: { id: string; token: number; instant?: boolean } | null;
+  sourceJumpRequest?: { line: number; token: number } | null;
+  restoreScrollRequest?: { scrollTop: number; scrollRatio: number; token: number } | null;
   onFindMatchCount: (count: number) => void;
   onActiveHeadingChange: (id: string | null) => void;
   onScrolledChange?: (isScrolled: boolean) => void;
+  onScrollPositionChange?: (scrollTop: number, scrollRatio: number) => void;
+  onPinExcerpt?: (excerpt: PinExcerptPayload) => void;
   onToggleTask: (sourceLine: number) => void;
   onOpenRelativeLink?: (resolvedPath: string, hash?: string) => void;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
@@ -60,7 +73,7 @@ function applyFindMarks(root: HTMLElement, query: string): HTMLElement[] {
       if (!parent) return NodeFilter.FILTER_REJECT;
       if (
         parent.closest(
-          'svg, math, style, script, .code-block-header, .mermaid-card-header, .katex-mathml, .table-width-btn'
+          'svg, math, style, script, .code-block-header, .mermaid-card-header, .katex-mathml, .table-width-btn, .excerpt-pin-btn'
         )
       ) {
         return NodeFilter.FILTER_REJECT;
@@ -191,6 +204,79 @@ function prepareSvgForLightbox(svgEl: SVGElement): ZoomedDiagram {
   };
 }
 
+function truncateLabel(text: string, maxLen = 22): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
+}
+
+function findNearestHeadingBefore(article: HTMLElement, target: Element): string | null {
+  const headings = Array.from(article.querySelectorAll<HTMLElement>('h1, h2, h3, h4'));
+  let nearest: string | null = null;
+  for (const h of headings) {
+    const rel = h.compareDocumentPosition(target);
+    if (rel & Node.DOCUMENT_POSITION_FOLLOWING) {
+      nearest = h.textContent?.trim() || nearest;
+    } else {
+      break;
+    }
+  }
+  return nearest;
+}
+
+function extractBlockExcerpt(
+  blockEl: HTMLElement,
+  kind: ExcerptKind,
+  article: HTMLElement,
+  language: Language
+): PinExcerptPayload {
+  const msg = getMessages(language);
+  const clone = blockEl.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-width-btn').forEach((el) => el.remove());
+
+  const lineAttr = blockEl.getAttribute('data-source-line');
+  const parsedLine = lineAttr !== null ? Number(lineAttr) : NaN;
+  const sourceLine = Number.isFinite(parsedLine) ? parsedLine : null;
+  const sourceHeading = findNearestHeadingBefore(article, blockEl);
+  const plainText = (clone.textContent || '').replace(/\s+\n/g, '\n').trim();
+
+  let title = '';
+  if (kind === 'code') {
+    const lang = blockEl.querySelector('.code-block-lang')?.textContent?.trim() || '';
+    title = sourceHeading
+      ? truncateLabel(sourceHeading)
+      : lang
+        ? truncateLabel(`${lang.toUpperCase()} ${msg.pin.kindLabels.code}`)
+        : msg.pin.kindLabels.code;
+  } else if (kind === 'table') {
+    const ths = Array.from(clone.querySelectorAll('thead th'))
+      .map((th) => th.textContent?.trim() || '')
+      .filter(Boolean)
+      .slice(0, 2);
+    title = sourceHeading
+      ? truncateLabel(sourceHeading)
+      : ths.length > 0
+        ? truncateLabel(ths.join(' / '))
+        : msg.pin.kindLabels.table;
+  } else if (kind === 'alert') {
+    const alertTitle = clone.querySelector('.folio-alert-title')?.textContent?.trim() || '';
+    title = sourceHeading
+      ? truncateLabel(sourceHeading)
+      : truncateLabel(alertTitle || msg.pin.kindLabels.alert);
+  } else {
+    title = sourceHeading ? truncateLabel(sourceHeading) : msg.pin.kindLabels[kind];
+  }
+
+  return {
+    title: title || msg.pin.kindLabels[kind],
+    kind,
+    html: clone.outerHTML,
+    plainText,
+    sourceHeading,
+    sourceLine,
+  };
+}
+
 export const PreviewPane: React.FC<PreviewPaneProps> = ({
   language,
   html,
@@ -204,9 +290,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   findQuery,
   findIndex,
   scrollToHeadingRequest = null,
+  sourceJumpRequest = null,
+  restoreScrollRequest = null,
   onFindMatchCount,
   onActiveHeadingChange,
   onScrolledChange,
+  onScrollPositionChange,
+  onPinExcerpt,
   onToggleTask,
   onOpenRelativeLink,
   scrollContainerRef,
@@ -217,16 +307,22 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [lightboxZoom, setLightboxZoom] = useState<number>(1);
   const [lightboxPan, setLightboxPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
+  const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number } | null>(null);
   const lightboxBodyRef = useRef<HTMLDivElement>(null);
   const panOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const hitsRef = useRef<HTMLElement[]>([]);
   const lastHandledHeadingTokenRef = useRef<number>(0);
+  const lastHandledSourceTokenRef = useRef<number>(0);
+  const lastHandledRestoreTokenRef = useRef<number>(0);
+  const jumpHighlightTimerRef = useRef<number | null>(null);
   const contentWidthRef = useRef<ContentWidth>(contentWidth);
   contentWidthRef.current = contentWidth;
   const languageRef = useRef<Language>(language);
   languageRef.current = language;
   const findQueryRef = useRef(findQuery);
   findQueryRef.current = findQuery;
+  const onScrollPositionChangeRef = useRef(onScrollPositionChange);
+  onScrollPositionChangeRef.current = onScrollPositionChange;
   const didMountTypographyRef = useRef(false);
 
   // Inject HTML, sync checkboxes, evaluate table layout, and restore search marks whenever html changes
@@ -487,6 +583,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     };
 
     const handleScroll = () => {
+      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+      const ratio = maxScroll > 0 ? container.scrollTop / maxScroll : 0;
+      onScrollPositionChangeRef.current?.(container.scrollTop, ratio);
       if (rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
@@ -501,6 +600,84 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       container.removeEventListener('scroll', handleScroll);
     };
   }, [html, toc]);
+
+  // Restore saved reading scroll position when reopening a session tab
+  useEffect(() => {
+    if (!restoreScrollRequest) return;
+    if (restoreScrollRequest.token === lastHandledRestoreTokenRef.current) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    lastHandledRestoreTokenRef.current = restoreScrollRequest.token;
+    const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+    if (maxScroll <= 0) return;
+    const targetTop =
+      restoreScrollRequest.scrollRatio > 0
+        ? Math.round(restoreScrollRequest.scrollRatio * maxScroll)
+        : restoreScrollRequest.scrollTop;
+    const clamped = Math.max(0, Math.min(maxScroll, targetTop));
+    container.scrollTo({ top: clamped, behavior: 'instant' as ScrollBehavior });
+  }, [restoreScrollRequest, html, scrollContainerRef]);
+
+  // Precise "Back to Source" block jump + warm highlight pulse
+  useEffect(() => {
+    if (!sourceJumpRequest) return;
+    if (sourceJumpRequest.token === lastHandledSourceTokenRef.current) return;
+    const container = scrollContainerRef.current;
+    const article = articleRef.current;
+    if (!container || !article) return;
+
+    lastHandledSourceTokenRef.current = sourceJumpRequest.token;
+    const targetLine = sourceJumpRequest.line;
+    const candidates = Array.from(article.querySelectorAll<HTMLElement>('[data-source-line]'));
+    if (candidates.length === 0) return;
+
+    let best: HTMLElement | null = null;
+    let bestLine = -1;
+    for (const el of candidates) {
+      const l = Number(el.getAttribute('data-source-line'));
+      if (!Number.isFinite(l)) continue;
+      if (l === targetLine) {
+        best = el;
+        bestLine = l;
+        break;
+      }
+      if (l < targetLine && l >= bestLine) {
+        best = el;
+        bestLine = l;
+      }
+    }
+    if (!best) best = candidates[0];
+
+    const containerRect = container.getBoundingClientRect();
+    const targetRect = best.getBoundingClientRect();
+    const offsetTop = Math.max(0, container.scrollTop + (targetRect.top - containerRect.top) - Math.min(120, container.clientHeight * 0.22));
+    container.scrollTo({ top: offsetTop, behavior: 'instant' as ScrollBehavior });
+
+    article.querySelectorAll('.excerpt-jump-highlight').forEach((el) => el.classList.remove('excerpt-jump-highlight'));
+    best.classList.add('excerpt-jump-highlight');
+    if (jumpHighlightTimerRef.current) window.clearTimeout(jumpHighlightTimerRef.current);
+    const highlighted = best;
+    jumpHighlightTimerRef.current = window.setTimeout(() => {
+      highlighted.classList.remove('excerpt-jump-highlight');
+    }, 1800);
+  }, [sourceJumpRequest, html, scrollContainerRef, articleRef]);
+
+  useEffect(() => {
+    if (!selectionMenu) return;
+    const dismiss = () => setSelectionMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') dismiss();
+    };
+    window.addEventListener('mousedown', dismiss);
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', dismiss);
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [selectionMenu]);
 
   const computeFitZoom = useCallback((diagram: ZoomedDiagram): number => {
     const body = lightboxBodyRef.current;
@@ -600,9 +777,25 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     setIsPanning(false);
   };
 
-  // Delegated interactions: copy code, zoom mermaid, toggle task list, open links
+  // Delegated interactions: pin excerpt, table width, copy code, zoom mermaid, toggle task list, open links
   const handleArticleClick = (e: React.MouseEvent<HTMLElement>) => {
     const target = e.target as HTMLElement;
+
+    // 0. Pin to Desktop Excerpt button
+    const pinBtn = target.closest<HTMLButtonElement>('.excerpt-pin-btn[data-pin-kind]');
+    if (pinBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const article = articleRef.current;
+      const kind = pinBtn.getAttribute('data-pin-kind') as ExcerptKind | null;
+      const blockEl = pinBtn.closest<HTMLElement>(
+        '.code-block-card, .mermaid-card, .table-scroll, .katex-block, .folio-alert'
+      );
+      if (article && kind && blockEl && onPinExcerpt) {
+        onPinExcerpt(extractBlockExcerpt(blockEl, kind, article, languageRef.current));
+      }
+      return;
+    }
 
     // 1. Table width breakout toggle
     const tableWidthBtn = target.closest<HTMLButtonElement>('.table-width-btn');
@@ -686,6 +879,55 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     }
   };
 
+  const handleArticleContextMenu = (e: React.MouseEvent<HTMLElement>) => {
+    if (!onPinExcerpt) return;
+    const article = articleRef.current;
+    const sel = window.getSelection();
+    if (!article || !sel || sel.isCollapsed || !sel.toString().trim()) return;
+    if (!article.contains(sel.anchorNode) || !article.contains(sel.focusNode)) return;
+    e.preventDefault();
+    const menuW = 196;
+    const menuH = 40;
+    const x = Math.min(e.clientX, window.innerWidth - menuW - 10);
+    const y = Math.min(e.clientY, window.innerHeight - menuH - 10);
+    setSelectionMenu({ x: Math.max(8, x), y: Math.max(8, y) });
+  };
+
+  const handlePinSelection = () => {
+    setSelectionMenu(null);
+    const article = articleRef.current;
+    const sel = window.getSelection();
+    if (!article || !sel || sel.isCollapsed || !onPinExcerpt) return;
+    const plainText = sel.toString().trim();
+    if (!plainText) return;
+
+    const range = sel.getRangeAt(0);
+    const containerEl =
+      range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+        ? (range.commonAncestorContainer as HTMLElement)
+        : range.commonAncestorContainer.parentElement;
+    const lineHost = containerEl?.closest<HTMLElement>('[data-source-line]') || null;
+    const parsedLine = lineHost ? Number(lineHost.getAttribute('data-source-line')) : NaN;
+    const sourceLine = Number.isFinite(parsedLine) ? parsedLine : null;
+    const sourceHeading = lineHost ? findNearestHeadingBefore(article, lineHost) : null;
+
+    const wrapper = document.createElement('div');
+    wrapper.appendChild(range.cloneContents());
+    wrapper.querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-width-btn').forEach((el) => el.remove());
+
+    const htmlOut = wrapper.innerHTML.trim() || `<p>${plainText}</p>`;
+    const firstLine = plainText.split(/\r?\n/)[0] || plainText;
+    onPinExcerpt({
+      title: truncateLabel(firstLine, 20) || msg.pin.kindLabels.selection,
+      kind: 'selection',
+      html: htmlOut,
+      plainText,
+      sourceHeading,
+      sourceLine,
+    });
+    sel.removeAllRanges();
+  };
+
   return (
     <>
       <section
@@ -699,9 +941,28 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             className="md-body"
             style={{ fontSize: `${fontSize}px` }}
             onClick={handleArticleClick}
+            onContextMenu={handleArticleContextMenu}
           />
         </div>
       </section>
+
+      {selectionMenu && (
+        <div
+          className="selection-pin-menu"
+          style={{ left: `${selectionMenu.x}px`, top: `${selectionMenu.y}px` }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="selection-pin-btn"
+            data-action="pin-selection"
+            onClick={handlePinSelection}
+          >
+            <Pin size={13} strokeWidth={1.75} />
+            <span>{msg.preview.pinSelection}</span>
+          </button>
+        </div>
+      )}
 
       {zoomedDiagram && (
         <div

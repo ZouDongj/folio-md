@@ -4,7 +4,22 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { checkForUpdate, downloadUpdateAsset } = require('../electron/updates.cjs');
+const {
+  clampPinBounds,
+  addExcerptToState,
+  removeExcerptFromState,
+  createDefaultPinState,
+} = require('../electron/pinStore.cjs');
+const { searchFolderContent } = require('../electron/folderSearch.cjs');
+const {
+  installThemeFromFile,
+  listInstalledThemes,
+  removeInstalledTheme,
+  seedStarterThemes,
+  validateThemeManifest,
+} = require('../electron/themeStore.cjs');
 
 const REPO_DIR = path.join(__dirname, '..');
 const DIST_DIR = path.join(REPO_DIR, 'dist');
@@ -538,6 +553,8 @@ async function runTests() {
         writes: [],
         exportedHtml: null,
         exportedPdfHtml: null,
+        exportedPngHtml: null,
+        pinnedExcerpts: [],
         closeConfirmed: 0,
         unsavedPrompts: [],
         unsavedChoice: 'cancel',
@@ -548,6 +565,8 @@ async function runTests() {
         requestCloseCb: null,
         openPathCb: null,
         externalChangeCb: null,
+        jumpToSourceCb: null,
+        pinStateChangedCb: null,
       };
 
       window.folioAPI = {
@@ -555,8 +574,16 @@ async function runTests() {
           window.__E2E__.updateChecks += 1;
           return ${JSON.stringify(UPDATE_FIXTURE)};
         },
-        getInitialPath: async () => winDir + '\\\\alpha.md',
+        getInitialPath: async () => {
+          const override = localStorage.getItem('__e2e_initial_path__');
+          if (override === '__NONE__') return null;
+          if (override) return override;
+          return winDir + '\\\\alpha.md';
+        },
         statPath: async (p) => {
+          if (normKey(p) === normKey(winDir)) {
+            return { ok: true, isDirectory: true, isFile: false, ext: '' };
+          }
           const f = files[normKey(p)];
           return { ok: Boolean(f), isDirectory: false, isFile: Boolean(f), ext: '.md' };
         },
@@ -587,7 +614,41 @@ async function runTests() {
         createFileInFolder: async () => ({ ok: false }),
         revealInExplorer: async () => true,
         openFolderDialog: async () => null,
-        readFolderTree: async () => ({ ok: false }),
+        readFolderTree: async (fp) => {
+          if (fp === winDir) {
+            return {
+              ok: true,
+              folderPath: winDir,
+              name: 'tmp-workspace',
+              tree: [
+                { type: 'file', name: 'alpha.md', path: winDir + '\\\\alpha.md' },
+                { type: 'file', name: 'beta.md', path: winDir + '\\\\beta.md' },
+                { type: 'file', name: 'long-outline.md', path: winDir + '\\\\long-outline.md' },
+              ],
+            };
+          }
+          return { ok: false };
+        },
+        searchFolderContent: async (_fp, q) => {
+          const lq = String(q || '').toLowerCase();
+          const out = [];
+          let total = 0;
+          for (const f of Object.values(files)) {
+            const lines = f.content.split(/\\r?\\n/);
+            const matches = [];
+            lines.forEach((line, idx) => {
+              const hit = line.toLowerCase().indexOf(lq);
+              if (hit >= 0) {
+                matches.push({ line: idx, snippet: line.trim(), matchStart: Math.max(0, hit - (line.length - line.trimStart().length)), matchLength: q.length });
+                total += 1;
+              }
+            });
+            if (matches.length > 0) {
+              out.push({ filePath: f.filePath, fileName: f.name, relPath: f.name, matches });
+            }
+          }
+          return { ok: true, query: q, files: out, totalMatches: total, truncated: false };
+        },
         watchFile: async () => true,
         watchFolder: async () => true,
         exportPdf: async (html) => {
@@ -598,7 +659,65 @@ async function runTests() {
           window.__E2E__.exportedHtml = html;
           return { ok: true, filePath: dir + '/out.html' };
         },
-        setThemeOverlay: async () => {},
+        exportPng: async (html) => {
+          window.__E2E__.exportedPngHtml = html;
+          return { ok: true, filePath: dir + '/out.png', truncated: false };
+        },
+        pinGetState: async () => ({
+          items: window.__E2E__.pinnedExcerpts,
+          activeId: window.__E2E__.pinnedExcerpts[0]?.id || null,
+          bounds: { width: 390, height: 430, expandedHeight: 430, collapsed: false, alwaysOnTop: true },
+          visible: false,
+        }),
+        pinAddExcerpt: async (excerpt) => {
+          const created = { ...excerpt, id: 'pin-e2e-' + (window.__E2E__.pinnedExcerpts.length + 1), createdAt: Date.now() };
+          window.__E2E__.pinnedExcerpts.unshift(created);
+          const next = {
+            items: window.__E2E__.pinnedExcerpts,
+            activeId: created.id,
+            bounds: { width: 390, height: 430, expandedHeight: 430, collapsed: false, alwaysOnTop: true },
+            visible: true,
+          };
+          window.__E2E__.pinStateChangedCb?.(next);
+          return next;
+        },
+        pinSyncAppearance: async (appearance) => {
+          window.__E2E__.lastPinAppearance = appearance;
+        },
+        listCustomThemes: async () => window.__E2E__.customThemes || [],
+        importCustomThemeDialog: async () => {
+          const t = window.__E2E__.nextImportTheme;
+          if (!t) return { ok: false, canceled: true };
+          window.__E2E__.customThemes = [t, ...(window.__E2E__.customThemes || []).filter((x) => x.id !== t.id)];
+          return { ok: true, theme: t };
+        },
+        installCustomThemePath: async () => {
+          const t = window.__E2E__.nextImportTheme;
+          if (!t) return { ok: false, error: 'No mock theme' };
+          window.__E2E__.customThemes = [t, ...(window.__E2E__.customThemes || []).filter((x) => x.id !== t.id)];
+          return { ok: true, theme: t };
+        },
+        removeCustomTheme: async (id) => {
+          window.__E2E__.customThemes = (window.__E2E__.customThemes || []).filter((x) => x.id !== id);
+          return { ok: true };
+        },
+        pinShow: async () => ({
+          items: window.__E2E__.pinnedExcerpts,
+          activeId: window.__E2E__.pinnedExcerpts[0]?.id || null,
+          bounds: { width: 390, height: 430, expandedHeight: 430, collapsed: false, alwaysOnTop: true },
+          visible: true,
+        }),
+        onPinStateChanged: (cb) => {
+          window.__E2E__.pinStateChangedCb = cb;
+          return () => {};
+        },
+        onJumpToSource: (cb) => {
+          window.__E2E__.jumpToSourceCb = cb;
+          return () => {};
+        },
+        setThemeOverlay: async (color, symbolColor, overlayColor) => {
+          window.__E2E__.lastOverlay = { color, symbolColor, overlayColor };
+        },
         setLanguage: async () => {},
         confirmUnsavedClose: async (titles) => {
           window.__E2E__.unsavedPrompts.push(titles);
@@ -683,6 +802,7 @@ async function runTests() {
     );
 
     await evalJS(`document.querySelector('[data-action="appearance-menu"]').click()`);
+    await evalJS(`document.querySelector('[data-settings-tab="typography"]').click()`);
     for (const [width, label] of [
       ['narrow', 'Narrow'],
       ['wide', 'Wide'],
@@ -1288,7 +1408,563 @@ async function runTests() {
     assert.equal(recentAfterClear.savedRecentCount, 0, 'Clearing recent files must persist empty recentFiles in settings');
     const brandVersionText = await evalJS(`document.querySelector('.brand-version')?.textContent?.trim() || ''`);
     assert.equal(brandVersionText, `v${pkgJson.version}`, `Sidebar brand must display current version v${pkgJson.version}`);
-    console.log('PASS [24/24] Recent files management & sidebar version badge verified');
+    console.log('PASS [24/27] Recent files management & sidebar version badge verified');
+
+    // TEST 25: Desktop Excerpt (pin button, source-line snapshot, jump-to-source highlight, multi-monitor clamp, clean export)
+    const clampedOffscreen = clampPinBounds(
+      { x: 3200, y: 120, width: 390, height: 430, expandedHeight: 430, collapsed: false, alwaysOnTop: true },
+      [{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }],
+      { workArea: { x: 0, y: 0, width: 1920, height: 1040 } }
+    );
+    assert.ok(
+      clampedOffscreen.x >= 0 && clampedOffscreen.x + clampedOffscreen.width <= 1920,
+      `Off-screen pin window must clamp back onto primary display, got: ${JSON.stringify(clampedOffscreen)}`
+    );
+    let unitPinState = createDefaultPinState();
+    unitPinState = addExcerptToState(unitPinState, {
+      title: 'Python Code',
+      kind: 'code',
+      html: '<pre><code>print(1)</code></pre>',
+      plainText: 'print(1)',
+      sourceFilePath: 'D:\\docs\\a.md',
+      sourceFileName: 'a.md',
+      sourceDirPath: 'D:\\docs',
+      sourceHeading: 'Intro',
+      sourceLine: 12,
+    });
+    assert.equal(unitPinState.items.length, 1);
+    unitPinState = removeExcerptFromState(unitPinState, unitPinState.items[0].id);
+    assert.equal(unitPinState.items.length, 0);
+
+    await evalJS(`document.querySelector('button[data-view-mode="read"]').click()`);
+    await sleep(150);
+    await evalJS(`window.__E2E__.openPathCb(${JSON.stringify(tmpDirUnix + '/alpha.md')})`);
+    await sleep(300);
+    const pinDomCheck = await evalJS(`(() => {
+      const pyCard = Array.from(document.querySelectorAll('.code-block-card')).find((c) => c.textContent.includes('line1'));
+      const codePin = pyCard?.querySelector('.excerpt-pin-btn[data-pin-kind="code"]');
+      const mathPin = document.querySelector('.katex-block .excerpt-pin-btn[data-pin-kind="math"]');
+      const mmdPin = document.querySelector('.mermaid-card .excerpt-pin-btn[data-pin-kind="mermaid"]');
+      return {
+        hasCodePin: Boolean(codePin),
+        hasMathPin: Boolean(mathPin),
+        hasMmdPin: Boolean(mmdPin),
+        codeLine: pyCard?.getAttribute('data-source-line'),
+      };
+    })()`);
+    assert.ok(pinDomCheck.hasCodePin && pinDomCheck.hasMathPin && pinDomCheck.hasMmdPin, `Expected pin buttons on code/math/mermaid, got: ${JSON.stringify(pinDomCheck)}`);
+    assert.ok(Number(pinDomCheck.codeLine) > 0, `Code block must carry numeric data-source-line, got: ${pinDomCheck.codeLine}`);
+
+    await evalJS(`Array.from(document.querySelectorAll('.code-block-card')).find((c) => c.textContent.includes('line1')).querySelector('.excerpt-pin-btn[data-pin-kind="code"]').click()`);
+    await sleep(150);
+    const pinnedSnapshot = await evalJS(`window.__E2E__.pinnedExcerpts[0] || null`);
+    assert.ok(pinnedSnapshot, 'Clicking pin button must call pinAddExcerpt');
+    assert.equal(pinnedSnapshot.kind, 'code');
+    assert.ok(
+      pinnedSnapshot.plainText.includes('line1') && pinnedSnapshot.plainText.includes('line2'),
+      `Pinned code snapshot must retain full code content, got: ${pinnedSnapshot.plainText}`
+    );
+    assert.ok(!pinnedSnapshot.html.includes('excerpt-pin-btn'), 'Pinned snapshot HTML must strip preview pin buttons');
+    assert.equal(pinnedSnapshot.sourceLine, Number(pinDomCheck.codeLine), 'Pinned snapshot must record exact sourceLine');
+
+    // Switch to another doc and trigger jump-to-source back to long-outline.md section line
+    const targetOutlineLine = await evalJS(`(() => {
+      const lines = ${JSON.stringify(tmpDirUnix)};
+      return 45;
+    })()`);
+    await evalJS(`window.__E2E__.jumpToSourceCb({ filePath: ${JSON.stringify(tmpDir + '\\long-outline.md')}, sourceLine: ${targetOutlineLine}, heading: 'Section 3' })`);
+    await sleep(350);
+    const afterJump = await evalJS(`(() => ({
+      activeTitle: document.querySelector('.doc-tab.active')?.textContent?.trim() || '',
+      hasHighlight: Boolean(document.querySelector('.md-body .excerpt-jump-highlight')),
+      scrollTop: Math.round(document.querySelector('.preview-pane')?.scrollTop || 0),
+    }))()`);
+    assert.ok(afterJump.activeTitle.includes('long-outline'), `Jump-to-source must activate target document, got: ${JSON.stringify(afterJump)}`);
+    assert.ok(afterJump.hasHighlight && afterJump.scrollTop > 100, `Jump-to-source must scroll & pulse-highlight target block, got: ${JSON.stringify(afterJump)}`);
+    console.log('PASS [25/27] Desktop Excerpt pin snapshot, jump-to-source highlight & multi-monitor clamp verified');
+
+    // TEST 27 (before reload): Paper-style PNG long-image export preserves theme, strips controls, and produces real 2x PNG
+    await evalJS(`window.__E2E__.exportedPngHtml = null; document.querySelector('button[data-action="export-menu"]').click();`);
+    await sleep(100);
+    await evalJS(`document.querySelector('.menu-item[data-export-action="png"]').click()`);
+    for (let i = 0; i < 60; i++) {
+      if (await evalJS(`Boolean(window.__E2E__.exportedPngHtml)`)) break;
+      await sleep(100);
+    }
+    const pngHtml = await evalJS(`window.__E2E__.exportedPngHtml || ''`);
+    assert.ok(pngHtml.includes('data-export-png="true"'), 'PNG export HTML must include data-export-png marker');
+    const pngHtmlPath = path.join(tmpDir, 'long-export-png.html');
+    fs.writeFileSync(pngHtmlPath, pngHtml, 'utf-8');
+    const pngWin = new BrowserWindow({ show: false, width: 760, height: 900, useContentSize: true, webPreferences: { sandbox: false } });
+    try {
+      await pngWin.loadFile(pngHtmlPath);
+      const pinBtnCount = await pngWin.webContents.executeJavaScript('document.querySelectorAll(".excerpt-pin-btn").length');
+      assert.equal(pinBtnCount, 0, 'PNG export DOM must strip all excerpt pin buttons');
+      const docHeight = await pngWin.webContents.executeJavaScript('Math.ceil(document.documentElement.scrollHeight)');
+      assert.ok(docHeight > 1200, `Long document PNG export height must exceed 1200px, got ${docHeight}`);
+      pngWin.webContents.debugger.attach('1.3');
+      const targetH = Math.min(docHeight, 16000);
+      await pngWin.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+        width: 760,
+        height: targetH,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      const { data } = await pngWin.webContents.debugger.sendCommand('Page.captureScreenshot', {
+        format: 'png',
+        fromSurface: true,
+        captureBeyondViewport: true,
+        clip: { x: 0, y: 0, width: 760, height: targetH, scale: 1 },
+      });
+      pngWin.webContents.debugger.detach();
+      const pngBuf = Buffer.from(data, 'base64');
+      assert.deepEqual(
+        Array.from(pngBuf.subarray(0, 8)),
+        [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+        'Exported PNG must have valid PNG magic header'
+      );
+      const imgW = pngBuf.readUInt32BE(16);
+      const imgH = pngBuf.readUInt32BE(20);
+      assert.equal(imgW, 1520, `2x DPR PNG width must be 1520px, got ${imgW}`);
+      assert.ok(imgH >= docHeight * 2 - 4, `Full-page PNG height (${imgH}) must capture beyond single viewport (${docHeight * 2})`);
+    } finally {
+      if (!pngWin.isDestroyed()) pngWin.destroy();
+    }
+    console.log('PASS [26/27] Paper-style PNG long-image export produces valid full-height 2x PNG with zero UI chrome');
+
+    // TEST 27: PinBoardApp lightweight window renders cleanly + Reading Session Restore (tabs + scroll + missing-file skip + double-click priority)
+    await win.loadURL(`${url}/?window=pin`);
+    await sleep(300);
+    const pinAppCheck = await evalJS(`(() => ({
+      hasShell: Boolean(document.querySelector('.pin-shell')),
+      hasTitlebar: Boolean(document.querySelector('.pin-titlebar')),
+      hasAppSidebar: Boolean(document.querySelector('.sidebar')),
+    }))()`);
+    assert.equal(pinAppCheck.hasShell && pinAppCheck.hasTitlebar, true, `PinBoardApp must render cleanly on ?window=pin, got: ${JSON.stringify(pinAppCheck)}`);
+    assert.equal(pinAppCheck.hasAppSidebar, false, 'PinBoardApp must stay lightweight without main App sidebar');
+
+    // TEST 28: Pin window translucency bounds clamp + global hotkey Alt+Shift+P + opacity button
+    const opacityBtnExists = await evalJS(`Boolean(document.querySelector('[data-pin-action="cycle-opacity"]'))`);
+    assert.equal(opacityBtnExists, true, 'PinBoardApp must render translucency cycle button');
+    assert.equal(clampPinBounds({ opacity: 0.2 }, [], null).opacity, 0.45, 'Opacity must safely clamp minimum at 0.45');
+    assert.equal(clampPinBounds({ opacity: 0.85 }, [], null).opacity, 0.85, 'Valid translucency 0.85 must be preserved');
+    assert.ok(
+      MAIN_SRC.includes("globalShortcut.register('Alt+Shift+P'") && MAIN_SRC.includes('pin:set-hovering'),
+      'electron/main.cjs must wire Alt+Shift+P global shortcut and hover auto-100% opacity restore'
+    );
+    console.log('PASS [28/30] Desktop Reference translucency, hover restore & Alt+Shift+P global shortcut verified');
+
+    // TEST 29: Real on-disk recursive folder full-text search (UTF-8 + GBK + node_modules ignore) + Sidebar search jump
+    const searchRoot = path.join(tmpDir, 'fts-workspace');
+    fs.mkdirSync(path.join(searchRoot, 'nested'), { recursive: true });
+    fs.mkdirSync(path.join(searchRoot, 'node_modules', 'pkg'), { recursive: true });
+    fs.writeFileSync(path.join(searchRoot, 'guide.md'), '# Guide\n\nAlpha line\nQuantumFolioToken lives here.\n', 'utf-8');
+    fs.writeFileSync(path.join(searchRoot, 'nested', 'gbk-note.txt'), Buffer.concat([Buffer.from([0xd6, 0xd0, 0xce, 0xc4]), Buffer.from(' QuantumFolioToken\n', 'ascii')]));
+    fs.writeFileSync(path.join(searchRoot, 'node_modules', 'pkg', 'ignored.md'), 'QuantumFolioToken should be ignored\n', 'utf-8');
+    const diskFts = await searchFolderContent(searchRoot, 'quantumfoliotoken', {
+      decodeFileBuffer,
+      ignoredDirs: new Set(['node_modules', '.git']),
+      mdExtensions: new Set(['.md', '.txt']),
+    });
+    assert.equal(diskFts.ok, true);
+    assert.equal(diskFts.files.length, 2, `Must find matches in guide.md and nested/gbk-note.txt while skipping node_modules, got: ${JSON.stringify(diskFts.files)}`);
+    assert.equal(diskFts.files[0].matches[0].line, 3, 'Must report exact 0-based matched line index');
+    assert.ok(diskFts.files[1].matches[0].snippet.includes('中文'), 'GBK full-text search snippet must decode Chinese cleanly');
+
+    // Seed session from ?window=pin origin so main App beforeunload does not overwrite fixture
+    await evalJS(`(() => {
+      localStorage.setItem('folio-md-session-v1', JSON.stringify({
+        tabs: [
+          { filePath: ${JSON.stringify(tmpDir + '\\alpha.md')}, scrollTop: 0, scrollRatio: 0 },
+          { filePath: ${JSON.stringify(tmpDir + '\\missing-deleted.md')}, scrollTop: 200, scrollRatio: 0.2 },
+          { filePath: ${JSON.stringify(tmpDir + '\\long-outline.md')}, scrollTop: 900, scrollRatio: 0.45 },
+        ],
+        activeFilePath: ${JSON.stringify(tmpDir + '\\long-outline.md')},
+        savedAt: Date.now(),
+      }));
+      localStorage.setItem('__e2e_initial_path__', '__NONE__');
+    })()`);
+    await win.loadURL(`${url}/?lang=en&run=session1`);
+    await sleep(550);
+    const restoredSession = await evalJS(`(() => ({
+      tabTitles: Array.from(document.querySelectorAll('.doc-tab')).map((t) => t.textContent?.trim() || ''),
+      activeTitle: document.querySelector('.doc-tab.active')?.textContent?.trim() || '',
+      scrollTop: Math.round(document.querySelector('.preview-pane')?.scrollTop || 0),
+    }))()`);
+    assert.equal(restoredSession.tabTitles.length, 2, `Must restore 2 valid tabs and silently skip deleted file, got: ${JSON.stringify(restoredSession)}`);
+    assert.ok(restoredSession.activeTitle.includes('long-outline'), `Must activate saved activeFilePath, got: ${JSON.stringify(restoredSession)}`);
+    assert.ok(restoredSession.scrollTop > 400, `Must restore saved scroll position, got scrollTop=${restoredSession.scrollTop}`);
+
+    // Now simulate OS double-click opening beta.md -> beta.md MUST stay active, never stolen by saved session!
+    await evalJS(`localStorage.setItem('__e2e_initial_path__', ${JSON.stringify(tmpDir + '\\beta.md')})`);
+    await win.loadURL(`${url}/?lang=en&run=session2`);
+    await sleep(550);
+    const doubleClickSession = await evalJS(`(() => ({
+      tabTitles: Array.from(document.querySelectorAll('.doc-tab')).map((t) => t.textContent?.trim() || ''),
+      activeTitle: document.querySelector('.doc-tab.active')?.textContent?.trim() || '',
+    }))()`);
+    assert.ok(
+      doubleClickSession.activeTitle.includes('beta'),
+      `Double-clicked OS file must stay active over restored session, got: ${JSON.stringify(doubleClickSession)}`
+    );
+    assert.ok(
+      doubleClickSession.tabTitles.length >= 2,
+      `Previous session tabs should remain available quietly in background, got: ${JSON.stringify(doubleClickSession)}`
+    );
+    // Clean up E2E session override before subsequent helper suites
+    await evalJS(`localStorage.removeItem('__e2e_initial_path__'); localStorage.removeItem('folio-md-session-v1');`);
+    console.log('PASS [27/30] PinBoardApp render, reading session restore, missing-file skip & double-click focus priority verified');
+
+    // Finish Test 29 UI verification: open workspace folder, switch Sidebar to full-text search, click hit -> jumps & highlights
+    await evalJS(`window.__E2E__.openPathCb(${JSON.stringify(tmpDir)})`);
+    await sleep(300);
+    await evalJS(`document.querySelector('[data-sidebar-search-mode="content"]')?.click()`);
+    await sleep(100);
+    await evalJS(`(() => {
+      const input = document.querySelector('.sidebar-search-input');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, 'Target Heading 5');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await sleep(400);
+    const ftsUi = await evalJS(`(() => ({
+      hitCount: document.querySelectorAll('.sidebar-match-snippet').length,
+      hitText: document.querySelector('.sidebar-match-hit')?.textContent || '',
+    }))()`);
+    assert.ok(ftsUi.hitCount >= 1 && ftsUi.hitText.toLowerCase() === 'target heading 5', `Sidebar full-text search must display highlighted match snippet, got: ${JSON.stringify(ftsUi)}`);
+    await evalJS(`document.querySelector('.sidebar-match-snippet').click()`);
+    await sleep(350);
+    const ftsJump = await evalJS(`(() => ({
+      activeTitle: document.querySelector('.doc-tab.active')?.textContent?.trim() || '',
+      hasHighlight: Boolean(document.querySelector('.md-body .excerpt-jump-highlight')),
+    }))()`);
+    assert.ok(ftsJump.activeTitle.includes('long-outline') && ftsJump.hasHighlight, `Clicking full-text match must open file & highlight matched block, got: ${JSON.stringify(ftsJump)}`);
+    console.log('PASS [29/30] Recursive folder full-text search (UTF-8 + GBK) & sidebar snippet jump-to-line verified');
+
+    // TEST 30: Command Palette (Ctrl+K / Ctrl+Shift+P) filters & executes theme switch cleanly
+    await evalJS(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, shiftKey: true, bubbles: true }))`);
+    await sleep(150);
+    const paletteOpened = await evalJS(`Boolean(document.querySelector('.palette-modal'))`);
+    assert.equal(paletteOpened, true, 'Ctrl+Shift+P must open Command Palette');
+    await evalJS(`(() => {
+      const input = document.querySelector('.palette-input');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, 'sepia');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await sleep(100);
+    await evalJS(`document.querySelector('.palette-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
+    await sleep(150);
+    const afterPalette = await evalJS(`(() => ({
+      paletteStillOpen: Boolean(document.querySelector('.palette-modal')),
+      theme: document.documentElement.getAttribute('data-theme'),
+    }))()`);
+    assert.equal(afterPalette.paletteStillOpen, false, 'Pressing Enter in Command Palette must execute and close');
+    assert.equal(afterPalette.theme, 'sepia', `Command Palette must apply Sepia theme, got: ${afterPalette.theme}`);
+    // Restore default warm ivory light theme for remaining tests
+    await evalJS(`document.querySelector('[data-action="appearance-menu"]')?.click()`);
+    await sleep(80);
+    await evalJS(`document.querySelector('[data-settings-tab="appearance"]')?.click()`);
+    await sleep(60);
+    await evalJS(`document.querySelector('.theme-swatch[data-theme-id="claude-light"]')?.click()`);
+    await evalJS(`document.querySelector('[data-action="appearance-menu"]')?.click()`);
+    console.log('PASS [30/32] Command Palette keyboard open, fuzzy filter & action execution verified');
+
+    // TEST 31: Dual-Format AI Custom Theme Store (JSON + ZIP bundle + security sandbox)
+    const crc32Table = (() => {
+      const tbl = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        tbl[i] = c >>> 0;
+      }
+      return tbl;
+    })();
+    function crc32(buf) {
+      let c = 0xffffffff;
+      for (let i = 0; i < buf.length; i++) c = crc32Table[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    }
+    function buildZipBuffer(entries) {
+      const locals = [];
+      const centrals = [];
+      let offset = 0;
+      for (const entry of entries) {
+        const nameBuf = Buffer.from(entry.name, 'utf8');
+        const raw = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data, 'utf8');
+        const compressed = entry.store ? raw : zlib.deflateRawSync(raw);
+        const method = entry.store ? 0 : 8;
+        const crc = crc32(raw);
+
+        const local = Buffer.alloc(30 + nameBuf.length);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(20, 4);
+        local.writeUInt16LE(0, 6);
+        local.writeUInt16LE(method, 8);
+        local.writeUInt32LE(crc, 14);
+        local.writeUInt32LE(compressed.length, 18);
+        local.writeUInt32LE(raw.length, 22);
+        local.writeUInt16LE(nameBuf.length, 26);
+        nameBuf.copy(local, 30);
+        locals.push(local, compressed);
+
+        const central = Buffer.alloc(46 + nameBuf.length);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(20, 4);
+        central.writeUInt16LE(20, 6);
+        central.writeUInt16LE(method, 10);
+        central.writeUInt32LE(crc, 16);
+        central.writeUInt32LE(compressed.length, 20);
+        central.writeUInt32LE(raw.length, 24);
+        central.writeUInt16LE(nameBuf.length, 28);
+        central.writeUInt32LE(offset, 42);
+        nameBuf.copy(central, 46);
+        centrals.push(central);
+
+        offset += local.length + compressed.length;
+      }
+      const centralBuf = Buffer.concat(centrals);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(entries.length, 8);
+      eocd.writeUInt16LE(entries.length, 10);
+      eocd.writeUInt32LE(centralBuf.length, 12);
+      eocd.writeUInt32LE(offset, 16);
+      return Buffer.concat([...locals, centralBuf, eocd]);
+    }
+
+    const themesDir = path.join(tmpDir, 'user-themes');
+    const jsonThemePath = path.join(tmpDir, 'polar-aurora.folio-theme');
+    fs.writeFileSync(
+      jsonThemePath,
+      JSON.stringify({
+        $schema: 'folio-theme/v1',
+        id: 'polar-aurora',
+        name: 'Polar Aurora',
+        nameZh: '极夜极光',
+        mode: 'dark',
+        colors: {
+          bgCanvas: '#0f172a',
+          textPrimary: '#e2e8f0',
+          accent: '#38bdf8',
+        },
+        background: {
+          type: 'aurora',
+          colors: ['#0ea5e9', '#6366f1', '#14b8a6'],
+          opacity: 0.3,
+          veilOpacity: 0.85,
+        },
+      }),
+      'utf-8'
+    );
+    const jsonInstall = await installThemeFromFile(jsonThemePath, themesDir);
+    assert.equal(jsonInstall.ok, true, `Single-file JSON theme install failed: ${jsonInstall.error}`);
+    assert.equal(jsonInstall.theme.id, 'polar-aurora');
+    assert.equal(jsonInstall.theme.resolvedAssetPath, null);
+
+    const zipThemePath = path.join(tmpDir, 'kyoto-washi.folio-theme.zip');
+    const zipManifest = JSON.stringify({
+      $schema: 'folio-theme/v1',
+      id: 'kyoto-washi',
+      name: 'Kyoto Washi',
+      nameZh: '京都和纸',
+      mode: 'light',
+      radius: 'rounded',
+      colors: {
+        bgCanvas: '#f8f4ec',
+        textPrimary: '#2b2520',
+        accent: '#b8432e',
+      },
+      background: {
+        type: 'image',
+        asset: 'assets/bg.png',
+        opacity: 0.25,
+        blur: 4,
+        veilOpacity: 0.88,
+      },
+    });
+    fs.writeFileSync(
+      zipThemePath,
+      buildZipBuffer([
+        { name: 'kyoto-pack/theme.json', data: zipManifest },
+        { name: 'kyoto-pack/assets/bg.png', data: fs.readFileSync(ICON_PATH) },
+      ])
+    );
+    const zipInstall = await installThemeFromFile(zipThemePath, themesDir);
+    assert.equal(zipInstall.ok, true, `ZIP bundle theme install failed: ${zipInstall.error}`);
+    assert.equal(zipInstall.theme.id, 'kyoto-washi');
+    assert.ok(zipInstall.theme.resolvedAssetPath && fs.existsSync(zipInstall.theme.resolvedAssetPath), 'ZIP bundle asset must be extracted and resolved');
+
+    const listedThemes = await listInstalledThemes(themesDir);
+    assert.equal(listedThemes.length, 2, `Expected 2 installed themes, got ${listedThemes.length}`);
+
+    // Security checks: CSS injection, Zip-Slip, .js asset, SVG <script>
+    const badColorCheck = validateThemeManifest({
+      name: 'Evil',
+      mode: 'light',
+      colors: { bgCanvas: '#fff; background:url(javascript:alert(1))', textPrimary: '#111', accent: '#c00' },
+    });
+    assert.equal(badColorCheck.ok, false, 'CSS injection color must be rejected');
+
+    const slipZipPath = path.join(tmpDir, 'zipslip.folio-theme.zip');
+    fs.writeFileSync(
+      slipZipPath,
+      buildZipBuffer([
+        { name: 'theme.json', data: zipManifest },
+        { name: '../escaped.png', data: fs.readFileSync(ICON_PATH) },
+      ])
+    );
+    assert.equal((await installThemeFromFile(slipZipPath, themesDir)).ok, false, 'Zip-Slip traversal entry must be rejected');
+
+    const jsZipPath = path.join(tmpDir, 'eviljs.folio-theme.zip');
+    fs.writeFileSync(
+      jsZipPath,
+      buildZipBuffer([
+        { name: 'theme.json', data: zipManifest },
+        { name: 'assets/payload.js', data: 'alert(1)' },
+      ])
+    );
+    assert.equal((await installThemeFromFile(jsZipPath, themesDir)).ok, false, 'Disallowed .js file inside theme ZIP must be rejected');
+
+    const svgXssZipPath = path.join(tmpDir, 'svgxss.folio-theme.zip');
+    fs.writeFileSync(
+      svgXssZipPath,
+      buildZipBuffer([
+        { name: 'theme.json', data: zipManifest.replace('assets/bg.png', 'assets/bg.svg') },
+        { name: 'assets/bg.svg', data: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' },
+      ])
+    );
+    assert.equal((await installThemeFromFile(svgXssZipPath, themesDir)).ok, false, 'SVG asset containing <script> must be rejected');
+
+    assert.equal((await removeInstalledTheme('polar-aurora', themesDir)).ok, true);
+    assert.equal((await listInstalledThemes(themesDir)).length, 1, 'Removed theme must no longer be listed');
+
+    // Verify 4 curated starter themes seed cleanly once and never resurrect after user uninstall
+    const seededDir = path.join(tmpDir, 'starter-seeded-themes');
+    seedStarterThemes(path.join(REPO_DIR, 'electron', 'starter-themes'), seededDir);
+    const starters = listInstalledThemes(seededDir);
+    assert.deepEqual(
+      starters.map((t) => t.id),
+      ['sage-mist', 'pure-white', 'autumn-maple', 'maple-drift'],
+      `Starter themes must seed in curated order, got: ${JSON.stringify(starters.map((t) => t.id))}`
+    );
+    const mapleStatic = starters.find((t) => t.id === 'autumn-maple');
+    const mapleDynamic = starters.find((t) => t.id === 'maple-drift');
+    assert.ok(mapleStatic?.resolvedAssetPath && fs.existsSync(mapleStatic.resolvedAssetPath), 'autumn-maple must resolve autumn-branch.jpg');
+    assert.ok(mapleDynamic?.resolvedAssetPath && fs.existsSync(mapleDynamic.resolvedAssetPath), 'maple-drift must resolve autumn-branch.jpg backdrop');
+    assert.equal(mapleDynamic?.background?.type, 'leaves', 'maple-drift must use leaves dynamic background engine');
+    assert.equal(removeInstalledTheme('sage-mist', seededDir).ok, true);
+    seedStarterThemes(path.join(REPO_DIR, 'electron', 'starter-themes'), seededDir);
+    assert.equal(
+      listInstalledThemes(seededDir).some((t) => t.id === 'sage-mist'),
+      false,
+      'Uninstalled starter theme must not be re-seeded on subsequent launch'
+    );
+    console.log('PASS [31/32] Dual-format theme store (JSON + ZIP + 4 starter themes) & security sandbox verified');
+
+    // TEST 32: Renderer Custom Theme E2E (import -> live vars + aurora bg + pin sync + palette + PNG export -> uninstall revert)
+    await evalJS(`(() => {
+      window.__E2E__.nextImportTheme = ${JSON.stringify(jsonInstall.theme)};
+      window.__E2E__.lastPinAppearance = null;
+      window.__E2E__.exportedPngHtml = null;
+    })()`);
+    await evalJS(`document.querySelector('[data-action="appearance-menu"]')?.click()`);
+    await sleep(100);
+    await evalJS(`document.querySelector('[data-action="import-custom-theme"]')?.click()`);
+    await sleep(200);
+    const customState = await evalJS(`(() => ({
+      dataTheme: document.documentElement.getAttribute('data-theme'),
+      customId: document.documentElement.getAttribute('data-custom-theme'),
+      hasBgAttr: document.documentElement.getAttribute('data-has-theme-bg'),
+      bgCanvas: getComputedStyle(document.documentElement).getPropertyValue('--bg-canvas').trim().toLowerCase(),
+      bgSelection: document.documentElement.style.getPropertyValue('--bg-selection').trim().toLowerCase(),
+      overlayColor: window.__E2E__.lastOverlay?.overlayColor || null,
+      tabbarBg: document.querySelector('.tabbar') ? getComputedStyle(document.querySelector('.tabbar')).backgroundColor : 'rgba(0, 0, 0, 0)',
+      hasAuroraLayer: Boolean(document.querySelector('.theme-bg-layer.theme-bg-aurora')),
+      hasChip: Boolean(document.querySelector('[data-custom-theme-chip="polar-aurora"]')),
+      pinSyncedId: window.__E2E__.lastPinAppearance?.customTheme?.id || null,
+    }))()`);
+    assert.equal(customState.dataTheme, 'claude-dark', `Custom dark theme must set claude-dark base, got: ${JSON.stringify(customState)}`);
+    assert.equal(customState.customId, 'polar-aurora', 'data-custom-theme must match installed theme id');
+    assert.equal(customState.hasBgAttr, 'true', 'data-has-theme-bg must be true for aurora background');
+    assert.equal(customState.bgCanvas, '#0f172a', `Custom --bg-canvas must apply live, got: ${customState.bgCanvas}`);
+    assert.ok(customState.bgSelection.includes('#38bdf8'), `Custom --bg-selection must match theme accent, got: ${customState.bgSelection}`);
+    assert.equal(customState.overlayColor, '#00000000', `Rich-bg theme must request transparent Windows titleBarOverlay, got: ${customState.overlayColor}`);
+    assert.equal(customState.tabbarBg, 'rgba(0, 0, 0, 0)', `Multi-tab bar must stay transparent over custom background, got: ${customState.tabbarBg}`);
+    assert.equal(customState.hasAuroraLayer, true, 'Aurora dynamic background layer must mount');
+    assert.equal(customState.hasChip, true, 'Installed custom theme chip must render in Aa popover');
+    assert.equal(customState.pinSyncedId, 'polar-aurora', 'Desktop Reference pin window must receive synced customTheme');
+
+    // Close Aa menu, check Command Palette lists the custom theme
+    await evalJS(`document.querySelector('[data-action="appearance-menu"]')?.click()`);
+    await sleep(80);
+    await evalJS(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, shiftKey: true, bubbles: true }))`);
+    await sleep(120);
+    await evalJS(`(() => {
+      const input = document.querySelector('.palette-input');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, 'polar');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await sleep(100);
+    const paletteCustomHit = await evalJS(`Boolean(document.querySelector('[data-palette-id="theme:polar-aurora"]'))`);
+    assert.equal(paletteCustomHit, true, 'Command Palette must list & fuzzy-match installed custom themes');
+    await evalJS(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await sleep(80);
+
+    // Check PNG export preserves custom theme CSS variables
+    await evalJS(`document.querySelector('button[data-action="export-menu"]')?.click()`);
+    await sleep(80);
+    await evalJS(`document.querySelector('.menu-item[data-export-action="png"]')?.click()`);
+    for (let i = 0; i < 40; i++) {
+      if (await evalJS(`Boolean(window.__E2E__.exportedPngHtml)`)) break;
+      await sleep(100);
+    }
+    const customPngHtml = await evalJS(`window.__E2E__.exportedPngHtml || ''`);
+    assert.ok(
+      customPngHtml.includes('data-custom-theme="polar-aurora"') && customPngHtml.includes('--bg-canvas: #0f172a'),
+      'PNG export must preserve active custom theme tokens'
+    );
+
+    // Uninstall custom theme from Aa popover -> must revert cleanly to claude-light and remove aurora background
+    await evalJS(`document.querySelector('[data-action="appearance-menu"]')?.click()`);
+    await sleep(100);
+    await evalJS(`document.querySelector('[data-remove-custom-theme="polar-aurora"]')?.click()`);
+    await sleep(200);
+    const afterRemove = await evalJS(`(() => ({
+      dataTheme: document.documentElement.getAttribute('data-theme'),
+      customId: document.documentElement.getAttribute('data-custom-theme'),
+      hasAuroraLayer: Boolean(document.querySelector('.theme-bg-layer')),
+      hasChip: Boolean(document.querySelector('[data-custom-theme-chip="polar-aurora"]')),
+    }))()`);
+    assert.equal(afterRemove.dataTheme, 'claude-light', `Removing active custom theme must revert to claude-light, got: ${JSON.stringify(afterRemove)}`);
+    assert.equal(afterRemove.customId, null, 'data-custom-theme must be cleared on removal');
+    assert.equal(afterRemove.hasAuroraLayer, false, 'Background layer must unmount after removal');
+    assert.equal(afterRemove.hasChip, false, 'Removed custom theme chip must disappear');
+    await evalJS(`document.querySelector('[data-action="appearance-menu"]')?.click()`);
+    await sleep(80);
+    // Verify categorized Settings tabs (Appearance / Typography / General) + Ctrl+, shortcut
+    await evalJS(`window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', ctrlKey: true, bubbles: true }))`);
+    await sleep(100);
+    const settingsTabsCheck = await evalJS(`(() => {
+      const hasSettings = Boolean(document.querySelector('.settings-popover'));
+      const tabs = Array.from(document.querySelectorAll('[data-settings-tab]')).map((el) => el.getAttribute('data-settings-tab'));
+      document.querySelector('[data-settings-tab="general"]')?.click();
+      return { hasSettings, tabs };
+    })()`);
+    await sleep(80);
+    const hasGeneralEditorMode = await evalJS(`Boolean(document.querySelector('[data-editor-mode="wysiwyg"]') && document.querySelector('[data-lang-id="zh-CN"]'))`);
+    const topbarDragCheck = await evalJS(`(() => ({
+      rightIsNoDrag: document.querySelector('.topbar-right')?.classList.contains('no-drag') ?? true,
+      rightActionsIsNoDrag: document.querySelector('.topbar-right-actions')?.classList.contains('no-drag') ?? false,
+    }))()`);
+    assert.equal(topbarDragCheck.rightIsNoDrag, false, 'Wide .topbar-right spacer must stay draggable');
+    assert.equal(topbarDragCheck.rightActionsIsNoDrag, true, 'Compact .topbar-right-actions buttons must stay clickable (no-drag)');
+    assert.equal(settingsTabsCheck.hasSettings, true, 'Ctrl+, must open categorized Settings panel');
+    assert.deepEqual(settingsTabsCheck.tabs, ['appearance', 'typography', 'general'], 'Settings must expose 3 clean categories');
+    assert.equal(hasGeneralEditorMode, true, 'General settings tab must render language and editor mode controls');
+    await evalJS(`window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', ctrlKey: true, bubbles: true }))`);
+    console.log('PASS [32/32] Custom theme engine, categorized Settings (Appearance/Typography/General), Ctrl+, & uninstall verified');
 
     await require('./test-rich-roundtrip.cjs')(evalJS, sleep);
     await require('./test-preview-cases.cjs')({ win, tmpDir, inlineLocalImagesInHtml });

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, screen, globalShortcut } = require('electron');
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -6,6 +6,22 @@ const os = require('os');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 const { checkForUpdate, downloadUpdateAsset } = require('./updates.cjs');
+const { searchFolderContent } = require('./folderSearch.cjs');
+const {
+  listInstalledThemes,
+  installThemeFromFile,
+  removeInstalledTheme,
+  seedStarterThemes,
+} = require('./themeStore.cjs');
+const {
+  PIN_COLLAPSED_HEIGHT,
+  createDefaultPinState,
+  clampPinBounds,
+  loadPinStateSync,
+  addExcerptToState,
+  removeExcerptFromState,
+  clearPinState,
+} = require('./pinStore.cjs');
 
 const isDev = !app.isPackaged && (process.env.FOLIO_DEV || '').trim() === '1';
 const isMac = process.platform === 'darwin';
@@ -27,6 +43,16 @@ const IGNORED_DIRS = new Set([
 ]);
 
 let mainWindow = null;
+let pinWindow = null;
+let pinState = null;
+let pinAppearance = {
+  theme: 'claude-light',
+  fontStyle: 'editorial',
+  customFontFamily: '',
+  fontSize: 15,
+  language: 'en',
+};
+let isAppQuitting = false;
 let isQuittingConfirmed = false;
 let fileWatcher = null;
 let watchedFilePath = null;
@@ -48,6 +74,8 @@ const IMAGE_MIME_TYPES = {
   '.bmp': 'image/bmp',
   '.ico': 'image/x-icon',
   '.avif': 'image/avif',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
 };
 
 const MAIN_STRINGS = {
@@ -69,6 +97,9 @@ const MAIN_STRINGS = {
     exportPdfTitle: '导出为 PDF 文档',
     pdfFilter: 'PDF 文档',
     exportPdfFailed: '导出 PDF 失败',
+    exportPngTitle: '导出为 PNG 长图',
+    pngFilter: 'PNG 图片',
+    exportPngFailed: '导出 PNG 长图失败',
     unsavedCloseTitle: '未保存的更改',
     unsavedCloseMessage: (count) =>
       count === 1 ? '当前有 1 篇文档尚未保存，退出前是否保存？' : `当前有 ${count} 篇文档尚未保存，退出前是否保存？`,
@@ -107,6 +138,9 @@ const MAIN_STRINGS = {
     exportPdfTitle: 'Export as PDF',
     pdfFilter: 'PDF Document',
     exportPdfFailed: 'Failed to export PDF',
+    exportPngTitle: 'Export as PNG Image',
+    pngFilter: 'PNG Image',
+    exportPngFailed: 'Failed to export PNG image',
     unsavedCloseTitle: 'Unsaved Changes',
     unsavedCloseMessage: (count) =>
       count === 1
@@ -606,8 +640,222 @@ function createWindow() {
     isQuittingConfirmed = false;
     stopFileWatcher();
     stopFolderWatcher();
+    destroyPinWindow();
     mainWindow = null;
   });
+}
+
+function getPinStorePath() {
+  return path.join(app.getPath('userData'), 'folio-pins.json');
+}
+
+function getPinState() {
+  if (!pinState) {
+    pinState = loadPinStateSync(getPinStorePath());
+  }
+  return pinState;
+}
+
+function getPinStateWithVisibility() {
+  const state = getPinState();
+  const visible = Boolean(pinWindow && !pinWindow.isDestroyed() && pinWindow.isVisible());
+  return { ...state, visible };
+}
+
+let pinPersistTimer = null;
+function persistPinState(immediate = false) {
+  const writeNow = () => {
+    pinPersistTimer = null;
+    try {
+      const data = JSON.stringify(getPinState(), null, 2);
+      atomicWriteFile(getPinStorePath(), Buffer.from(data, 'utf-8')).catch(() => {});
+    } catch {
+      // ignore persistence errors
+    }
+  };
+  if (pinPersistTimer) clearTimeout(pinPersistTimer);
+  if (immediate) {
+    writeNow();
+  } else {
+    pinPersistTimer = setTimeout(writeNow, 180);
+  }
+}
+
+function broadcastPinState() {
+  const payload = getPinStateWithVisibility();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('pin:state-changed', payload);
+  }
+  if (pinWindow && !pinWindow.isDestroyed()) {
+    pinWindow.webContents.send('pin:state-changed', payload);
+  }
+}
+
+function getThemeBgColor(theme, customTheme = null) {
+  if (customTheme && customTheme.colors && typeof customTheme.colors.bgCanvas === 'string') {
+    return customTheme.colors.bgCanvas;
+  }
+  switch (theme) {
+    case 'claude-dark':
+      return '#242422';
+    case 'sepia':
+      return '#F5EFE1';
+    case 'midnight':
+      return '#161615';
+    default:
+      return '#FAF9F5';
+  }
+}
+
+function getClampedPinBounds(rawBounds) {
+  try {
+    return clampPinBounds(rawBounds, screen.getAllDisplays(), screen.getPrimaryDisplay());
+  } catch {
+    return clampPinBounds(rawBounds, [], null);
+  }
+}
+
+function ensurePinWindow() {
+  if (pinWindow && !pinWindow.isDestroyed()) {
+    return pinWindow;
+  }
+
+  const state = getPinState();
+  const safeBounds = getClampedPinBounds(state.bounds);
+  state.bounds = safeBounds;
+
+  const iconPath = path.join(__dirname, '..', 'build', isMac ? 'icon-mac.png' : 'icon.png');
+  pinWindow = new BrowserWindow({
+    x: safeBounds.x,
+    y: safeBounds.y,
+    width: safeBounds.width,
+    height: safeBounds.collapsed ? PIN_COLLAPSED_HEIGHT : safeBounds.expandedHeight,
+    minWidth: 280,
+    minHeight: safeBounds.collapsed ? PIN_COLLAPSED_HEIGHT : 220,
+    frame: false,
+    show: false,
+    alwaysOnTop: safeBounds.alwaysOnTop !== false,
+    resizable: !safeBounds.collapsed,
+    maximizable: false,
+    minimizable: true,
+    backgroundColor: getThemeBgColor(pinAppearance.theme),
+    title: 'Folio — Desktop Reference',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      webSecurity: true,
+    },
+  });
+
+  if (isMac) {
+    pinWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  }
+
+  if (isDev) {
+    pinWindow.loadURL('http://localhost:5173/?window=pin');
+  } else {
+    pinWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), {
+      query: { window: 'pin' },
+    });
+  }
+
+  pinWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  pinWindow.webContents.on('did-finish-load', () => {
+    if (!pinWindow || pinWindow.isDestroyed()) return;
+    pinWindow.webContents.send('pin:appearance-changed', pinAppearance);
+    pinWindow.webContents.send('pin:state-changed', getPinStateWithVisibility());
+  });
+
+  const syncBoundsFromWindow = () => {
+    if (!pinWindow || pinWindow.isDestroyed()) return;
+    const b = pinWindow.getBounds();
+    const s = getPinState();
+    s.bounds = {
+      ...s.bounds,
+      x: b.x,
+      y: b.y,
+      width: b.width,
+      height: b.height,
+      ...(s.bounds.collapsed ? {} : { expandedHeight: Math.max(220, b.height) }),
+    };
+    persistPinState();
+  };
+
+  pinWindow.on('move', syncBoundsFromWindow);
+  pinWindow.on('resize', syncBoundsFromWindow);
+  pinWindow.on('show', () => broadcastPinState());
+  pinWindow.on('hide', () => broadcastPinState());
+
+  pinWindow.on('close', (event) => {
+    if (isAppQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+    event.preventDefault();
+    pinWindow.hide();
+  });
+
+  pinWindow.on('closed', () => {
+    pinWindow = null;
+    broadcastPinState();
+  });
+
+  return pinWindow;
+}
+
+function showPinWindowInactive() {
+  const win = ensurePinWindow();
+  const state = getPinState();
+  const safe = getClampedPinBounds(state.bounds);
+  state.bounds = safe;
+
+  win.setMinimumSize(280, safe.collapsed ? PIN_COLLAPSED_HEIGHT : 220);
+  win.setResizable(!safe.collapsed);
+  win.setBounds({
+    x: safe.x,
+    y: safe.y,
+    width: safe.width,
+    height: safe.collapsed ? PIN_COLLAPSED_HEIGHT : safe.expandedHeight,
+  });
+  win.setAlwaysOnTop(safe.alwaysOnTop !== false, 'floating');
+  if (typeof win.setOpacity === 'function') {
+    win.setOpacity(typeof safe.opacity === 'number' ? safe.opacity : 1);
+  }
+
+  if (!win.isVisible()) {
+    win.showInactive();
+  }
+  broadcastPinState();
+}
+
+function togglePinWindowVisibility() {
+  if (pinWindow && !pinWindow.isDestroyed() && pinWindow.isVisible()) {
+    hidePinWindow();
+  } else {
+    showPinWindowInactive();
+  }
+}
+
+function hidePinWindow() {
+  if (pinWindow && !pinWindow.isDestroyed() && pinWindow.isVisible()) {
+    pinWindow.hide();
+  }
+  broadcastPinState();
+}
+
+function destroyPinWindow() {
+  isAppQuitting = true;
+  persistPinState(true);
+  if (pinWindow && !pinWindow.isDestroyed()) {
+    pinWindow.destroy();
+  }
+  pinWindow = null;
 }
 
 const gotSingleLock = app.requestSingleInstanceLock();
@@ -731,19 +979,23 @@ ipcMain.handle('app:install-update', async () => {
   }
 });
 
-ipcMain.handle('window:set-theme-overlay', (_event, { color, symbolColor }) => {
+ipcMain.handle('window:set-theme-overlay', (_event, { color, symbolColor, overlayColor }) => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   try {
-    mainWindow.setBackgroundColor(color);
+    if (color) mainWindow.setBackgroundColor(color);
     if (!isMac && typeof mainWindow.setTitleBarOverlay === 'function') {
       mainWindow.setTitleBarOverlay({
-        color,
+        color: overlayColor || color,
         symbolColor,
         height: 44,
       });
     }
   } catch {
-    // ignore on platforms without overlay
+    try {
+      if (!isMac && typeof mainWindow.setTitleBarOverlay === 'function' && color) {
+        mainWindow.setTitleBarOverlay({ color, symbolColor, height: 44 });
+      }
+    } catch {}
   }
 });
 
@@ -1240,6 +1492,309 @@ ipcMain.handle('export:pdf', async (_event, { html, defaultName }) => {
   } finally {
     if (printWin && !printWin.isDestroyed()) {
       printWin.close();
+    }
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+  }
+});
+
+app.on('before-quit', () => {
+  destroyPinWindow();
+});
+
+app.on('will-quit', () => {
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    // ignore
+  }
+});
+
+app.whenReady().then(() => {
+  try {
+    globalShortcut.register('Alt+Shift+P', () => {
+      togglePinWindowVisibility();
+    });
+  } catch {
+    // ignore if global shortcut cannot be registered on system
+  }
+});
+
+let starterThemesSeeded = false;
+
+function getThemesRootDir() {
+  const dir = path.join(app.getPath('userData'), 'themes');
+  if (!starterThemesSeeded) {
+    starterThemesSeeded = true;
+    seedStarterThemes(path.join(__dirname, 'starter-themes'), dir);
+  }
+  return dir;
+}
+
+ipcMain.handle('theme:list', () => listInstalledThemes(getThemesRootDir()));
+
+ipcMain.handle('theme:import-dialog', async () => {
+  if (!mainWindow) return { ok: false, canceled: true };
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: currentLanguage === 'zh-CN' ? '导入 Folio 主题包' : 'Import Folio Theme Package',
+    properties: ['openFile'],
+    filters: [
+      {
+        name: currentLanguage === 'zh-CN' ? 'Folio 主题包' : 'Folio Theme Package',
+        extensions: ['folio-theme', 'json', 'zip', 'ftheme'],
+      },
+    ],
+  });
+  if (result.canceled || !result.filePaths?.length) {
+    return { ok: false, canceled: true };
+  }
+  return installThemeFromFile(result.filePaths[0], getThemesRootDir());
+});
+
+ipcMain.handle('theme:install-path', (_event, filePath) => {
+  return installThemeFromFile(filePath, getThemesRootDir());
+});
+
+ipcMain.handle('theme:remove', (_event, id) => {
+  return removeInstalledTheme(id, getThemesRootDir());
+});
+
+ipcMain.handle('folder:search-content', async (_event, { folderPath, query }) => {
+  return searchFolderContent(folderPath, query, {
+    decodeFileBuffer,
+    ignoredDirs: IGNORED_DIRS,
+    mdExtensions: MD_EXTENSIONS,
+  });
+});
+
+ipcMain.handle('pin:get-state', () => getPinStateWithVisibility());
+
+ipcMain.handle('pin:add-excerpt', (_event, excerpt) => {
+  if (!excerpt || typeof excerpt.html !== 'string') {
+    return getPinStateWithVisibility();
+  }
+  pinState = addExcerptToState(getPinState(), excerpt);
+  persistPinState(true);
+  showPinWindowInactive();
+  return getPinStateWithVisibility();
+});
+
+ipcMain.handle('pin:remove-excerpt', (_event, id) => {
+  pinState = removeExcerptFromState(getPinState(), id);
+  persistPinState(true);
+  if (pinState.items.length === 0) {
+    hidePinWindow();
+  } else {
+    broadcastPinState();
+  }
+  return getPinStateWithVisibility();
+});
+
+ipcMain.handle('pin:clear-excerpts', () => {
+  pinState = clearPinState(getPinState());
+  persistPinState(true);
+  hidePinWindow();
+  return getPinStateWithVisibility();
+});
+
+ipcMain.handle('pin:select-excerpt', (_event, id) => {
+  const s = getPinState();
+  if (s.items.some((item) => item.id === id)) {
+    s.activeId = id;
+    if (s.bounds.collapsed) {
+      s.bounds = {
+        ...s.bounds,
+        collapsed: false,
+        height: s.bounds.expandedHeight || 430,
+      };
+      showPinWindowInactive();
+    } else {
+      broadcastPinState();
+    }
+    persistPinState();
+  }
+  return getPinStateWithVisibility();
+});
+
+ipcMain.handle('pin:set-always-on-top', (_event, flag) => {
+  const s = getPinState();
+  const nextTop = Boolean(flag);
+  s.bounds = { ...s.bounds, alwaysOnTop: nextTop };
+  if (pinWindow && !pinWindow.isDestroyed()) {
+    pinWindow.setAlwaysOnTop(nextTop, 'floating');
+  }
+  persistPinState();
+  broadcastPinState();
+  return getPinStateWithVisibility();
+});
+
+ipcMain.handle('pin:set-opacity', (_event, rawOpacity) => {
+  const s = getPinState();
+  const nextOpacity =
+    typeof rawOpacity === 'number' && Number.isFinite(rawOpacity)
+      ? Math.round(Math.max(0.45, Math.min(1, rawOpacity)) * 100) / 100
+      : 1;
+  s.bounds = { ...s.bounds, opacity: nextOpacity };
+  if (pinWindow && !pinWindow.isDestroyed() && typeof pinWindow.setOpacity === 'function') {
+    pinWindow.setOpacity(nextOpacity);
+  }
+  persistPinState();
+  broadcastPinState();
+  return getPinStateWithVisibility();
+});
+
+ipcMain.handle('pin:set-hovering', (_event, hovering) => {
+  if (!pinWindow || pinWindow.isDestroyed() || typeof pinWindow.setOpacity !== 'function') return;
+  const s = getPinState();
+  const baseOpacity = typeof s.bounds?.opacity === 'number' ? s.bounds.opacity : 1;
+  if (baseOpacity >= 0.99) return;
+  pinWindow.setOpacity(hovering ? 1 : baseOpacity);
+});
+
+ipcMain.handle('pin:toggle-collapse', () => {
+  const s = getPinState();
+  const nextCollapsed = !s.bounds.collapsed;
+  const currentBounds = pinWindow && !pinWindow.isDestroyed() ? pinWindow.getBounds() : s.bounds;
+  const expandedHeight = nextCollapsed
+    ? Math.max(220, currentBounds.height || s.bounds.expandedHeight || 430)
+    : Math.max(220, s.bounds.expandedHeight || 430);
+  s.bounds = getClampedPinBounds({
+    ...s.bounds,
+    x: currentBounds.x,
+    y: currentBounds.y,
+    width: currentBounds.width,
+    expandedHeight,
+    collapsed: nextCollapsed,
+    height: nextCollapsed ? PIN_COLLAPSED_HEIGHT : expandedHeight,
+  });
+  if (pinWindow && !pinWindow.isDestroyed()) {
+    pinWindow.setMinimumSize(280, nextCollapsed ? PIN_COLLAPSED_HEIGHT : 220);
+    pinWindow.setResizable(!nextCollapsed);
+    pinWindow.setBounds({
+      x: s.bounds.x,
+      y: s.bounds.y,
+      width: s.bounds.width,
+      height: nextCollapsed ? PIN_COLLAPSED_HEIGHT : s.bounds.expandedHeight,
+    });
+  }
+  persistPinState();
+  broadcastPinState();
+  return getPinStateWithVisibility();
+});
+
+ipcMain.handle('pin:show', () => {
+  showPinWindowInactive();
+  return getPinStateWithVisibility();
+});
+
+ipcMain.handle('pin:hide', () => {
+  hidePinWindow();
+  return getPinStateWithVisibility();
+});
+
+ipcMain.handle('pin:sync-appearance', (_event, appearance) => {
+  if (!appearance || typeof appearance !== 'object') return;
+  pinAppearance = { ...pinAppearance, ...appearance };
+  if (pinWindow && !pinWindow.isDestroyed()) {
+    pinWindow.setBackgroundColor(getThemeBgColor(pinAppearance.theme, pinAppearance.customTheme));
+    pinWindow.webContents.send('pin:appearance-changed', pinAppearance);
+  }
+});
+
+ipcMain.handle('pin:jump-to-source', (_event, target) => {
+  if (!target || !mainWindow || mainWindow.isDestroyed()) return false;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  mainWindow.webContents.send('app:jump-to-source', target);
+  return true;
+});
+
+ipcMain.handle('export:png', async (_event, { html, defaultName }) => {
+  if (!mainWindow) return { ok: false, canceled: true };
+  const t = getMainStrings();
+  const saveResult = await dialog.showSaveDialog(mainWindow, {
+    title: t.exportPngTitle,
+    defaultPath: (defaultName || 'document') + '.png',
+    filters: [{ name: t.pngFilter, extensions: ['png'] }],
+  });
+  if (saveResult.canceled || !saveResult.filePath) {
+    return { ok: false, canceled: true };
+  }
+
+  const tmpPath = path.join(os.tmpdir(), `folio-export-png-${Date.now()}.html`);
+  const MAX_PNG_CSS_HEIGHT = 16000;
+  let captureWin = null;
+  let attached = false;
+  try {
+    await fs.promises.writeFile(tmpPath, html, 'utf-8');
+    captureWin = new BrowserWindow({
+      show: false,
+      width: 760,
+      height: 900,
+      useContentSize: true,
+      webPreferences: {
+        sandbox: false,
+        webSecurity: false,
+      },
+    });
+    await captureWin.loadFile(tmpPath);
+    await captureWin.webContents.executeJavaScript(`
+      (async () => {
+        if (document.fonts && document.fonts.ready) {
+          await document.fonts.ready;
+        }
+        const imgs = Array.from(document.images);
+        await Promise.all(
+          imgs.map((img) =>
+            img.complete
+              ? Promise.resolve()
+              : new Promise((resolve) => {
+                  img.addEventListener('load', resolve, { once: true });
+                  img.addEventListener('error', resolve, { once: true });
+                })
+          )
+        );
+      })()
+    `);
+    await new Promise((r) => setTimeout(r, 200));
+
+    const contentHeight = await captureWin.webContents.executeJavaScript(
+      'Math.max(200, Math.ceil(Math.max(document.documentElement.scrollHeight, document.body.scrollHeight)))'
+    );
+    const truncated = contentHeight > MAX_PNG_CSS_HEIGHT;
+    const targetHeight = Math.min(contentHeight, MAX_PNG_CSS_HEIGHT);
+    const scale = targetHeight <= 8000 ? 2 : targetHeight <= 14000 ? 1.5 : 1;
+
+    captureWin.webContents.debugger.attach('1.3');
+    attached = true;
+    await captureWin.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+      width: 760,
+      height: targetHeight,
+      deviceScaleFactor: scale,
+      mobile: false,
+    });
+    const { data } = await captureWin.webContents.debugger.sendCommand('Page.captureScreenshot', {
+      format: 'png',
+      fromSurface: true,
+      captureBeyondViewport: true,
+      clip: { x: 0, y: 0, width: 760, height: targetHeight, scale: 1 },
+    });
+
+    const pngBuffer = Buffer.from(data, 'base64');
+    await atomicWriteFile(saveResult.filePath, pngBuffer);
+    return { ok: true, filePath: saveResult.filePath, truncated };
+  } catch (err) {
+    return { ok: false, error: err.message || t.exportPngFailed };
+  } finally {
+    if (attached && captureWin && !captureWin.isDestroyed()) {
+      try {
+        captureWin.webContents.debugger.detach();
+      } catch {}
+    }
+    if (captureWin && !captureWin.isDestroyed()) {
+      captureWin.close();
     }
     try {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);

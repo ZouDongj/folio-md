@@ -230,17 +230,22 @@ export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
     }
   };
 
-  md.renderer.rules.math_block = (tokens, idx) => {
-    const expr = tokens[idx].content;
+  md.renderer.rules.math_block = (tokens, idx, _options, env) => {
+    const renderEnv = env as RenderEnv | undefined;
+    const msg = getMessages(renderEnv?.language || 'zh-CN');
+    const token = tokens[idx];
+    const lineAttr = Array.isArray(token.map) ? ` data-source-line="${token.map[0]}"` : '';
+    const pinBtn = `<button type="button" class="excerpt-pin-btn excerpt-pin-float" data-pin-kind="math" title="${escapeHtml(msg.preview.pinToDesktopTitle)}">${escapeHtml(msg.preview.pinToDesktop)}</button>`;
+    const expr = token.content;
     try {
       const rendered = katex.renderToString(expr, {
         displayMode: true,
         throwOnError: false,
         strict: 'ignore',
       });
-      return `<div class="katex-block">${rendered}</div>\n`;
+      return `<div class="katex-block"${lineAttr}>${pinBtn}${rendered}</div>\n`;
     } catch {
-      return `<div class="katex-block"><span class="katex-error-pill">${escapeHtml(expr)}</span></div>\n`;
+      return `<div class="katex-block"${lineAttr}>${pinBtn}<span class="katex-error-pill">${escapeHtml(expr)}</span></div>\n`;
     }
   };
 }
@@ -249,14 +254,18 @@ export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
  * GitHub-style Callout Alerts (> [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION])
  */
 function transformAlerts(html: string, language: Language): string {
-  const alerts = getMessages(language).preview.alerts;
+  const msg = getMessages(language);
+  const alerts = msg.preview.alerts;
+  const pinBtn = `<button type="button" class="excerpt-pin-btn excerpt-pin-float" data-pin-kind="alert" title="${escapeHtml(msg.preview.pinToDesktopTitle)}">${escapeHtml(msg.preview.pinToDesktop)}</button>`;
   return html.replace(
-    /<blockquote>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s*<br\s*\/?>|\s*\n|\s*)([\s\S]*?)<\/blockquote>/gi,
-    (_match, rawType: string, rest: string) => {
+    /<blockquote([^>]*)>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s*<br\s*\/?>|\s*\n|\s*)([\s\S]*?)<\/blockquote>/gi,
+    (_match, bqAttrs: string, rawType: string, rest: string) => {
       const type = rawType.toLowerCase() as keyof typeof alerts;
       const label = alerts[type] || alerts.note;
+      const lineMatch = bqAttrs.match(/\sdata-source-line="(\d+)"/i);
+      const lineAttr = lineMatch ? ` data-source-line="${lineMatch[1]}"` : '';
       const body = rest.trim().startsWith('</p>') ? rest.replace(/^<\/p>/, '') : `<p>${rest}`;
-      return `<div class="folio-alert folio-alert-${type}"><div class="folio-alert-title"><span>${label}</span></div>${body}</div>`;
+      return `<div class="folio-alert folio-alert-${type}"${lineAttr}>${pinBtn}<div class="folio-alert-title"><span>${label}</span></div>${body}</div>`;
     }
   );
 }
@@ -309,6 +318,22 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
     }
   });
 
+  // Inject data-source-line on top-level block elements for precise "Back to Source" jumps
+  const BLOCK_LINE_TYPES = new Set([
+    'paragraph_open',
+    'bullet_list_open',
+    'ordered_list_open',
+    'blockquote_open',
+    'heading_open',
+  ]);
+  md.core.ruler.push('block_source_lines', (state) => {
+    for (const token of state.tokens) {
+      if (token.level === 0 && Array.isArray(token.map) && BLOCK_LINE_TYPES.has(token.type)) {
+        token.attrSet('data-source-line', String(token.map[0]));
+      }
+    }
+  });
+
   // Heading IDs + TOC extraction
   const defaultHeadingOpen =
     md.renderer.rules.heading_open ||
@@ -349,12 +374,15 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
     const lang = info.split(/\s+/)[0].toLowerCase();
     const code = token.content;
 
+    const lineAttr = Array.isArray(token.map) ? ` data-source-line="${token.map[0]}"` : '';
+
     if (lang === 'mermaid') {
       const b64 = toBase64(code.trim());
-      return `<div class="mermaid-card">
+      return `<div class="mermaid-card"${lineAttr}>
         <div class="mermaid-card-header">
           <span class="code-block-lang">mermaid</span>
-          <div style="display:flex;gap:4px;">
+          <div class="card-header-actions">
+            <button type="button" class="code-copy-btn excerpt-pin-btn" data-pin-kind="mermaid" title="${escapeHtml(msg.preview.pinToDesktopTitle)}">${escapeHtml(msg.preview.pinToDesktop)}</button>
             <button type="button" class="code-copy-btn mermaid-zoom-btn" title="${escapeHtml(msg.preview.zoomDiagramTitle)}">${escapeHtml(msg.common.zoom)}</button>
             <button type="button" class="code-copy-btn" data-copy-b64="${b64}" title="${escapeHtml(msg.preview.copySourceTitle)}">${escapeHtml(msg.common.copy)}</button>
           </div>
@@ -378,17 +406,27 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
     }
 
     const b64 = toBase64(code);
-    return `<div class="code-block-card">
+    return `<div class="code-block-card"${lineAttr}>
       <div class="code-block-header">
         <span class="code-block-lang">${escapeHtml(displayLang)}</span>
-        <button type="button" class="code-copy-btn" data-copy-b64="${b64}" title="${escapeHtml(msg.preview.copyCodeTitle)}">${escapeHtml(msg.common.copy)}</button>
+        <div class="card-header-actions">
+          <button type="button" class="code-copy-btn excerpt-pin-btn" data-pin-kind="code" title="${escapeHtml(msg.preview.pinToDesktopTitle)}">${escapeHtml(msg.preview.pinToDesktop)}</button>
+          <button type="button" class="code-copy-btn" data-copy-b64="${b64}" title="${escapeHtml(msg.preview.copyCodeTitle)}">${escapeHtml(msg.common.copy)}</button>
+        </div>
       </div>
       <pre><code class="hljs language-${escapeHtml(displayLang)}">${highlighted}</code></pre>
     </div>\n`;
   };
 
   // Wrap tables for clean horizontal scrolling
-  md.renderer.rules.table_open = () => '<div class="table-scroll"><table>';
+  md.renderer.rules.table_open = (tokens, idx, _options, env) => {
+    const renderEnv = env as RenderEnv | undefined;
+    const msg = getMessages(renderEnv?.language || 'zh-CN');
+    const token = tokens[idx];
+    const lineAttr = Array.isArray(token.map) ? ` data-source-line="${token.map[0]}"` : '';
+    const pinBtn = `<button type="button" class="excerpt-pin-btn excerpt-pin-float" data-pin-kind="table" title="${escapeHtml(msg.preview.pinToDesktopTitle)}">${escapeHtml(msg.preview.pinToDesktop)}</button>`;
+    return `<div class="table-scroll"${lineAttr}>${pinBtn}<table>`;
+  };
   md.renderer.rules.table_close = () => '</table></div>';
 
   return md;
@@ -445,6 +483,8 @@ export function renderMarkdown(
       'data-copy-b64',
       'data-mermaid-b64',
       'data-task-line',
+      'data-source-line',
+      'data-pin-kind',
       'checked',
       'type',
       'disabled',

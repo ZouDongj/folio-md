@@ -1,0 +1,41 @@
+{
+  "$schema": "folio-theme/v1",
+  "id": "maple-drift",
+  "name": "Maple Drift",
+  "nameZh": "秋枫飘叶",
+  "author": "Folio",
+  "description": "Golden autumn maple canopy with gently drifting leaves across white paper",
+  "mode": "light",
+  "radius": "rounded",
+  "colors": {
+    "bgCanvas": "#FFFFFF",
+    "bgSidebar": "#FBF9F5",
+    "bgElevated": "#FFFFFF",
+    "bgCodeBlock": "#FAF7F0",
+    "textHeading": "#292118",
+    "textPrimary": "#372E24",
+    "textSecondary": "#5C5145",
+    "textMuted": "#6E6255",
+    "accent": "#D97706",
+    "border": "#EDE5D6",
+    "codeInlineBg": "#F7F0E2",
+    "codeInlineText": "#B45309"
+  },
+  "syntax": {
+    "keyword": "#B45309",
+    "string": "#4D7C0F",
+    "comment": "#9A8F82",
+    "number": "#C2410C",
+    "function": "#92400E",
+    "type": "#7C2D12"
+  },
+  "background": {
+    "type": "leaves",
+    "asset": "assets/autumn-branch.jpg",
+    "position": "top-right",
+    "colors": ["#EAB308", "#F59E0B", "#D97706", "#FACC15"],
+    "opacity": 0.90,
+    "veilOpacity": 0.64,
+    "speed": 0.85
+  }
+}

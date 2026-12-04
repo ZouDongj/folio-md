@@ -1,0 +1,27 @@
+{
+  "$schema": "folio-theme/v1",
+  "id": "pure-white",
+  "name": "Pure White",
+  "nameZh": "纯净白纸",
+  "author": "Folio",
+  "description": "Crisp studio pure-white canvas with high-contrast ink and minimal chrome",
+  "mode": "light",
+  "radius": "soft",
+  "colors": {
+    "bgCanvas": "#FFFFFF",
+    "bgSidebar": "#F7F8FA",
+    "bgElevated": "#FFFFFF",
+    "bgCodeBlock": "#F5F7F9",
+    "textHeading": "#111827",
+    "textPrimary": "#1F2937",
+    "textSecondary": "#526071",
+    "textMuted": "#8B95A5",
+    "accent": "#2563EB",
+    "border": "#E5E7EB",
+    "codeInlineBg": "#F1F5F9",
+    "codeInlineText": "#1D4ED8"
+  },
+  "background": {
+    "type": "none"
+  }
+}

@@ -1,4 +1,4 @@
-import type { ContentWidth, FontStyle, Language, ThemeId } from '../types';
+import type { BuiltInThemeId, ContentWidth, FontStyle, Language } from '../types';
 
 export function isValidLanguage(value: unknown): value is Language {
   return value === 'zh-CN' || value === 'en';
@@ -69,6 +69,7 @@ export interface Messages {
     exportTitle: string;
     exportPdf: string;
     exportHtml: string;
+    exportPng: string;
     saveAsMd: string;
     appearanceTitle: string;
     enterFocus: string;
@@ -78,8 +79,19 @@ export interface Messages {
     unsavedChanges: string;
   };
   appearance: {
+    settingsTitle: string;
+    tabs: {
+      appearance: string;
+      typography: string;
+      general: string;
+    };
     paperAndTheme: string;
-    themes: Record<ThemeId, string>;
+    themes: Record<BuiltInThemeId, string>;
+    customThemes: string;
+    importTheme: string;
+    copyAiThemePrompt: string;
+    removeCustomThemeTitle: string;
+    customThemeHint: string;
     typographyFont: string;
     fonts: Record<FontStyle, string>;
     selectLocalFont: string;
@@ -96,6 +108,14 @@ export interface Messages {
     language: string;
     langZh: string;
     langEn: string;
+    editorMode: string;
+    editorVisual: string;
+    editorSource: string;
+    shortcutsTitle: string;
+    shortcutPalette: string;
+    shortcutPin: string;
+    shortcutFocus: string;
+    shortcutSettings: string;
   };
   sidebar: {
     files: string;
@@ -104,6 +124,12 @@ export interface Messages {
     switchFolder: string;
     newFilePlaceholder: string;
     filterPlaceholder: string;
+    contentSearchPlaceholder: string;
+    searchModeFiles: string;
+    searchModeContent: string;
+    searchingContent: string;
+    noContentMatches: string;
+    contentMatchSummary: (files: number, matches: number) => string;
     noMatchingDocs: string;
     noMarkdownInFolder: string;
     noFolderOpen: string;
@@ -141,6 +167,8 @@ export interface Messages {
     updateVerifying: string;
     updateRestartInstall: (version: string) => string;
     updateDownloadFailed: string;
+    pinnedExcerpts: (count: number) => string;
+    pinnedExcerptsTitle: string;
   };
   editor: {
     sourceAria: string;
@@ -208,7 +236,46 @@ export interface Messages {
     zoomHint: string;
     tableCompact: string;
     tableExpand: string;
+    pinToDesktop: string;
+    pinToDesktopTitle: string;
+    pinSelection: string;
     alerts: Record<'note' | 'tip' | 'important' | 'warning' | 'caution', string>;
+  };
+  pin: {
+    title: string;
+    count: (n: number) => string;
+    alwaysOnTop: string;
+    unpinTop: string;
+    opacityTitle: (percent: number) => string;
+    collapse: string;
+    expand: string;
+    hide: string;
+    clearAll: string;
+    removeItem: string;
+    empty: string;
+    backToSource: string;
+    readOnlyHint: string;
+    kindLabels: Record<'code' | 'table' | 'math' | 'mermaid' | 'alert' | 'selection', string>;
+  };
+  palette: {
+    placeholder: string;
+    noResults: string;
+    groupOpenTabs: string;
+    groupFolderDocs: string;
+    groupRecent: string;
+    groupActions: string;
+    groupAppearance: string;
+    openFile: string;
+    openFolder: string;
+    newDoc: string;
+    searchFolderContent: string;
+    togglePinWindow: string;
+    toggleFocusMode: string;
+    openSettings: string;
+    switchThemePrefix: string;
+    switchModePrefix: string;
+    switchLanguage: string;
+    footerHint: string;
   };
   conflict: {
     message: string;
@@ -241,6 +308,14 @@ export interface Messages {
     pdfExportFailed: string;
     htmlExported: string;
     htmlExportFailed: string;
+    pngExported: string;
+    pngExportedTruncated: string;
+    pngExportFailed: string;
+    pinnedToDesktop: string;
+    themeInstalled: (name: string) => string;
+    themeInstallFailed: string;
+    themeRemoved: (name: string) => string;
+    aiPromptCopied: string;
   };
 }
 
@@ -283,8 +358,9 @@ const ZH_CN: Messages = {
     exportTitle: '导出文档',
     exportPdf: '导出为 PDF',
     exportHtml: '导出独立 HTML',
+    exportPng: '导出 PNG 长图',
     saveAsMd: '另存为 Markdown',
-    appearanceTitle: '外观与排版设置',
+    appearanceTitle: '设置 (Ctrl+,)',
     enterFocus: '专注阅读模式 (Ctrl+Shift+F)',
     exitFocus: '退出专注模式 (Ctrl+Shift+F)',
     outlineTitle: '目录大纲',
@@ -292,13 +368,24 @@ const ZH_CN: Messages = {
     unsavedChanges: '有未保存更改',
   },
   appearance: {
-    paperAndTheme: '纸张与主题',
+    settingsTitle: '设置',
+    tabs: {
+      appearance: '外观',
+      typography: '排版',
+      general: '通用',
+    },
+    paperAndTheme: '内置纸张与主题',
     themes: {
       'claude-light': '暖白纸张',
       'claude-dark': '深炭夜色',
       sepia: '羊皮古纸',
       midnight: '石墨墨黑',
     },
+    customThemes: '自定义主题包',
+    importTheme: '导入主题包',
+    copyAiThemePrompt: '复制 AI 提示词',
+    removeCustomThemeTitle: '卸载此主题包',
+    customThemeHint: '支持拖入 .folio-theme 或 .folio-theme.zip',
     typographyFont: '排版字体',
     fonts: {
       editorial: '混排',
@@ -326,6 +413,14 @@ const ZH_CN: Messages = {
     language: '界面语言',
     langZh: '简体中文',
     langEn: 'English',
+    editorMode: '默认编辑方式',
+    editorVisual: '所见即所得',
+    editorSource: 'Markdown 源码',
+    shortcutsTitle: '常用快捷键',
+    shortcutPalette: '命令面板',
+    shortcutPin: '桌面参考窗',
+    shortcutFocus: '专注阅读',
+    shortcutSettings: '打开设置',
   },
   sidebar: {
     files: '目录',
@@ -333,7 +428,13 @@ const ZH_CN: Messages = {
     newFileInFolder: '在当前目录新建文档',
     switchFolder: '切换目录',
     newFilePlaceholder: '文件名，例如 notes.md',
-    filterPlaceholder: '筛选文档…',
+    filterPlaceholder: '筛选文件名…',
+    contentSearchPlaceholder: '搜索目录内全文内容…',
+    searchModeFiles: '文件',
+    searchModeContent: '全文',
+    searchingContent: '正在搜索全文…',
+    noContentMatches: '当前目录中没有匹配的正文内容。',
+    contentMatchSummary: (files, matches) => `${files} 篇文档 · ${matches} 处命中`,
     noMatchingDocs: '无匹配文档。',
     noMarkdownInFolder: '当前目录没有 Markdown 文件。',
     noFolderOpen: '未打开工作目录',
@@ -371,6 +472,8 @@ const ZH_CN: Messages = {
     updateVerifying: '校验安装包…',
     updateRestartInstall: (version) => `重启安装 v${version}`,
     updateDownloadFailed: '内置更新下载失败，已改为打开发布页',
+    pinnedExcerpts: (count) => `桌面摘录 ${count}`,
+    pinnedExcerptsTitle: '打开桌面参考窗',
   },
   editor: {
     sourceAria: 'Markdown 编辑器',
@@ -438,6 +541,9 @@ const ZH_CN: Messages = {
     zoomHint: '滚轮缩放 · 拖拽移动 · Esc 关闭',
     tableCompact: '收窄表格',
     tableExpand: '宽屏展开',
+    pinToDesktop: '放到桌面',
+    pinToDesktopTitle: '摘录到桌面参考窗',
+    pinSelection: '摘录选中内容到桌面',
     alerts: {
       note: '说明',
       tip: '提示',
@@ -445,6 +551,49 @@ const ZH_CN: Messages = {
       warning: '注意',
       caution: '警示',
     },
+  },
+  pin: {
+    title: '桌面参考',
+    count: (n) => `${n} 条`,
+    alwaysOnTop: '置顶显示',
+    unpinTop: '取消置顶',
+    opacityTitle: (percent) => `透明度 ${percent}%（点击切换，悬停自动恢复 100%）`,
+    collapse: '收起成窄栏',
+    expand: '展开参考窗',
+    hide: '隐藏窗口（保留摘录）',
+    clearAll: '清空',
+    removeItem: '移除此摘录',
+    empty: '在主窗口中点击内容块右上角的「放到桌面」，或选中文本右键摘录。',
+    backToSource: '回到原文',
+    readOnlyHint: '只读快照 · 原文保留',
+    kindLabels: {
+      code: '代码',
+      table: '表格',
+      math: '公式',
+      mermaid: '图表',
+      alert: '提示',
+      selection: '摘录',
+    },
+  },
+  palette: {
+    placeholder: '搜索文档、切换主题或执行命令…',
+    noResults: '没有找到匹配的文档或命令',
+    groupOpenTabs: '已打开文档',
+    groupFolderDocs: '当前目录文档',
+    groupRecent: '最近打开',
+    groupActions: '快捷操作',
+    groupAppearance: '主题与视图',
+    openFile: '打开本地文档',
+    openFolder: '打开工作文件夹',
+    newDoc: '新建空白文档',
+    searchFolderContent: '在当前目录中搜索全文',
+    togglePinWindow: '呼出 / 隐藏桌面参考窗',
+    toggleFocusMode: '切换专注阅读模式',
+    openSettings: '打开设置',
+    switchThemePrefix: '切换主题：',
+    switchModePrefix: '切换视图：',
+    switchLanguage: '切换界面语言（中文 / English）',
+    footerHint: '↑↓ 选择 · Enter 执行 · Esc 关闭',
   },
   conflict: {
     message: '磁盘文件已由外部程序更新。',
@@ -464,7 +613,7 @@ const ZH_CN: Messages = {
   },
   drop: {
     title: '松开以打开',
-    subtitle: '支持单个 Markdown 文件或整个文件夹',
+    subtitle: '支持 Markdown 文档、文件夹或 .folio-theme 主题包',
   },
   toasts: {
     cannotOpenFile: '无法打开该文件',
@@ -479,6 +628,14 @@ const ZH_CN: Messages = {
     pdfExportFailed: '导出 PDF 失败',
     htmlExported: 'HTML 已导出',
     htmlExportFailed: '导出 HTML 失败',
+    pngExported: 'PNG 长图已导出',
+    pngExportedTruncated: 'PNG 长图已导出（文档超长已安全截断，建议使用导出 PDF）',
+    pngExportFailed: '导出 PNG 长图失败',
+    pinnedToDesktop: '已放到桌面参考窗',
+    themeInstalled: (name) => `已安装并应用主题「${name}」`,
+    themeInstallFailed: '主题包校验或安装失败',
+    themeRemoved: (name) => `已卸载主题「${name}」`,
+    aiPromptCopied: '已复制 AI 主题制作提示词，发给任意大模型即可生成主题包',
   },
 };
 
@@ -521,8 +678,9 @@ const EN: Messages = {
     exportTitle: 'Export document',
     exportPdf: 'Export as PDF',
     exportHtml: 'Export as HTML',
+    exportPng: 'Export as PNG Image',
     saveAsMd: 'Save as Markdown',
-    appearanceTitle: 'Appearance & typography',
+    appearanceTitle: 'Settings (Ctrl+,)',
     enterFocus: 'Focus reading mode (Ctrl+Shift+F)',
     exitFocus: 'Exit focus mode (Ctrl+Shift+F)',
     outlineTitle: 'Outline',
@@ -530,13 +688,24 @@ const EN: Messages = {
     unsavedChanges: 'Unsaved changes',
   },
   appearance: {
-    paperAndTheme: 'Paper & Theme',
+    settingsTitle: 'Settings',
+    tabs: {
+      appearance: 'Appearance',
+      typography: 'Typography',
+      general: 'General',
+    },
+    paperAndTheme: 'Built-in Paper & Theme',
     themes: {
       'claude-light': 'Warm Ivory',
       'claude-dark': 'Charcoal',
       sepia: 'Warm Paper',
       midnight: 'Deep Ink',
     },
+    customThemes: 'Custom Theme Packages',
+    importTheme: 'Import Theme',
+    copyAiThemePrompt: 'Copy AI Prompt',
+    removeCustomThemeTitle: 'Uninstall theme',
+    customThemeHint: 'Drop .folio-theme or .folio-theme.zip anywhere',
     typographyFont: 'Typography',
     fonts: {
       editorial: 'Editorial',
@@ -564,6 +733,14 @@ const EN: Messages = {
     language: 'Language',
     langZh: '简体中文',
     langEn: 'English',
+    editorMode: 'Default Editor Mode',
+    editorVisual: 'Visual (WYSIWYG)',
+    editorSource: 'Markdown Source',
+    shortcutsTitle: 'Shortcuts',
+    shortcutPalette: 'Command Palette',
+    shortcutPin: 'Desktop Reference',
+    shortcutFocus: 'Focus Mode',
+    shortcutSettings: 'Open Settings',
   },
   sidebar: {
     files: 'Files',
@@ -571,7 +748,13 @@ const EN: Messages = {
     newFileInFolder: 'New file in folder',
     switchFolder: 'Switch folder',
     newFilePlaceholder: 'File name, e.g. notes.md',
-    filterPlaceholder: 'Filter documents…',
+    filterPlaceholder: 'Filter files…',
+    contentSearchPlaceholder: 'Search full text in folder…',
+    searchModeFiles: 'Files',
+    searchModeContent: 'Text',
+    searchingContent: 'Searching folder…',
+    noContentMatches: 'No matching text found in folder.',
+    contentMatchSummary: (files, matches) => `${files} ${files === 1 ? 'file' : 'files'} · ${matches} ${matches === 1 ? 'match' : 'matches'}`,
     noMatchingDocs: 'No matching documents.',
     noMarkdownInFolder: 'No Markdown files in this folder.',
     noFolderOpen: 'No folder open',
@@ -609,6 +792,8 @@ const EN: Messages = {
     updateVerifying: 'Verifying update…',
     updateRestartInstall: (version) => `Restart to install v${version}`,
     updateDownloadFailed: 'In-app update download failed; opening release page instead',
+    pinnedExcerpts: (count) => `Pinned ${count}`,
+    pinnedExcerptsTitle: 'Show desktop reference window',
   },
   editor: {
     sourceAria: 'Markdown editor',
@@ -676,6 +861,9 @@ const EN: Messages = {
     zoomHint: 'Scroll to zoom · Drag to pan · Esc to close',
     tableCompact: 'Compact',
     tableExpand: 'Expand',
+    pinToDesktop: 'Pin',
+    pinToDesktopTitle: 'Pin to desktop reference window',
+    pinSelection: 'Pin selection to desktop',
     alerts: {
       note: 'Note',
       tip: 'Tip',
@@ -683,6 +871,49 @@ const EN: Messages = {
       warning: 'Warning',
       caution: 'Caution',
     },
+  },
+  pin: {
+    title: 'Pinned',
+    count: (n) => `${n} ${n === 1 ? 'item' : 'items'}`,
+    alwaysOnTop: 'Keep on top',
+    unpinTop: 'Unpin from top',
+    opacityTitle: (percent) => `Opacity ${percent}% (click to cycle; auto-100% on hover)`,
+    collapse: 'Collapse to strip',
+    expand: 'Expand window',
+    hide: 'Hide window (keep items)',
+    clearAll: 'Clear',
+    removeItem: 'Remove excerpt',
+    empty: 'Hover any code block, table, formula, or diagram in Folio and click Pin to keep it at hand.',
+    backToSource: 'Source',
+    readOnlyHint: 'Read-only snapshot',
+    kindLabels: {
+      code: 'Code',
+      table: 'Table',
+      math: 'Formula',
+      mermaid: 'Diagram',
+      alert: 'Callout',
+      selection: 'Excerpt',
+    },
+  },
+  palette: {
+    placeholder: 'Jump to document, theme, or command…',
+    noResults: 'No matching documents or commands',
+    groupOpenTabs: 'Open Tabs',
+    groupFolderDocs: 'Folder Documents',
+    groupRecent: 'Recent Files',
+    groupActions: 'Actions',
+    groupAppearance: 'Theme & View',
+    openFile: 'Open Local File',
+    openFolder: 'Open Workspace Folder',
+    newDoc: 'New Blank Document',
+    searchFolderContent: 'Search Full Text in Folder',
+    togglePinWindow: 'Show / Hide Desktop Reference',
+    toggleFocusMode: 'Toggle Focus Reading Mode',
+    openSettings: 'Open Settings',
+    switchThemePrefix: 'Theme: ',
+    switchModePrefix: 'View: ',
+    switchLanguage: 'Switch Language (EN / 中文)',
+    footerHint: '↑↓ Navigate · Enter Run · Esc Close',
   },
   conflict: {
     message: 'This file was modified externally on disk.',
@@ -702,7 +933,7 @@ const EN: Messages = {
   },
   drop: {
     title: 'Drop to open',
-    subtitle: 'Supports Markdown files or an entire folder',
+    subtitle: 'Supports Markdown files, folders, or .folio-theme packages',
   },
   toasts: {
     cannotOpenFile: 'Unable to open file',
@@ -717,6 +948,14 @@ const EN: Messages = {
     pdfExportFailed: 'Failed to export PDF',
     htmlExported: 'HTML exported',
     htmlExportFailed: 'Failed to export HTML',
+    pngExported: 'PNG image exported',
+    pngExportedTruncated: 'PNG exported (truncated for very long document; use PDF for full length)',
+    pngExportFailed: 'Failed to export PNG image',
+    pinnedToDesktop: 'Pinned to desktop reference',
+    themeInstalled: (name) => `Installed and applied theme "${name}"`,
+    themeInstallFailed: 'Failed to validate or install theme package',
+    themeRemoved: (name) => `Uninstalled theme "${name}"`,
+    aiPromptCopied: 'Copied AI theme prompt — paste it into any AI agent to generate a theme',
   },
 };
 

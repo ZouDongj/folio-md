@@ -10,7 +10,12 @@ export function loadMermaid() {
 }
 
 export function getMermaidConfig(theme: ThemeId) {
-  const isDark = theme === 'claude-dark' || theme === 'midnight';
+  const isBuiltIn =
+    theme === 'claude-light' || theme === 'claude-dark' || theme === 'sepia' || theme === 'midnight';
+  const isDark = isBuiltIn
+    ? theme === 'claude-dark' || theme === 'midnight'
+    : typeof document !== 'undefined' &&
+      document.documentElement.getAttribute('data-theme') === 'claude-dark';
   return {
     startOnLoad: false,
     suppressErrorRendering: true,

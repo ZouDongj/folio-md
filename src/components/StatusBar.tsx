@@ -1,5 +1,5 @@
 import React from 'react';
-import { CircleArrowUp, Download, RefreshCw } from 'lucide-react';
+import { CircleArrowUp, Download, Pin, RefreshCw } from 'lucide-react';
 import { getMessages } from '../lib/i18n';
 import type { DocTab, Language, UpdateInfo, UpdateProgress } from '../types';
 
@@ -9,6 +9,9 @@ interface StatusBarProps {
   updateProgress?: UpdateProgress | null;
   onDownloadUpdate?: () => void;
   onInstallUpdate?: () => void;
+  pinnedCount?: number;
+  pinWindowVisible?: boolean;
+  onShowPinWindow?: () => void;
   tab: DocTab;
   isDirty: boolean;
   wordCount: number;
@@ -23,6 +26,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   updateProgress = null,
   onDownloadUpdate,
   onInstallUpdate,
+  pinnedCount = 0,
+  pinWindowVisible = false,
+  onShowPinWindow,
   tab,
   isDirty,
   wordCount,
@@ -113,6 +119,18 @@ export const StatusBar: React.FC<StatusBarProps> = ({
         <span>{msg.status.wordCount(wordCount)}</span>
         <span>·</span>
         <span>{msg.status.readingTime(readingMinutes)}</span>
+        {pinnedCount > 0 && !pinWindowVisible && onShowPinWindow && (
+          <button
+            type="button"
+            className="status-pin-btn"
+            data-action="show-pin-window"
+            onClick={onShowPinWindow}
+            title={msg.status.pinnedExcerptsTitle}
+          >
+            <Pin size={11.5} strokeWidth={1.75} aria-hidden="true" />
+            <span>{msg.status.pinnedExcerpts(pinnedCount)}</span>
+          </button>
+        )}
         {renderUpdateControl()}
       </div>
     </footer>

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -14,7 +14,14 @@ import {
   X,
 } from 'lucide-react';
 import { getMessages } from '../lib/i18n';
-import type { FileTreeNode, Language, RecentFile, SidebarTab, TocItem } from '../types';
+import type {
+  FileTreeNode,
+  FolderSearchFileResult,
+  Language,
+  RecentFile,
+  SidebarTab,
+  TocItem,
+} from '../types';
 
 interface SidebarProps {
   language: Language;
@@ -28,11 +35,13 @@ interface SidebarProps {
   recentFiles: RecentFile[];
   toc: TocItem[];
   activeHeadingId: string | null;
+  searchFocusRequest?: { mode: 'files' | 'content'; token: number } | null;
   onOpenFile: () => void;
   onOpenFolder: () => void;
   onNewBlankTab: () => void;
   onRefreshFolder: () => void;
   onOpenFilePath: (filePath: string) => void;
+  onOpenSearchMatch?: (filePath: string, sourceLine: number) => void;
   onRemoveRecentFile: (filePath: string) => void;
   onClearRecentFiles: () => void;
   onCreateFileInFolder: (fileName: string) => Promise<void>;
@@ -72,11 +81,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   recentFiles,
   toc,
   activeHeadingId,
+  searchFocusRequest = null,
   onOpenFile,
   onOpenFolder,
   onNewBlankTab,
   onRefreshFolder,
   onOpenFilePath,
+  onOpenSearchMatch,
   onRemoveRecentFile,
   onClearRecentFiles,
   onCreateFileInFolder,
@@ -84,10 +95,66 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCollapse,
 }) => {
   const [filterText, setFilterText] = useState('');
+  const [searchMode, setSearchMode] = useState<'files' | 'content'>('files');
+  const [contentSearching, setContentSearching] = useState(false);
+  const [contentResults, setContentResults] = useState<FolderSearchFileResult[]>([]);
+  const [contentTotalMatches, setContentTotalMatches] = useState(0);
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
   const [creatingFile, setCreatingFile] = useState(false);
   const [newFileName, setNewFileName] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchSeqRef = useRef(0);
+  const lastFocusTokenRef = useRef(0);
   const msg = getMessages(language);
+
+  useEffect(() => {
+    if (!searchFocusRequest || searchFocusRequest.token === lastFocusTokenRef.current) return;
+    lastFocusTokenRef.current = searchFocusRequest.token;
+    setSearchMode(searchFocusRequest.mode);
+    window.setTimeout(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    }, 30);
+  }, [searchFocusRequest]);
+
+  useEffect(() => {
+    if (searchMode !== 'content' || !folderPath) {
+      setContentSearching(false);
+      setContentResults([]);
+      setContentTotalMatches(0);
+      return;
+    }
+    const q = filterText.trim();
+    if (!q) {
+      setContentSearching(false);
+      setContentResults([]);
+      setContentTotalMatches(0);
+      return;
+    }
+    const seq = ++searchSeqRef.current;
+    setContentSearching(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await window.folioAPI?.searchFolderContent?.(folderPath, q);
+        if (seq !== searchSeqRef.current) return;
+        if (res && res.ok) {
+          setContentResults(res.files);
+          setContentTotalMatches(res.totalMatches);
+        } else {
+          setContentResults([]);
+          setContentTotalMatches(0);
+        }
+      } finally {
+        if (seq === searchSeqRef.current) {
+          setContentSearching(false);
+        }
+      }
+    }, 200);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [searchMode, folderPath, filterText]);
 
   const filteredTree = useMemo(() => filterTree(tree, filterText), [tree, filterText]);
 
@@ -286,11 +353,52 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="sidebar-search-wrap">
                   <Search size={12.5} strokeWidth={1.65} className="sidebar-search-icon" />
                   <input
+                    ref={searchInputRef}
                     className="sidebar-search-input"
-                    placeholder={msg.sidebar.filterPlaceholder}
+                    data-search-mode={searchMode}
+                    placeholder={
+                      searchMode === 'content'
+                        ? msg.sidebar.contentSearchPlaceholder
+                        : msg.sidebar.filterPlaceholder
+                    }
                     value={filterText}
                     onChange={(e) => setFilterText(e.target.value)}
                   />
+                  {filterText && (
+                    <button
+                      type="button"
+                      className="sidebar-search-clear"
+                      onClick={() => setFilterText('')}
+                      aria-label={msg.find.closeTitle}
+                    >
+                      <X size={11.5} strokeWidth={1.8} />
+                    </button>
+                  )}
+                </div>
+                <div className="sidebar-search-mode" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={searchMode === 'files'}
+                    data-sidebar-search-mode="files"
+                    className={`sidebar-search-mode-btn ${searchMode === 'files' ? 'active' : ''}`}
+                    onClick={() => setSearchMode('files')}
+                  >
+                    {msg.sidebar.searchModeFiles}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={searchMode === 'content'}
+                    data-sidebar-search-mode="content"
+                    className={`sidebar-search-mode-btn ${searchMode === 'content' ? 'active' : ''}`}
+                    onClick={() => {
+                      setSearchMode('content');
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    {msg.sidebar.searchModeContent}
+                  </button>
                 </div>
               </div>
             </>
@@ -298,7 +406,60 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <div className="sidebar-body">
             {folderPath ? (
-              filteredTree.length > 0 ? (
+              searchMode === 'content' && filterText.trim() ? (
+                contentSearching ? (
+                  <div className="sidebar-empty">{msg.sidebar.searchingContent}</div>
+                ) : contentResults.length > 0 ? (
+                  <div className="sidebar-content-results">
+                    <div className="sidebar-content-summary">
+                      {msg.sidebar.contentMatchSummary(contentResults.length, contentTotalMatches)}
+                    </div>
+                    {contentResults.map((fileRes) => (
+                      <div key={fileRes.filePath} className="sidebar-match-group">
+                        <button
+                          type="button"
+                          className="sidebar-match-file"
+                          onClick={() => onOpenFilePath(fileRes.filePath)}
+                          title={fileRes.relPath}
+                        >
+                          <FileText size={12.5} strokeWidth={1.6} style={{ flexShrink: 0, opacity: 0.7 }} />
+                          <span className="sidebar-match-filename">
+                            {fileRes.fileName.replace(/\.(md|markdown)$/i, '')}
+                          </span>
+                          <span className="sidebar-match-count">{fileRes.matches.length}</span>
+                        </button>
+                        {fileRes.matches.map((m, idx) => {
+                          const before = m.snippet.slice(0, m.matchStart);
+                          const hit = m.snippet.slice(m.matchStart, m.matchStart + m.matchLength);
+                          const after = m.snippet.slice(m.matchStart + m.matchLength);
+                          return (
+                            <button
+                              key={`${fileRes.filePath}:${m.line}:${idx}`}
+                              type="button"
+                              className="sidebar-match-snippet"
+                              data-search-match-line={m.line}
+                              onClick={() =>
+                                onOpenSearchMatch
+                                  ? onOpenSearchMatch(fileRes.filePath, m.line)
+                                  : onOpenFilePath(fileRes.filePath)
+                              }
+                            >
+                              <span className="sidebar-match-line">L{m.line + 1}</span>
+                              <span className="sidebar-match-text">
+                                {before}
+                                <mark className="sidebar-match-hit">{hit}</mark>
+                                {after}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="sidebar-empty">{msg.sidebar.noContentMatches}</div>
+                )
+              ) : filteredTree.length > 0 ? (
                 renderNodes(filteredTree)
               ) : (
                 <div className="sidebar-empty">

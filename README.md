@@ -1,7 +1,4 @@
-
-
 https://github.com/user-attachments/assets/562fb90f-17a2-400f-8406-01e130229f8c
-
 
 # Folio
 
@@ -34,7 +31,7 @@ https://github.com/user-attachments/assets/562fb90f-17a2-400f-8406-01e130229f8c
 ## Highlights
 
 - **Three Views + Dual Editing Modes**:
-  - **Read Mode** offers four paper-inspired themes (*Warm Ivory*, *Charcoal*, *Warm Paper*, *Deep Ink*) with adjustable font size and reading width.
+  - **Read Mode**: Calm, book-grade typography with 4 paper-inspired light & dark themes (*Warm Ivory*, *Charcoal*, *Warm Paper*, *Deep Ink*), 3 font pairings, font size, and reading width controls.
   - **Split Mode**: Live side-by-side raw Markdown editing with synchronized scroll preview.
   - **Edit Mode**: Opens directly into **WYSIWYG Visual editing** (powered by TipTap — edit tables, insert/remove rows & columns, check off tasks, and type Markdown shortcuts directly), with a one-click switch to raw **Source** mode on the toolbar.
 - **Smart Adaptive Tables**:
@@ -42,7 +39,6 @@ https://github.com/user-attachments/assets/562fb90f-17a2-400f-8406-01e130229f8c
   - Document-wide visual consistency ensures uniform reading cadence across multi-table documents, with a hover button on every wide table to toggle **Expand / Compact** manually at any time.
 - **Complete Offline Rendering**:
   - Bundled `Source Serif 4`, `Figtree`, and `JetBrains Mono` fonts — zero network dependencies.
-  - In **Aa → Typography**, choose a built-in pairing, follow the system font, or select a font installed on Windows. Folio remembers your choice between sessions.
   - Syntax highlighting, KaTeX math formulas, lazy-loaded Mermaid diagrams with full-screen lightbox zoom, GitHub Callout alerts, footnotes, interactive task lists, and local relative images.
 - **Bilingual Interface (English & 简体中文)**:
   - Automatically matches your system language on first launch, with instant one-click switching inside the **Aa** appearance menu and a bilingual Windows installer.

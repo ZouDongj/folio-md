@@ -1,0 +1,359 @@
+/* ============================================================
+   Folio Desktop Reference (Pinned Excerpt) Lightweight Window
+   ============================================================ */
+
+.pin-shell {
+  position: relative;
+  z-index: 1;
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  overflow: hidden;
+  font-family: var(--font-sans);
+}
+
+[data-has-theme-bg='true'] .pin-shell {
+  background: color-mix(in srgb, var(--bg-canvas) var(--theme-veil-opacity, 82%), transparent);
+}
+
+[data-has-theme-bg='true'] .pin-titlebar,
+[data-has-theme-bg='true'] .pin-tabs-bar,
+[data-has-theme-bg='true'] .pin-footer {
+  background: color-mix(in srgb, var(--bg-sidebar) 78%, transparent);
+}
+
+.pin-shell.is-collapsed {
+  height: 42px;
+}
+
+.pin-titlebar {
+  height: 40px;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px 0 12px;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border-subtle);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.pin-shell.is-collapsed .pin-titlebar {
+  border-bottom: none;
+}
+
+.pin-title-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pin-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  opacity: 0.45;
+  flex-shrink: 0;
+  transition: background var(--transition-fast), opacity var(--transition-fast);
+}
+
+.pin-dot.is-pinned {
+  background: var(--accent);
+  opacity: 1;
+}
+
+.pin-title-text {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-heading);
+  white-space: nowrap;
+}
+
+.pin-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.pin-collapsed-title {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.pin-title-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.pin-icon-btn {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.pin-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.pin-icon-btn.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.pin-opacity-btn {
+  width: auto;
+  min-width: 26px;
+  padding: 0 5px;
+  gap: 3px;
+}
+
+.pin-opacity-badge {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+/* Excerpt Tab Strip */
+.pin-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  flex-shrink: 0;
+}
+
+.pin-tabs-list {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  flex: 1;
+  min-width: 0;
+  scrollbar-width: none;
+}
+
+.pin-tabs-list::-webkit-scrollbar {
+  display: none;
+}
+
+.pin-tab-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 155px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+  flex-shrink: 0;
+}
+
+.pin-tab-pill:hover {
+  background: var(--bg-hover);
+}
+
+.pin-tab-pill.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+.pin-tab-select {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  padding: 4px 20px 4px 8px;
+  cursor: pointer;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
+.pin-tab-pill.active .pin-tab-select {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.pin-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 122px;
+}
+
+.pin-tab-remove {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
+}
+
+.pin-tab-pill:hover .pin-tab-remove,
+.pin-tab-pill.active .pin-tab-remove,
+.pin-tab-pill:focus-within .pin-tab-remove {
+  opacity: 0.72;
+}
+
+.pin-tab-remove:hover {
+  opacity: 1 !important;
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
+.pin-clear-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.55;
+  transition: opacity var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
+}
+
+.pin-tabs-bar:hover .pin-clear-btn,
+.pin-clear-btn:focus-visible {
+  opacity: 1;
+}
+
+.pin-clear-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* Body */
+.pin-content-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px 16px 16px;
+}
+
+.pin-md-body {
+  max-width: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.pin-md-body > :first-child {
+  margin-top: 0 !important;
+}
+
+.pin-md-body > :last-child {
+  margin-bottom: 0 !important;
+}
+
+.pin-md-body .code-block-card,
+.pin-md-body .mermaid-card,
+.pin-md-body .table-scroll,
+.pin-md-body .katex-block,
+.pin-md-body .folio-alert {
+  margin: 0 0 10px 0 !important;
+}
+
+.pin-empty {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text-muted);
+  padding: 20px;
+}
+
+/* Footer */
+.pin-footer {
+  height: 36px;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 0 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  flex-shrink: 0;
+}
+
+.pin-source-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.pin-source-file {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.pin-source-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.pin-source-btn:hover {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+}

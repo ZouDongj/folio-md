@@ -1,22 +1,44 @@
 import React, { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { FileUp, Plus, X } from 'lucide-react';
 import { getMessages, resolveInitialLanguage } from '../lib/i18n';
+import {
+  applyThemeToDocument,
+  getAiThemePrompt,
+  getCustomThemeDisplayName,
+  isBuiltInTheme,
+  isThemePackageFileName,
+} from '../lib/customThemes';
 import { cssFontFamily } from '../lib/fonts';
 import { clearAllTabEditorCaches, flushActiveRichEditor } from '../lib/editorCacheBridge';
 import { renderMarkdown } from '../lib/markdown';
 import { getWelcomeMarkdown } from '../lib/welcomeDoc';
-import { TitleBar } from './TitleBar';
+import { TitleBar, type SettingsTabId } from './TitleBar';
 import { Sidebar } from './Sidebar';
 import { OutlinePanel } from './OutlinePanel';
 import { EditorPane, clearSourceEditorTabState } from './EditorPane';
-import { PreviewPane } from './PreviewPane';
+import { PreviewPane, type PinExcerptPayload } from './PreviewPane';
 import { FindBar } from './FindBar';
 import { StatusBar } from './StatusBar';
-import type { AppSettings, DocTab, FileTreeNode, ThemeId, UpdateInfo, UpdateProgress } from '../types';
+import { CommandPalette } from './CommandPalette';
+import { ThemeBackground } from './ThemeBackground';
+import type {
+  AppSettings,
+  BuiltInThemeId,
+  DocTab,
+  FileTreeNode,
+  InstalledCustomTheme,
+  PinBoardState,
+  ReadingSession,
+  SavedTabSession,
+  UpdateInfo,
+  UpdateProgress,
+} from '../types';
 
 const RichEditorPane = lazy(() => import('./RichEditorPane'));
 
 const SETTINGS_KEY = 'folio-md-settings-v2';
+const SESSION_KEY = 'folio-md-session-v1';
+const MAX_SESSION_TABS = 15;
 const UPDATE_CHECK_INTERVAL = 6 * 60 * 60 * 1000;
 const UPDATE_RETRY_COOLDOWN = 5 * 60 * 1000;
 
@@ -37,7 +59,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   recentFiles: [],
 };
 
-const THEME_OVERLAY_COLORS: Record<ThemeId, { color: string; symbol: string }> = {
+const THEME_OVERLAY_COLORS: Record<BuiltInThemeId, { color: string; symbol: string }> = {
   'claude-light': { color: '#FAF9F5', symbol: '#3D3929' },
   'claude-dark': { color: '#242422', symbol: '#D8D4CA' },
   sepia: { color: '#F5EFE1', symbol: '#393026' },
@@ -58,6 +80,33 @@ function loadSettings(): AppSettings {
     };
   } catch {
     return { ...DEFAULT_SETTINGS, language: resolveInitialLanguage() };
+  }
+}
+
+function loadReadingSession(): ReadingSession | null {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ReadingSession>;
+    if (!parsed || !Array.isArray(parsed.tabs)) return null;
+    const tabs: SavedTabSession[] = parsed.tabs
+      .filter((t): t is SavedTabSession => Boolean(t && typeof t.filePath === 'string' && t.filePath))
+      .slice(0, MAX_SESSION_TABS)
+      .map((t) => ({
+        filePath: t.filePath,
+        scrollTop: typeof t.scrollTop === 'number' && Number.isFinite(t.scrollTop) ? Math.max(0, t.scrollTop) : 0,
+        scrollRatio:
+          typeof t.scrollRatio === 'number' && Number.isFinite(t.scrollRatio)
+            ? Math.max(0, Math.min(1, t.scrollRatio))
+            : 0,
+      }));
+    return {
+      tabs,
+      activeFilePath: typeof parsed.activeFilePath === 'string' ? parsed.activeFilePath : null,
+      savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -165,6 +214,15 @@ export const App: React.FC = () => {
   const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
   const [isScrolled, setIsScrolled] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [settingsOpenRequest, setSettingsOpenRequest] = useState<{
+    tab?: SettingsTabId;
+    token: number;
+  } | null>(null);
+  const [sidebarSearchFocusRequest, setSidebarSearchFocusRequest] = useState<{
+    mode: 'files' | 'content';
+    token: number;
+  } | null>(null);
   const [findQuery, setFindQuery] = useState('');
   const [findMatchCount, setFindMatchCount] = useState(0);
   const [findIndex, setFindIndex] = useState(0);
@@ -173,8 +231,21 @@ export const App: React.FC = () => {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+  const [pinBoard, setPinBoard] = useState<PinBoardState | null>(null);
+  const [customThemes, setCustomThemes] = useState<InstalledCustomTheme[]>([]);
+  const [customThemesLoaded, setCustomThemesLoaded] = useState(false);
   const [editorScrollRequest, setEditorScrollRequest] = useState<{ line: number; token: number } | null>(null);
   const [previewScrollRequest, setPreviewScrollRequest] = useState<{ id: string; token: number; instant?: boolean } | null>(null);
+  const [sourceJumpRequest, setSourceJumpRequest] = useState<{ line: number; token: number } | null>(null);
+  const [restoreScrollRequest, setRestoreScrollRequest] = useState<{
+    scrollTop: number;
+    scrollRatio: number;
+    token: number;
+  } | null>(null);
+  const scrollPositionsRef = useRef<Map<string, { scrollTop: number; scrollRatio: number }>>(new Map());
+  const sessionRestoredRef = useRef(false);
+  const suppressNextScrollRestoreRef = useRef(false);
+  const sessionSaveTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const api = window.folioAPI;
@@ -320,17 +391,103 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const activeCustomTheme = useMemo(
+    () => customThemes.find((t) => t.id === settings.theme) || null,
+    [customThemes, settings.theme]
+  );
+
+  // Load installed custom themes on startup
+  useEffect(() => {
+    let active = true;
+    const api = window.folioAPI;
+    if (!api?.listCustomThemes) {
+      setCustomThemesLoaded(true);
+      return;
+    }
+    api
+      .listCustomThemes()
+      .then((list) => {
+        if (!active) return;
+        setCustomThemes(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        if (active) setCustomThemes([]);
+      })
+      .finally(() => {
+        if (active) setCustomThemesLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Fall back to default built-in theme if saved custom theme was removed externally
+  useEffect(() => {
+    if (!customThemesLoaded) return;
+    if (!isBuiltInTheme(settings.theme) && !activeCustomTheme) {
+      updateSettings({ theme: 'claude-light' });
+    }
+  }, [customThemesLoaded, settings.theme, activeCustomTheme, updateSettings]);
+
   useEffect(() => {
     const root = document.documentElement;
-    root.setAttribute('data-theme', settings.theme);
+    applyThemeToDocument(root, settings.theme, activeCustomTheme);
     root.setAttribute('data-width', settings.contentWidth);
     root.setAttribute('data-platform', appPlatform);
     root.lang = settings.language;
 
-    const overlay = THEME_OVERLAY_COLORS[settings.theme];
-    window.folioAPI?.setThemeOverlay(overlay.color, overlay.symbol);
+    const hexRe = /^#[0-9a-fA-F]{6}$/;
+    const overlay = activeCustomTheme
+      ? {
+          color: hexRe.test(activeCustomTheme.colors.bgCanvas)
+            ? activeCustomTheme.colors.bgCanvas
+            : THEME_OVERLAY_COLORS[activeCustomTheme.mode === 'dark' ? 'claude-dark' : 'claude-light'].color,
+          symbol: hexRe.test(activeCustomTheme.colors.textPrimary)
+            ? activeCustomTheme.colors.textPrimary
+            : THEME_OVERLAY_COLORS[activeCustomTheme.mode === 'dark' ? 'claude-dark' : 'claude-light'].symbol,
+        }
+      : THEME_OVERLAY_COLORS[isBuiltInTheme(settings.theme) ? settings.theme : 'claude-light'];
+    const hasRichBg = Boolean(activeCustomTheme?.background && activeCustomTheme.background.type !== 'none');
+    window.folioAPI?.setThemeOverlay(
+      overlay.color,
+      overlay.symbol,
+      hasRichBg ? '#00000000' : overlay.color
+    );
     window.folioAPI?.setLanguage?.(settings.language);
-  }, [settings.theme, settings.contentWidth, settings.language, appPlatform]);
+  }, [settings.theme, activeCustomTheme, settings.contentWidth, settings.language, appPlatform]);
+
+  useEffect(() => {
+    window.folioAPI?.pinSyncAppearance?.({
+      theme: settings.theme,
+      customTheme: activeCustomTheme,
+      fontStyle: settings.fontStyle,
+      customFontFamily: settings.customFontFamily,
+      fontSize: settings.fontSize,
+      language: settings.language,
+    });
+  }, [
+    settings.theme,
+    activeCustomTheme,
+    settings.fontStyle,
+    settings.customFontFamily,
+    settings.fontSize,
+    settings.language,
+  ]);
+
+  // Keep Desktop Reference (Pin Board) state synchronized with main process
+  useEffect(() => {
+    const api = window.folioAPI;
+    if (!api) return;
+    api.pinGetState?.().then((state) => {
+      if (state) setPinBoard(state);
+    });
+    const unsubPin = api.onPinStateChanged?.((next) => {
+      setPinBoard(next);
+    });
+    return () => {
+      unsubPin?.();
+    };
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -428,6 +585,78 @@ export const App: React.FC = () => {
     };
   }, [activeTab.id, activeTab.filePath]);
 
+  const handleInstallCustomThemePath = useCallback(
+    async (filePath: string) => {
+      if (!window.folioAPI?.installCustomThemePath) return false;
+      const res = await window.folioAPI.installCustomThemePath(filePath);
+      if (!res.ok || !res.theme) {
+        pushToast(
+          res.error ? `${msg.toasts.themeInstallFailed}: ${res.error}` : msg.toasts.themeInstallFailed,
+          true
+        );
+        return false;
+      }
+      const installed = res.theme;
+      setCustomThemes((prev) => {
+        const next = prev.filter((t) => t.id !== installed.id);
+        return [installed, ...next];
+      });
+      updateSettings({ theme: installed.id });
+      pushToast(msg.toasts.themeInstalled(getCustomThemeDisplayName(installed, settings.language)));
+      return true;
+    },
+    [pushToast, updateSettings, msg, settings.language]
+  );
+
+  const handleImportCustomTheme = useCallback(async () => {
+    if (!window.folioAPI?.importCustomThemeDialog) return;
+    const res = await window.folioAPI.importCustomThemeDialog();
+    if (res.canceled) return;
+    if (!res.ok || !res.theme) {
+      pushToast(
+        res.error ? `${msg.toasts.themeInstallFailed}: ${res.error}` : msg.toasts.themeInstallFailed,
+        true
+      );
+      return;
+    }
+    const installed = res.theme;
+    setCustomThemes((prev) => {
+      const next = prev.filter((t) => t.id !== installed.id);
+      return [installed, ...next];
+    });
+    updateSettings({ theme: installed.id });
+    pushToast(msg.toasts.themeInstalled(getCustomThemeDisplayName(installed, settings.language)));
+  }, [pushToast, updateSettings, msg, settings.language]);
+
+  const handleRemoveCustomTheme = useCallback(
+    async (id: string) => {
+      const target = customThemes.find((t) => t.id === id);
+      const res = await window.folioAPI?.removeCustomTheme?.(id);
+      if (res && !res.ok) {
+        pushToast(res.error || msg.toasts.themeInstallFailed, true);
+        return;
+      }
+      setCustomThemes((prev) => prev.filter((t) => t.id !== id));
+      if (settings.theme === id) {
+        updateSettings({ theme: 'claude-light' });
+      }
+      if (target) {
+        pushToast(msg.toasts.themeRemoved(getCustomThemeDisplayName(target, settings.language)));
+      }
+    },
+    [customThemes, settings.theme, settings.language, updateSettings, pushToast, msg]
+  );
+
+  const handleCopyAiThemePrompt = useCallback(async () => {
+    const prompt = getAiThemePrompt(settings.language);
+    try {
+      await navigator.clipboard.writeText(prompt);
+      pushToast(msg.toasts.aiPromptCopied);
+    } catch {
+      pushToast(msg.toasts.aiPromptCopied);
+    }
+  }, [settings.language, pushToast, msg]);
+
   const loadFolder = useCallback(
     async (targetFolderPath: string) => {
       if (!window.folioAPI) return;
@@ -502,14 +731,83 @@ export const App: React.FC = () => {
       // 1. Prioritize opening the target file or folder passed from OS (double-click / Open With / CLI)
       const initPath = await window.folioAPI.getInitialPath();
       let openedExplicitFolder = false;
+      let explicitFileKey: string | null = null;
       if (mounted && initPath) {
         const st = await window.folioAPI.statPath(initPath);
         if (mounted && st.ok && st.isDirectory) {
           openedExplicitFolder = true;
           await loadFolder(initPath);
         } else if (mounted && st.ok && st.isFile) {
-          await openFilePath(initPath);
+          if (isThemePackageFileName(initPath)) {
+            await handleInstallCustomThemePath(initPath);
+          } else {
+            explicitFileKey = normalizePathKey(initPath);
+            await openFilePath(initPath);
+          }
         }
+      }
+
+      // 1b. Restore previous reading session tabs & scroll positions (never stealing focus from explicit OS file open)
+      const savedSession = loadReadingSession();
+      if (mounted && savedSession && savedSession.tabs.length > 0) {
+        const loadedTabs: DocTab[] = [];
+        const seenKeys = new Set<string>(explicitFileKey ? [explicitFileKey] : []);
+        for (const item of savedSession.tabs) {
+          const key = normalizePathKey(item.filePath);
+          if (!key || seenKeys.has(key)) continue;
+          try {
+            const res = await window.folioAPI.readFile(item.filePath);
+            if (!mounted) break;
+            if (res.ok && res.content !== undefined && res.filePath) {
+              seenKeys.add(normalizePathKey(res.filePath));
+              scrollPositionsRef.current.set(normalizePathKey(res.filePath), {
+                scrollTop: item.scrollTop,
+                scrollRatio: item.scrollRatio,
+              });
+              loadedTabs.push({
+                id: makeId(),
+                title: res.name || msg.common.untitledMd,
+                filePath: res.filePath,
+                dirPath: res.dir || null,
+                content: res.content,
+                savedContent: res.content,
+                mtimeMs: res.mtimeMs,
+                sourceEncoding: res.encoding || 'utf-8',
+                lineEnding: res.lineEnding || '\n',
+                hasBom: Boolean(res.hasBom),
+              });
+            }
+          } catch {
+            // Silently skip missing or unreadable session files
+          }
+        }
+
+        if (mounted && loadedTabs.length > 0) {
+          if (explicitFileKey) {
+            // Keep the double-clicked file active and append previous session tabs quietly
+            setTabs((prev) => [...prev, ...loadedTabs]);
+          } else {
+            const targetActiveKey = normalizePathKey(savedSession.activeFilePath);
+            const activeMatch =
+              loadedTabs.find((t) => normalizePathKey(t.filePath) === targetActiveKey) ||
+              loadedTabs[loadedTabs.length - 1];
+            setTabs(() => loadedTabs);
+            setActiveTabId(activeMatch.id);
+            const savedPos = activeMatch.filePath
+              ? scrollPositionsRef.current.get(normalizePathKey(activeMatch.filePath))
+              : undefined;
+            if (savedPos && (savedPos.scrollTop > 0 || savedPos.scrollRatio > 0)) {
+              setRestoreScrollRequest({
+                scrollTop: savedPos.scrollTop,
+                scrollRatio: savedPos.scrollRatio,
+                token: Date.now() + Math.random(),
+              });
+            }
+          }
+        }
+      }
+      if (mounted) {
+        sessionRestoredRef.current = true;
       }
 
       // Hydrate the welcome guide only if no file replaced the initial placeholder tab
@@ -606,15 +904,93 @@ export const App: React.FC = () => {
     const unsubOS = window.folioAPI.onOpenPathFromOS(async (targetPath) => {
       const st = await window.folioAPI?.statPath(targetPath);
       if (st?.ok && st.isDirectory) loadFolder(targetPath);
-      else if (st?.ok && st.isFile) openFilePath(targetPath);
+      else if (st?.ok && st.isFile) {
+        if (isThemePackageFileName(targetPath)) {
+          await handleInstallCustomThemePath(targetPath);
+        } else {
+          openFilePath(targetPath);
+        }
+      }
+    });
+
+    const unsubJump = window.folioAPI.onJumpToSource?.(async ({ filePath, sourceLine }) => {
+      suppressNextScrollRestoreRef.current = true;
+      if (filePath) {
+        await openFilePath(filePath);
+      }
+      if (typeof sourceLine === 'number' && Number.isFinite(sourceLine)) {
+        const token = Date.now() + Math.random();
+        setSourceJumpRequest({ line: sourceLine, token });
+        setEditorScrollRequest({ line: sourceLine, token });
+      }
     });
 
     return () => {
       unsubFile();
       unsubFolder();
       unsubOS();
+      unsubJump?.();
     };
-  }, [loadFolder, openFilePath]);
+  }, [loadFolder, openFilePath, handleInstallCustomThemePath]);
+
+  const persistSessionNow = useCallback(() => {
+    if (!sessionRestoredRef.current) return;
+    const currentTabs = tabsRef.current;
+    const fileTabs = currentTabs.filter((t) => Boolean(t.filePath)).slice(0, MAX_SESSION_TABS);
+    const active = currentTabs.find((t) => t.id === activeTabId);
+    const session: ReadingSession = {
+      tabs: fileTabs.map((t) => {
+        const pos = scrollPositionsRef.current.get(normalizePathKey(t.filePath));
+        return {
+          filePath: t.filePath!,
+          scrollTop: pos?.scrollTop ?? 0,
+          scrollRatio: pos?.scrollRatio ?? 0,
+        };
+      }),
+      activeFilePath: active?.filePath || null,
+      savedAt: Date.now(),
+    };
+    try {
+      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [activeTabId]);
+
+  useEffect(() => {
+    if (!sessionRestoredRef.current) return;
+    persistSessionNow();
+  }, [tabs, activeTabId, persistSessionNow]);
+
+  // Restore saved scroll position when switching between already-open session tabs
+  useEffect(() => {
+    if (suppressNextScrollRestoreRef.current) {
+      suppressNextScrollRestoreRef.current = false;
+      return;
+    }
+    if (!activeTab.filePath) return;
+    const saved = scrollPositionsRef.current.get(normalizePathKey(activeTab.filePath));
+    if (saved && (saved.scrollTop > 0 || saved.scrollRatio > 0)) {
+      setRestoreScrollRequest({
+        scrollTop: saved.scrollTop,
+        scrollRatio: saved.scrollRatio,
+        token: Date.now() + Math.random(),
+      });
+    }
+  }, [activeTab.id, activeTab.filePath]);
+
+  const handlePreviewScrollPosition = useCallback(
+    (scrollTop: number, scrollRatio: number) => {
+      const fp = activeTab.filePath;
+      if (!fp) return;
+      scrollPositionsRef.current.set(normalizePathKey(fp), { scrollTop, scrollRatio });
+      if (sessionSaveTimerRef.current) window.clearTimeout(sessionSaveTimerRef.current);
+      sessionSaveTimerRef.current = window.setTimeout(() => {
+        persistSessionNow();
+      }, 300);
+    },
+    [activeTab.filePath, persistSessionNow]
+  );
 
   const handleOpenFileDialog = useCallback(async () => {
     if (!window.folioAPI) return;
@@ -1011,6 +1387,7 @@ export const App: React.FC = () => {
   // Guard main window close against losing unsaved changes
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      persistSessionNow();
       if (window.folioAPI?.onRequestClose) return; // Handled via native Electron close dialog
       const hasDirty = getDirtyTabs().length > 0;
       if (hasDirty) {
@@ -1024,6 +1401,7 @@ export const App: React.FC = () => {
       if (closingInProgressRef.current) return;
       closingInProgressRef.current = true;
       try {
+        persistSessionNow();
         if (await confirmEditsBeforeExit()) {
           await window.folioAPI?.confirmClose?.();
         }
@@ -1036,7 +1414,7 @@ export const App: React.FC = () => {
       window.removeEventListener('beforeunload', onBeforeUnload);
       unsubClose?.();
     };
-  }, [getDirtyTabs, confirmEditsBeforeExit]);
+  }, [getDirtyTabs, confirmEditsBeforeExit, persistSessionNow]);
 
   const handleExportPdf = useCallback(async () => {
     if (!window.folioAPI || isExporting) return;
@@ -1052,7 +1430,8 @@ export const App: React.FC = () => {
         freshHtml,
         baseName,
         settings,
-        true
+        true,
+        activeCustomTheme
       );
       const res = await window.folioAPI.exportPdf(html, baseName);
       if (res.canceled) return;
@@ -1061,7 +1440,7 @@ export const App: React.FC = () => {
     } finally {
       setIsExporting(false);
     }
-  }, [activeTab.title, activeTab.content, activeTab.dirPath, rendered.html, settings, isExporting, pushToast, msg]);
+  }, [activeTab.title, activeTab.content, activeTab.dirPath, rendered.html, settings, activeCustomTheme, isExporting, pushToast, msg]);
 
   const handleExportHtml = useCallback(async () => {
     if (!window.folioAPI || isExporting) return;
@@ -1077,7 +1456,8 @@ export const App: React.FC = () => {
         freshHtml,
         baseName,
         settings,
-        false
+        false,
+        activeCustomTheme
       );
       const res = await window.folioAPI.exportHtml(html, baseName);
       if (res.canceled) return;
@@ -1086,7 +1466,78 @@ export const App: React.FC = () => {
     } finally {
       setIsExporting(false);
     }
-  }, [activeTab.title, activeTab.content, activeTab.dirPath, rendered.html, settings, isExporting, pushToast, msg]);
+  }, [activeTab.title, activeTab.content, activeTab.dirPath, rendered.html, settings, activeCustomTheme, isExporting, pushToast, msg]);
+
+  const handleExportPng = useCallback(async () => {
+    if (!window.folioAPI?.exportPng || isExporting) return;
+    setIsExporting(true);
+    try {
+      const { buildPngExportHtml } = await import('../lib/exportHtml');
+      const baseName = activeTab.title.replace(/\.(md|markdown|mdx|txt)$/i, '');
+      const freshHtml = previewArticleRef.current
+        ? rendered.html
+        : renderMarkdown(activeTab.content, activeTab.dirPath, settings.language).html;
+      const html = await buildPngExportHtml(
+        previewArticleRef.current,
+        freshHtml,
+        baseName,
+        settings,
+        activeCustomTheme
+      );
+      const res = await window.folioAPI.exportPng(html, baseName);
+      if (res.canceled) return;
+      if (res.ok) {
+        pushToast(res.truncated ? msg.toasts.pngExportedTruncated : msg.toasts.pngExported);
+      } else {
+        pushToast(res.error || msg.toasts.pngExportFailed, true);
+      }
+    } finally {
+      setIsExporting(false);
+    }
+  }, [activeTab.title, activeTab.content, activeTab.dirPath, rendered.html, settings, activeCustomTheme, isExporting, pushToast, msg]);
+
+  const handlePinExcerpt = useCallback(
+    async (payload: PinExcerptPayload) => {
+      if (!window.folioAPI?.pinAddExcerpt) return;
+      const next = await window.folioAPI.pinAddExcerpt({
+        ...payload,
+        sourceFilePath: activeTab.filePath,
+        sourceFileName: activeTab.title,
+        sourceDirPath: activeTab.dirPath,
+      });
+      if (next) setPinBoard(next);
+      pushToast(msg.toasts.pinnedToDesktop);
+    },
+    [activeTab.filePath, activeTab.title, activeTab.dirPath, pushToast, msg]
+  );
+
+  const handleOpenSearchMatch = useCallback(
+    async (filePath: string, sourceLine: number) => {
+      suppressNextScrollRestoreRef.current = true;
+      await openFilePath(filePath);
+      const token = Date.now() + Math.random();
+      setSourceJumpRequest({ line: sourceLine, token });
+      setEditorScrollRequest({ line: sourceLine, token });
+    },
+    [openFilePath]
+  );
+
+  const handleFocusFolderContentSearch = useCallback(() => {
+    updateSettings({
+      showLeftSidebar: true,
+      leftSidebarTab: 'files',
+      focusMode: false,
+    });
+    setSidebarSearchFocusRequest({ mode: 'content', token: Date.now() + Math.random() });
+  }, [updateSettings]);
+
+  const handleTogglePinWindow = useCallback(() => {
+    if (pinBoard?.visible) {
+      window.folioAPI?.pinHide?.();
+    } else {
+      window.folioAPI?.pinShow?.();
+    }
+  }, [pinBoard?.visible]);
 
   const handleDownloadUpdate = useCallback(async () => {
     if (!availableUpdate || !window.folioAPI) return;
@@ -1213,6 +1664,11 @@ export const App: React.FC = () => {
   // Global Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && paletteOpen) {
+        e.preventDefault();
+        setPaletteOpen(false);
+        return;
+      }
       if (e.key === 'Escape' && settings.focusMode && !findOpen) {
         updateSettings({ focusMode: false });
         return;
@@ -1221,7 +1677,30 @@ export const App: React.FC = () => {
       if (!mod) return;
 
       const key = e.key.toLowerCase();
-      if (key === 'o' && e.shiftKey) {
+      if (key === 'p' && e.shiftKey) {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+      if (key === 'k' && !e.shiftKey) {
+        const targetEl = e.target as HTMLElement | null;
+        const inEditable = Boolean(
+          targetEl &&
+            (targetEl.tagName === 'INPUT' ||
+              targetEl.tagName === 'TEXTAREA' ||
+              targetEl.isContentEditable ||
+              targetEl.closest('.ProseMirror'))
+        );
+        if (!inEditable) {
+          e.preventDefault();
+          setPaletteOpen((v) => !v);
+          return;
+        }
+      }
+      if (key === ',') {
+        e.preventDefault();
+        setSettingsOpenRequest({ token: Date.now() + Math.random() });
+      } else if (key === 'o' && e.shiftKey) {
         e.preventDefault();
         handleOpenFolderDialog();
       } else if (key === 'o') {
@@ -1271,6 +1750,7 @@ export const App: React.FC = () => {
   }, [
     activeTab.id,
     findOpen,
+    paletteOpen,
     settings.viewMode,
     settings.showLeftSidebar,
     settings.focusMode,
@@ -1316,6 +1796,10 @@ export const App: React.FC = () => {
     for (const f of files) {
       const filePath = window.folioAPI.getPathForFile(f);
       if (!filePath) continue;
+      if (isThemePackageFileName(filePath) || isThemePackageFileName(f.name)) {
+        await handleInstallCustomThemePath(filePath);
+        continue;
+      }
       const st = await window.folioAPI.statPath(filePath);
       if (st.ok && st.isDirectory) {
         await loadFolder(filePath);
@@ -1331,14 +1815,22 @@ export const App: React.FC = () => {
   const showOutlineRail = settings.showRightOutline && !settings.focusMode && showPreview;
   const showTabBar = tabs.length > 1;
 
+  const effectiveMermaidTheme = activeCustomTheme
+    ? activeCustomTheme.mode === 'dark'
+      ? 'claude-dark'
+      : 'claude-light'
+    : settings.theme;
+
   return (
-    <div
-      className={`app-shell ${settings.focusMode ? 'focus-mode' : ''} ${!showSidebar ? 'sidebar-collapsed' : ''}`}
-      onDragEnter={handleDragEnter}
-      onDragLeave={handleDragLeave}
-      onDragOver={handleDragOver}
-      onDrop={handleDrop}
-    >
+    <>
+      <ThemeBackground theme={activeCustomTheme} />
+      <div
+        className={`app-shell ${settings.focusMode ? 'focus-mode' : ''} ${!showSidebar ? 'sidebar-collapsed' : ''}`}
+        onDragEnter={handleDragEnter}
+        onDragLeave={handleDragLeave}
+        onDragOver={handleDragOver}
+        onDrop={handleDrop}
+      >
       {showSidebar && (
         <Sidebar
           language={settings.language}
@@ -1352,11 +1844,13 @@ export const App: React.FC = () => {
           recentFiles={settings.recentFiles}
           toc={rendered.toc}
           activeHeadingId={activeHeadingId}
+          searchFocusRequest={sidebarSearchFocusRequest}
           onOpenFile={handleOpenFileDialog}
           onOpenFolder={handleOpenFolderDialog}
           onNewBlankTab={handleNewBlankTab}
           onRefreshFolder={handleRefreshFolder}
           onOpenFilePath={openFilePath}
+          onOpenSearchMatch={handleOpenSearchMatch}
           onRemoveRecentFile={handleRemoveRecentFile}
           onClearRecentFiles={handleClearRecentFiles}
           onCreateFileInFolder={handleCreateFileInFolder}
@@ -1368,6 +1862,9 @@ export const App: React.FC = () => {
       <div className="stage">
         <TitleBar
           settings={settings}
+          isMac={isMac}
+          customThemes={customThemes}
+          settingsOpenRequest={settingsOpenRequest}
           docTitle={activeTab.title}
           folderName={folderName}
           showSingleDocTitle={!showTabBar}
@@ -1375,10 +1872,14 @@ export const App: React.FC = () => {
           isScrolled={isScrolled}
           isExporting={isExporting}
           onUpdateSettings={updateSettings}
+          onImportCustomTheme={handleImportCustomTheme}
+          onRemoveCustomTheme={handleRemoveCustomTheme}
+          onCopyAiThemePrompt={handleCopyAiThemePrompt}
           onSave={handleSave}
           onSaveAs={handleSaveAs}
           onExportPdf={handleExportPdf}
           onExportHtml={handleExportHtml}
+          onExportPng={handleExportPng}
           onToggleFind={() => setFindOpen((v) => !v)}
           onToggleFocus={toggleFocusMode}
         />
@@ -1419,6 +1920,7 @@ export const App: React.FC = () => {
             >
               <Plus size={13.5} />
             </button>
+            <div className="tabbar-drag-spacer" aria-hidden="true" />
           </div>
         )}
 
@@ -1575,7 +2077,7 @@ export const App: React.FC = () => {
                 html={rendered.html}
                 dirPath={activeTab.dirPath}
                 toc={rendered.toc}
-                theme={settings.theme}
+                theme={effectiveMermaidTheme}
                 fontSize={settings.fontSize}
                 fontStyle={settings.fontStyle}
                 customFontFamily={settings.customFontFamily}
@@ -1583,9 +2085,13 @@ export const App: React.FC = () => {
                 findQuery={findQuery}
                 findIndex={findIndex}
                 scrollToHeadingRequest={previewScrollRequest}
+                sourceJumpRequest={deferredContent === activeTab.content ? sourceJumpRequest : null}
+                restoreScrollRequest={deferredContent === activeTab.content ? restoreScrollRequest : null}
                 onFindMatchCount={handleFindMatchCount}
                 onActiveHeadingChange={setActiveHeadingId}
                 onScrolledChange={setIsScrolled}
+                onScrollPositionChange={handlePreviewScrollPosition}
+                onPinExcerpt={handlePinExcerpt}
                 onToggleTask={handleToggleTask}
                 onOpenRelativeLink={handleOpenRelativeLink}
                 scrollContainerRef={previewScrollRef}
@@ -1610,6 +2116,9 @@ export const App: React.FC = () => {
           updateProgress={updateProgress}
           onDownloadUpdate={handleDownloadUpdate}
           onInstallUpdate={handleInstallUpdate}
+          pinnedCount={pinBoard?.items.length ?? 0}
+          pinWindowVisible={Boolean(pinBoard?.visible)}
+          onShowPinWindow={() => window.folioAPI?.pinShow?.()}
           tab={activeTab}
           isDirty={isDirty}
           wordCount={rendered.wordCount}
@@ -1638,7 +2147,36 @@ export const App: React.FC = () => {
           ))}
         </div>
       )}
-    </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        isMac={isMac}
+        settings={settings}
+        customThemes={customThemes}
+        tabs={tabs}
+        activeTabId={activeTab.id}
+        folderPath={folderPath}
+        folderTree={folderTree}
+        recentFiles={settings.recentFiles}
+        onClose={() => setPaletteOpen(false)}
+        onActivateTab={(id) => setActiveTabId(id)}
+        onOpenFilePath={openFilePath}
+        onOpenFileDialog={handleOpenFileDialog}
+        onOpenFolderDialog={handleOpenFolderDialog}
+        onNewBlankTab={handleNewBlankTab}
+        onFocusFolderContentSearch={handleFocusFolderContentSearch}
+        onTogglePinWindow={handleTogglePinWindow}
+        onToggleFocusMode={toggleFocusMode}
+        onOpenSettings={() =>
+          setSettingsOpenRequest({ tab: 'appearance', token: Date.now() + Math.random() })
+        }
+        onExportPdf={handleExportPdf}
+        onExportHtml={handleExportHtml}
+        onExportPng={handleExportPng}
+        onUpdateSettings={updateSettings}
+      />
+      </div>
+    </>
   );
 };
 

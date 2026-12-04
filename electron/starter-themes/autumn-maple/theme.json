@@ -1,0 +1,40 @@
+{
+  "$schema": "folio-theme/v1",
+  "id": "autumn-maple",
+  "name": "Autumn Maple",
+  "nameZh": "秋枫静枝",
+  "author": "Folio",
+  "description": "Minimalist golden autumn maple branch on crisp white paper",
+  "mode": "light",
+  "radius": "soft",
+  "colors": {
+    "bgCanvas": "#FFFFFF",
+    "bgSidebar": "#FAF8F4",
+    "bgElevated": "#FFFFFF",
+    "bgCodeBlock": "#FAF7F1",
+    "textHeading": "#29221A",
+    "textPrimary": "#362E25",
+    "textSecondary": "#5C5145",
+    "textMuted": "#6E6255",
+    "accent": "#C67A19",
+    "border": "#ECE4D6",
+    "codeInlineBg": "#F6EFE2",
+    "codeInlineText": "#A95F11"
+  },
+  "syntax": {
+    "keyword": "#B45309",
+    "string": "#4D7C0F",
+    "comment": "#9A8F82",
+    "number": "#C2410C",
+    "function": "#92400E",
+    "type": "#7C2D12"
+  },
+  "background": {
+    "type": "image",
+    "asset": "assets/autumn-branch.jpg",
+    "position": "top-right",
+    "opacity": 0.88,
+    "blur": 0,
+    "veilOpacity": 0.66
+  }
+}
