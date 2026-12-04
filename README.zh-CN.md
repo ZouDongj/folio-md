@@ -8,13 +8,27 @@ https://github.com/user-attachments/assets/2d5e17c1-1f58-48d8-9c45-6d31a0ffe6d8
 
 > 安静阅读，专注书写。
 
-**Folio** 是一款本地优先、审美克制的 Markdown 桌面阅读与编辑工具（Windows / Electron），灵感源自纸张编辑美学，开箱即用，所有文档均保存在你的本地磁盘。
+**Folio** 是一款本地优先、审美克制的 Markdown 桌面阅读与编辑工具（Windows / macOS，基于 Electron），灵感源自纸张编辑美学，开箱即用，无需账号，本地文档可离线阅读与编辑；检查更新或加载外部网络内容时需要联网。
 
 <p align="center">
   <img src="./docs/screenshots/zh/hero-light.png" alt="Folio 暖白纸张阅读模式" width="100%" />
 </p>
 
+## v1.4.0 新功能
+
+- **AI 自定义主题。** 支持拖入 `.folio-theme` JSON 文件或 `.folio-theme.zip` 主题包，定制配色、纸纹、动态粒子、图片或视频壁纸；内置浅绿护眼、纯净白纸、秋枫静枝和秋枫飘叶四套示例。参见[主题包规范](./docs/THEME-SPEC.md)和 [JSON Schema](./docs/folio-theme.schema.json)。
+- **悬浮桌面参考窗。** 钉选代码、表格、公式、Mermaid 图表、提示块或选中文字，支持置顶、透明度、折叠、`Alt+Shift+P` 呼出/隐藏和返回原文。
+- **目录全文检索。** 递归搜索 Markdown 和 TXT 文档，支持 UTF-8、GBK/GB18030，点击结果跳到对应源码行或阅读区高亮。
+- **命令面板。** 通过 `Ctrl+Shift+P` / `⌘⇧P`，或非输入区域的 `Ctrl+K` / `⌘K`，快速查找文件、标签页、主题、视图和常用操作。
+- **纸张风 PNG 长图导出。** 保留当前排版、配色及静态壁纸，最高 2×（1520 px 宽），最多截取 16000 个 CSS 像素高度。Windows 导出时请保持窗口在前台。
+- **阅读会话恢复。** 重启后恢复最多 15 个已保存到磁盘的文档标签和阅读位置，自动跳过缺失文件。
+- **统一设置面板。** 外观、排版、通用三类设置，附快捷键速查。
+
+[完整 v1.4.0 更新日志](https://github.com/amber616314-byte/folio-md/releases/tag/v1.4.0)
+
 ## 界面预览
+
+以下截图展示核心阅读与编辑体验，拍摄于 v1.4.0 之前。
 
 | 深炭夜色、排版控制与中英双语切换 | 智能表格自适应宽屏展开（`1340px`） |
 | :---: | :---: |
@@ -38,7 +52,7 @@ https://github.com/user-attachments/assets/2d5e17c1-1f58-48d8-9c45-6d31a0ffe6d8
   - 按实际渲染结果智能判定是否宽屏展开：每格 ≤ 3 行且不出现横向滚动条时保持正文对齐，超 3 行或横向溢出时自动宽屏展开；
   - 支持整篇文档一致性规则（同篇存在无需展开的表格时，其余表格统一保持正文宽度，悬停右上角仍可随时手动展开/收窄）。
 - **中英文双语界面**：
-  - 首次启动自动匹配系统语言，支持在右上角 **Aa** 外观菜单内一键切换「简体中文 / English」，Windows 安装向导同步支持中英双语。
+  - 首次启动自动匹配系统语言，支持在 **设置 → 通用** 中一键切换「简体中文 / English」，Windows 安装向导同步支持中英双语。
 - **完整离线排版能力**：
   - 内置 `Source Serif 4`、`Figtree`、`JetBrains Mono` 离线字体；
   - 支持代码语法高亮、LaTeX 数学公式（KaTeX）、Mermaid 图表（按需懒加载 + 全屏放大检视）、GitHub Callout 提示块、脚注、任务清单与本地相对路径图片。
@@ -48,11 +62,19 @@ https://github.com/user-attachments/assets/2d5e17c1-1f58-48d8-9c45-6d31a0ffe6d8
   - 一键导出完整保留排版、公式与图表的 **PDF** 或单文件 **HTML**；
   - Windows 离线安装包支持自定义安装路径与 `.md` / `.markdown` / `.txt` 专属图标关联。
 
-## 下载与安装（Windows）
+## 下载与安装
 
-前往本仓库的 **[Releases](https://github.com/amber616314-byte/folio-md/releases)** 页面下载最新的 `Folio-Setup-*.exe` 离线安装包。
+[**下载最新版**](https://github.com/amber616314-byte/folio-md/releases/latest)
 
-> **关于 Windows SmartScreen 提示**：由于本开源项目未购买商业代码签名证书，首次运行安装包时 Windows 可能会弹出「Windows 已保护你的电脑」提示。点击 **「更多信息 → 仍要运行」** 即可，或者直接拉取本仓库源码在本地自行构建。
+| 平台 | 安装包 | 说明 |
+| :--- | :--- | :--- |
+| Windows x64 | `Folio-Setup-*.exe` | 推荐安装版，支持应用内更新 |
+| Windows x64 | `Folio-Portable-*.exe` | 单文件免安装版 |
+| Windows x64 | `Folio-*-win-x64.zip` | 解压后运行 Folio.exe |
+| macOS Apple Silicon | `Folio-*-arm64.dmg` | M 系列芯片 |
+| macOS Intel | `Folio-*-x64.dmg` | Intel 芯片 |
+
+请选择对应平台的软件包，不要误下载源码压缩包或 `.blockmap` 更新辅助文件。目前安装包未使用商业代码签名，Windows SmartScreen 或 macOS Gatekeeper 可能提示风险。请确认来自本仓库，并在发布页提供 SHA-256 时核对校验值。[Windows 升级验证清单](./docs/UPGRADE-TEST.md)。
 
 ## 常用快捷键
 
@@ -68,13 +90,17 @@ https://github.com/user-attachments/assets/2d5e17c1-1f58-48d8-9c45-6d31a0ffe6d8
 | `Ctrl + F` | 文内查找 |
 | `Ctrl + +` / `Ctrl + -` | 增大 / 减小正文字号 |
 
+| `Ctrl + ,` / `⌘,` | 设置 |
+| `Ctrl + Shift + P` / `⌘⇧P` | 命令面板 |
+| `Alt + Shift + P` | 呼出或隐藏桌面参考窗 |
+
 ## 本地开发与打包
 
 环境要求：Node.js 20+
 
 ```bash
 # 安装依赖
-npm install
+npm ci
 
 # 启动 Vite 开发服务
 npm run dev:web
@@ -82,15 +108,17 @@ npm run dev:web
 # 新开终端启动 Electron 开发窗口
 npm run dev:electron
 
-# 类型检查与前端构建
-npm run typecheck
-npm run build:web
+# 主题规范、类型检查、构建与 Electron 回归测试
+npm test
 
 # 打包 Windows 免安装目录 (release/win-unpacked/Folio.exe)
 npm run pack:win
 
-# 打包 Windows 离线安装包 (release/Folio-Setup-1.1.0.exe)
+# 打包 Windows 离线安装包 (release/Folio-Setup-<version>.exe)
 npm run dist:setup
+
+# 在 macOS 上构建 DMG 安装包
+npm run dist:mac
 ```
 
 ## 技术栈

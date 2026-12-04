@@ -1,0 +1,270 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/amber616314-byte/folio-md/main/docs/folio-theme.schema.json",
+  "title": "Folio theme manifest (folio-theme/v1)",
+  "description": "Authoring schema for Folio 1.4 theme manifests. The runtime also tolerates some legacy/noncanonical input. This schema does not validate archive contents, image bytes, or visual contrast.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "mode",
+    "colors"
+  ],
+  "properties": {
+    "$schema": {
+      "const": "folio-theme/v1",
+      "description": "Folio format marker, not an external JSON Schema URI."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{1,40}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "pattern": "\\S"
+    },
+    "nameZh": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "author": {
+      "type": "string",
+      "maxLength": 60
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "mode": {
+      "enum": [
+        "light",
+        "dark"
+      ]
+    },
+    "radius": {
+      "enum": [
+        "sharp",
+        "soft",
+        "rounded"
+      ],
+      "default": "soft"
+    },
+    "colors": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bgCanvas",
+        "textPrimary",
+        "accent"
+      ],
+      "properties": {
+        "bgCanvas": {
+          "$ref": "#/$defs/color"
+        },
+        "textPrimary": {
+          "$ref": "#/$defs/color"
+        },
+        "accent": {
+          "$ref": "#/$defs/color"
+        },
+        "bgSidebar": {
+          "$ref": "#/$defs/color"
+        },
+        "bgElevated": {
+          "$ref": "#/$defs/color"
+        },
+        "bgCodeBlock": {
+          "$ref": "#/$defs/color"
+        },
+        "textHeading": {
+          "$ref": "#/$defs/color"
+        },
+        "textSecondary": {
+          "$ref": "#/$defs/color"
+        },
+        "textMuted": {
+          "$ref": "#/$defs/color"
+        },
+        "border": {
+          "$ref": "#/$defs/color"
+        },
+        "codeInlineBg": {
+          "$ref": "#/$defs/color"
+        },
+        "codeInlineText": {
+          "$ref": "#/$defs/color"
+        }
+      }
+    },
+    "syntax": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keyword": {
+          "$ref": "#/$defs/color"
+        },
+        "string": {
+          "$ref": "#/$defs/color"
+        },
+        "comment": {
+          "$ref": "#/$defs/color"
+        },
+        "number": {
+          "$ref": "#/$defs/color"
+        },
+        "function": {
+          "$ref": "#/$defs/color"
+        },
+        "type": {
+          "$ref": "#/$defs/color"
+        }
+      }
+    },
+    "background": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "none",
+            "grain",
+            "dots",
+            "grid",
+            "aurora",
+            "gradient-mesh",
+            "rain",
+            "snow",
+            "fireflies",
+            "stars",
+            "leaves",
+            "image",
+            "video"
+          ],
+          "default": "none"
+        },
+        "asset": {
+          "type": "string",
+          "minLength": 1
+        },
+        "position": {
+          "enum": [
+            "center",
+            "top",
+            "bottom",
+            "top-left",
+            "top-right",
+            "bottom-left",
+            "bottom-right"
+          ]
+        },
+        "colors": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/color"
+          }
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0.04,
+          "maximum": 1
+        },
+        "blur": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24
+        },
+        "veilOpacity": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 0.98
+        },
+        "speed": {
+          "type": "number",
+          "minimum": 0.3,
+          "maximum": 2
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "video"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "asset"
+            ],
+            "properties": {
+              "asset": {
+                "$ref": "#/$defs/videoAsset"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "asset": {
+                "$ref": "#/$defs/imageAsset"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "image"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "asset"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "color": {
+      "type": "string",
+      "pattern": "^\\s*(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|[rR][gG][bB][aA]?\\(\\s*\\d{1,3}(?:\\.\\d+)?\\s*,\\s*\\d{1,3}(?:\\.\\d+)?\\s*,\\s*\\d{1,3}(?:\\.\\d+)?(?:\\s*,\\s*(?:0|1|0?\\.\\d+))?\\s*\\)|[hH][sS][lL][aA]?\\(\\s*\\d{1,3}(?:\\.\\d+)?(?:[dD][eE][gG])?\\s*,\\s*\\d{1,3}(?:\\.\\d+)?%\\s*,\\s*\\d{1,3}(?:\\.\\d+)?%(?:\\s*,\\s*(?:0|1|0?\\.\\d+))?\\s*\\))\\s*$"
+    },
+    "relativeImage": {
+      "type": "string",
+      "pattern": "^(?![A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*//)[^/\\\\:\\u0000]+(?:/[^/\\\\:\\u0000]+)*\\.(?:[pP][nN][gG]|[jJ][pP][eE]?[gG]|[wW][eE][bB][pP]|[gG][iI][fF]|[sS][vV][gG])$"
+    },
+    "videoAsset": {
+      "type": "string",
+      "pattern": "^(?![A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*//)[^/\\\\:\\u0000]+(?:/[^/\\\\:\\u0000]+)*\\.(?:[mM][pP]4|[wW][eE][bB][mM])$"
+    },
+    "inlineImage": {
+      "type": "string",
+      "maxLength": 4194304,
+      "pattern": "^data:image/(?:png|jpeg|jpg|webp|gif|svg\\+xml);base64,[A-Za-z0-9+/=\\s]+$"
+    },
+    "imageAsset": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/relativeImage"
+        },
+        {
+          "$ref": "#/$defs/inlineImage"
+        }
+      ]
+    }
+  }
+}
