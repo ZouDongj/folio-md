@@ -1,0 +1,30 @@
+name: Windows installed upgrade smoke
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/test-installed-upgrade.cjs'
+      - '.github/workflows/windows-upgrade-smoke.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    name: Upgrade v${{ matrix.source }} to v1.4.0
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        source: ['1.3.5', '1.3.7']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check installed-build upgrade
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/test-installed-upgrade.cjs "${{ matrix.source }}"

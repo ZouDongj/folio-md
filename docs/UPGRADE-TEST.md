@@ -23,4 +23,10 @@ Run the same checklist starting from v1.3.5 and v1.3.7 separately, with a fresh 
 
 Record the old/new version, Windows build, installer hashes, pass/fail for each item, and any screenshots or logs. The Windows/macOS release regression suite does not replace this checklist.
 
-**Current status:** this checklist is provided for reproducible verification; no interactive Windows upgrade result is claimed here.
+## Automated installed-build smoke test
+
+[Windows installed upgrade smoke](../.github/workflows/windows-upgrade-smoke.yml) runs on a disposable GitHub-hosted Windows runner for both v1.3.5 and v1.3.7. It downloads the published installers, checks their pinned SHA-256 digests, installs to a custom directory, seeds test preferences in the installed renderer, performs the silent updater invocation, and verifies the version, relaunch, saved settings, registered associations and unchanged Markdown fixture.
+
+The workflow is read-only with respect to releases. Its installer downloads may increment GitHub's public download counters. Do not execute the smoke script on a personal Windows installation.
+
+The workflow result is separate from the interactive checklist above: updater discovery, network interruption, unsaved-edit prompts, deliberate association opt-out choices and native desktop interactions still need interactive verification.
