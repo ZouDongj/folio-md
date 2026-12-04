@@ -10,6 +10,13 @@ import {
 } from '../lib/customThemes';
 import { cssFontFamily } from '../lib/fonts';
 import { clearAllTabEditorCaches, flushActiveRichEditor } from '../lib/editorCacheBridge';
+import {
+  formatMarkdownImage,
+  isImageFile,
+  isImageFilePath,
+  type EditorImageInput,
+  type SavedEditorImage,
+} from '../lib/editorImages';
 import { renderMarkdown } from '../lib/markdown';
 import { getWelcomeMarkdown } from '../lib/welcomeDoc';
 import { TitleBar, type SettingsTabId } from './TitleBar';
@@ -1365,6 +1372,91 @@ export const App: React.FC = () => {
   const handleSaveAs = useCallback(() => requestSave(activeTab.id, true), [requestSave, activeTab.id]);
   const handleSave = useCallback(() => requestSave(activeTab.id), [requestSave, activeTab.id]);
 
+  const clearDragOverlay = useCallback(() => {
+    dragCounterRef.current = 0;
+    setIsDraggingOver(false);
+  }, []);
+
+  const saveImagesForActiveTab = useCallback(
+    async (inputs: EditorImageInput[]): Promise<SavedEditorImage[]> => {
+      if (inputs.length === 0 || !window.folioAPI?.saveImageAsset) return [];
+      const tab = tabsRef.current.find((t) => t.id === activeTabId);
+      if (!tab) return [];
+
+      let documentPath = tab.filePath;
+      if (!documentPath) {
+        const shouldSave = window.folioAPI.confirmSaveBeforeImage
+          ? await window.folioAPI.confirmSaveBeforeImage()
+          : window.confirm(msg.toasts.imageSaveBeforeInsertConfirm);
+        if (!shouldSave) {
+          pushToast(msg.toasts.imageNeedsSave);
+          return [];
+        }
+        const saved = await requestSave(tab.id, true);
+        if (!saved) {
+          pushToast(msg.toasts.imageNeedsSave);
+          return [];
+        }
+        documentPath = tabsRef.current.find((t) => t.id === tab.id)?.filePath || null;
+        if (!documentPath) return [];
+      }
+
+      const results: SavedEditorImage[] = [];
+      let lastError: string | null = null;
+      for (const input of inputs) {
+        const sourcePath =
+          input.sourcePath ||
+          (input.file ? window.folioAPI.getPathForFile(input.file) : '') ||
+          undefined;
+        let res;
+        if (sourcePath) {
+          res = await window.folioAPI.saveImageAsset({
+            documentPath,
+            sourcePath,
+            fileName: input.fileName || input.file?.name,
+            mimeType: input.mimeType || input.file?.type,
+          });
+        } else if (input.file) {
+          const buf = await input.file.arrayBuffer();
+          res = await window.folioAPI.saveImageAsset({
+            documentPath,
+            bytes: new Uint8Array(buf),
+            fileName: input.fileName || input.file.name,
+            mimeType: input.mimeType || input.file.type,
+          });
+        } else {
+          continue;
+        }
+
+        if (res.ok && res.relativePath && res.absolutePath && res.fileName) {
+          results.push({
+            relativePath: res.relativePath,
+            absolutePath: res.absolutePath,
+            fileName: res.fileName,
+            alt: res.alt || 'image',
+          });
+        } else {
+          lastError = res.error || msg.toasts.imageInsertFailed;
+        }
+      }
+
+      if (results.length > 0) {
+        pushToast(msg.toasts.imageInserted(results.length));
+      } else if (lastError) {
+        pushToast(lastError, true);
+      }
+      return results;
+    },
+    [activeTabId, requestSave, pushToast, msg]
+  );
+
+  const handlePickAndSaveImages = useCallback(async (): Promise<SavedEditorImage[]> => {
+    if (!window.folioAPI?.pickImageDialog) return [];
+    const paths = await window.folioAPI.pickImageDialog();
+    if (!paths || paths.length === 0) return [];
+    return saveImagesForActiveTab(paths.map((sourcePath) => ({ sourcePath })));
+  }, [saveImagesForActiveTab]);
+
   const getDirtyTabs = useCallback(() => {
     flushActiveRichEditor();
     return tabsRef.current.filter((t) => t.content !== t.savedContent);
@@ -1793,6 +1885,29 @@ export const App: React.FC = () => {
     const files = Array.from(e.dataTransfer.files || []);
     if (files.length === 0 || !window.folioAPI) return;
 
+    const allImages = files.every(
+      (f) => isImageFile(f) || isImageFilePath(window.folioAPI?.getPathForFile(f))
+    );
+    if (allImages) {
+      if (settings.viewMode === 'split' || settings.viewMode === 'edit') {
+        const saved = await saveImagesForActiveTab(files.map((file) => ({ file })));
+        if (saved.length > 0) {
+          flushActiveRichEditor();
+          const current = tabsRef.current.find((t) => t.id === activeTabId);
+          if (current) {
+            const snippet = saved
+              .map((img) => formatMarkdownImage(img.relativePath, img.alt))
+              .join('\n');
+            const sep = current.content && !current.content.endsWith('\n') ? '\n\n' : '\n';
+            changeTabContent(current.id, `${current.content}${sep}${snippet}\n`);
+          }
+        }
+      } else {
+        pushToast(msg.toasts.imageDropRequiresEdit);
+      }
+      return;
+    }
+
     for (const f of files) {
       const filePath = window.folioAPI.getPathForFile(f);
       if (!filePath) continue;
@@ -2051,6 +2166,9 @@ export const App: React.FC = () => {
                     onFindMatchCount={handleFindMatchCount}
                     onChangeEditorMode={(mode) => updateSettings({ editorMode: mode })}
                     onChange={changeTabContent}
+                    onSaveImages={saveImagesForActiveTab}
+                    onPickImages={handlePickAndSaveImages}
+                    onClearDragOverlay={clearDragOverlay}
                   />
                 </Suspense>
               ) : (
@@ -2068,6 +2186,9 @@ export const App: React.FC = () => {
                   onChangeEditorMode={(mode) => updateSettings({ editorMode: mode })}
                   onChange={handleContentChange}
                   onScrollRatio={settings.viewMode === 'split' ? handleEditorScrollSync : undefined}
+                  onSaveImages={saveImagesForActiveTab}
+                  onPickImages={handlePickAndSaveImages}
+                  onClearDragOverlay={clearDragOverlay}
                 />
               ))}
 

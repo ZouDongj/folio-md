@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, screen, globalShortcut } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, screen, globalShortcut, session } = require('electron');
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -7,6 +7,8 @@ const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 const { checkForUpdate, downloadUpdateAsset } = require('./updates.cjs');
 const { searchFolderContent } = require('./folderSearch.cjs');
+const { isAllowedExportUrl, hardenExportHtmlForWindow } = require('./exportSecurity.cjs');
+const { saveImageAsset } = require('./imageStore.cjs');
 const {
   listInstalledThemes,
   installThemeFromFile,
@@ -119,6 +121,12 @@ const MAIN_STRINGS = {
     missingFileMessage: (name) => `「${name}」在磁盘上的原位置已不存在（可能被外部程序重命名或删除）。`,
     missingFileDetail: '是否要在原路径重新创建该文件？选择「取消」可改为另存为新路径。',
     btnRecreate: '重新创建并保存',
+    saveBeforeImageTitle: '请先保存文档',
+    saveBeforeImageMessage: '插入本地图片前，需要先保存当前文档。',
+    saveBeforeImageDetail: '保存后，Folio 会将粘贴或拖入的图片自动存入文档同级的 assets 目录，并插入相对路径链接。',
+    btnSaveNow: '保存文档',
+    pickImageTitle: '选择要插入的图片',
+    imageFilter: '图片文件',
   },
   en: {
     openFileTitle: 'Open Markdown File',
@@ -164,6 +172,12 @@ const MAIN_STRINGS = {
     missingFileMessage: (name) => `"${name}" no longer exists at its original disk path (it may have been renamed or deleted externally).`,
     missingFileDetail: 'Recreate the file at the original path? Choose Cancel if you prefer to Save As elsewhere.',
     btnRecreate: 'Recreate & Save',
+    saveBeforeImageTitle: 'Save Document First',
+    saveBeforeImageMessage: 'Please save this document before inserting local images.',
+    saveBeforeImageDetail: 'Once saved, Folio automatically stores pasted or dropped images in an assets folder next to the document and inserts a relative link.',
+    btnSaveNow: 'Save Document',
+    pickImageTitle: 'Insert Image',
+    imageFilter: 'Image Files',
   },
 };
 
@@ -1112,6 +1126,43 @@ ipcMain.handle('dialog:confirm-missing-file', async (_event, title) => {
   return response === 1;
 });
 
+ipcMain.handle('dialog:confirm-save-before-image', async () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const t = getMainStrings();
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'info',
+    title: t.saveBeforeImageTitle,
+    message: t.saveBeforeImageMessage,
+    detail: t.saveBeforeImageDetail,
+    buttons: [t.btnSaveNow, t.btnCancel],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  });
+  return response === 0;
+});
+
+ipcMain.handle('image:save-asset', async (_event, payload) => {
+  return saveImageAsset(payload);
+});
+
+ipcMain.handle('image:pick-dialog', async () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return null;
+  const t = getMainStrings();
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: t.pickImageTitle,
+    properties: ['openFile', 'multiSelections'],
+    filters: [
+      {
+        name: t.imageFilter,
+        extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'svg'],
+      },
+    ],
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  return result.filePaths;
+});
+
 ipcMain.handle('file:open-dialog', async () => {
   if (!mainWindow) return null;
   const t = getMainStrings();
@@ -1443,6 +1494,37 @@ ipcMain.handle('export:html', async (_event, { html, defaultName }) => {
   }
 });
 
+let exportSessionConfigured = false;
+
+function getExportSession() {
+  const exportSes = session.fromPartition('folio-export');
+  if (!exportSessionConfigured) {
+    exportSessionConfigured = true;
+    exportSes.webRequest.onBeforeRequest((details, callback) => {
+      callback({ cancel: !isAllowedExportUrl(details.url) });
+    });
+  }
+  return exportSes;
+}
+
+function createHardenedExportWindow({ width, height, useContentSize = false }) {
+  const win = new BrowserWindow({
+    show: false,
+    width,
+    height,
+    useContentSize,
+    webPreferences: {
+      session: getExportSession(),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  return win;
+}
+
 ipcMain.handle('export:pdf', async (_event, { html, defaultName }) => {
   if (!mainWindow) return { ok: false, canceled: true };
   const t = getMainStrings();
@@ -1456,18 +1538,18 @@ ipcMain.handle('export:pdf', async (_event, { html, defaultName }) => {
   }
 
   const tmpPath = path.join(os.tmpdir(), `folio-export-${Date.now()}.html`);
-  const useLandscape = /data-pdf-landscape="true"/i.test(html);
+  const tmpFileUrl = pathToFileURL(tmpPath).href;
+  const hardenedHtml = hardenExportHtmlForWindow(html);
+  const useLandscape = /data-pdf-landscape="true"/i.test(hardenedHtml);
   let printWin = null;
   try {
-    await fs.promises.writeFile(tmpPath, html, 'utf-8');
-    printWin = new BrowserWindow({
-      show: false,
+    await fs.promises.writeFile(tmpPath, hardenedHtml, 'utf-8');
+    printWin = createHardenedExportWindow({
       width: useLandscape ? 1123 : 960,
       height: useLandscape ? 794 : 1200,
-      webPreferences: {
-        sandbox: false,
-        webSecurity: false,
-      },
+    });
+    printWin.webContents.on('will-navigate', (event, targetUrl) => {
+      if (targetUrl !== tmpFileUrl) event.preventDefault();
     });
     await printWin.loadFile(tmpPath);
     await printWin.webContents.executeJavaScript('document.fonts ? document.fonts.ready : Promise.resolve()');
@@ -1724,20 +1806,20 @@ ipcMain.handle('export:png', async (_event, { html, defaultName }) => {
   }
 
   const tmpPath = path.join(os.tmpdir(), `folio-export-png-${Date.now()}.html`);
+  const tmpFileUrl = pathToFileURL(tmpPath).href;
+  const hardenedHtml = hardenExportHtmlForWindow(html);
   const MAX_PNG_CSS_HEIGHT = 16000;
   let captureWin = null;
   let attached = false;
   try {
-    await fs.promises.writeFile(tmpPath, html, 'utf-8');
-    captureWin = new BrowserWindow({
-      show: false,
+    await fs.promises.writeFile(tmpPath, hardenedHtml, 'utf-8');
+    captureWin = createHardenedExportWindow({
       width: 760,
       height: 900,
       useContentSize: true,
-      webPreferences: {
-        sandbox: false,
-        webSecurity: false,
-      },
+    });
+    captureWin.webContents.on('will-navigate', (event, targetUrl) => {
+      if (targetUrl !== tmpFileUrl) event.preventDefault();
     });
     await captureWin.loadFile(tmpPath);
     await captureWin.webContents.executeJavaScript(`

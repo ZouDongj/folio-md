@@ -188,6 +188,7 @@ export interface Messages {
     strike: string;
     inlineCode: string;
     insertLink: string;
+    insertImage: string;
     linkPlaceholder: string;
     editLink: string;
     blockquote: string;
@@ -316,6 +317,11 @@ export interface Messages {
     themeInstallFailed: string;
     themeRemoved: (name: string) => string;
     aiPromptCopied: string;
+    imageInserted: (count: number) => string;
+    imageInsertFailed: string;
+    imageNeedsSave: string;
+    imageSaveBeforeInsertConfirm: string;
+    imageDropRequiresEdit: string;
   };
 }
 
@@ -493,6 +499,7 @@ const ZH_CN: Messages = {
     strike: '删除线',
     inlineCode: '行内代码',
     insertLink: '插入链接 (Ctrl+K)',
+    insertImage: '插入本地图片',
     linkPlaceholder: '链接文字',
     editLink: '插入或编辑链接',
     blockquote: '引用块',
@@ -613,7 +620,7 @@ const ZH_CN: Messages = {
   },
   drop: {
     title: '松开以打开',
-    subtitle: '支持 Markdown 文档、文件夹或 .folio-theme 主题包',
+    subtitle: '支持 Markdown 文档、文件夹、图片或 .folio-theme 主题包',
   },
   toasts: {
     cannotOpenFile: '无法打开该文件',
@@ -636,6 +643,11 @@ const ZH_CN: Messages = {
     themeInstallFailed: '主题包校验或安装失败',
     themeRemoved: (name) => `已卸载主题「${name}」`,
     aiPromptCopied: '已复制 AI 主题制作提示词，发给任意大模型即可生成主题包',
+    imageInserted: (count) => (count === 1 ? '图片已保存至 assets 并插入' : `已保存并插入 ${count} 张图片`),
+    imageInsertFailed: '图片保存或插入失败',
+    imageNeedsSave: '请先保存当前文档，再插入本地图片',
+    imageSaveBeforeInsertConfirm: '插入本地图片前需要先保存当前文档，现在保存吗？',
+    imageDropRequiresEdit: '切换到「分屏」或「编辑」模式后，拖入图片可直接插入文档',
   },
 };
 
@@ -813,6 +825,7 @@ const EN: Messages = {
     strike: 'Strikethrough',
     inlineCode: 'Inline code',
     insertLink: 'Insert link (Ctrl+K)',
+    insertImage: 'Insert local image',
     linkPlaceholder: 'link text',
     editLink: 'Insert or edit link',
     blockquote: 'Blockquote',
@@ -933,7 +946,7 @@ const EN: Messages = {
   },
   drop: {
     title: 'Drop to open',
-    subtitle: 'Supports Markdown files, folders, or .folio-theme packages',
+    subtitle: 'Supports Markdown files, folders, images, or .folio-theme packages',
   },
   toasts: {
     cannotOpenFile: 'Unable to open file',
@@ -956,6 +969,12 @@ const EN: Messages = {
     themeInstallFailed: 'Failed to validate or install theme package',
     themeRemoved: (name) => `Uninstalled theme "${name}"`,
     aiPromptCopied: 'Copied AI theme prompt — paste it into any AI agent to generate a theme',
+    imageInserted: (count) =>
+      count === 1 ? 'Saved image to assets and inserted' : `Saved and inserted ${count} images`,
+    imageInsertFailed: 'Failed to save or insert image',
+    imageNeedsSave: 'Save this document first before inserting local images',
+    imageSaveBeforeInsertConfirm: 'Please save this document before inserting local images. Save now?',
+    imageDropRequiresEdit: 'Switch to Split or Edit mode to drop images into the document',
   },
 };
 

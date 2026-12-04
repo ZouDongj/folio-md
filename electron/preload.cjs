@@ -13,6 +13,11 @@ contextBridge.exposeInMainWorld('folioAPI', {
     ipcRenderer.invoke('file:create-in-folder', { folderPath, fileName, initialContent }),
   revealInExplorer: (targetPath) => ipcRenderer.invoke('file:reveal-in-explorer', targetPath),
 
+  // Image assets
+  saveImageAsset: (payload) => ipcRenderer.invoke('image:save-asset', payload),
+  pickImageDialog: () => ipcRenderer.invoke('image:pick-dialog'),
+  confirmSaveBeforeImage: () => ipcRenderer.invoke('dialog:confirm-save-before-image'),
+
   // Folder operations
   openFolderDialog: () => ipcRenderer.invoke('folder:open-dialog'),
   readFolderTree: (folderPath) => ipcRenderer.invoke('folder:read-tree', folderPath),

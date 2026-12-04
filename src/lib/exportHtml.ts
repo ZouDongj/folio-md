@@ -1,3 +1,4 @@
+import DOMPurify from 'dompurify';
 import tokensCss from '../styles/tokens.css?inline';
 import markdownCss from '../styles/markdown.css?inline';
 import katexCss from 'katex/dist/katex.min.css?inline';
@@ -6,6 +7,74 @@ import { cssFontFamily } from './fonts';
 import { fromBase64 } from './markdown';
 import { renderMermaidSafe } from './mermaidRuntime';
 import type { AppSettings, BuiltInThemeId, InstalledCustomTheme, ThemeId } from '../types';
+
+const EXPORT_OFFLINE_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src file: data: blob:; font-src file: data:; script-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; connect-src 'none'; media-src 'none'; base-uri 'none'; form-action 'none';";
+
+const EXPORT_STANDALONE_HTML_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob: file: https: http:; font-src data: file:; script-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none';";
+
+const EXPORT_URI_REGEXP =
+  /^(?:(?:https?|mailto|tel|file|folio-file|blob):|data:image\/|#|(?![\s\u0000-\u0020]*[a-zA-Z][a-zA-Z0-9+.-]*:))/i;
+
+/**
+ * Belt-and-suspenders DOMPurify pass on export body HTML right before template assembly.
+ * Explicitly forbids script/iframe/object/embed/form/base/meta/link and all inline event handlers,
+ * while preserving KaTeX MathML and Mermaid's strict-sanitized SVG diagrams.
+ */
+function sanitizeExportBodyHtml(root: HTMLElement): string {
+  const savedMermaidSvgs: string[] = [];
+  const canvases = Array.from(root.querySelectorAll<HTMLElement>('.mermaid-canvas'));
+  canvases.forEach((canvas) => {
+    const svg = canvas.querySelector('svg');
+    if (!svg) return;
+    const cleanSvg = DOMPurify.sanitize(svg.outerHTML, {
+      USE_PROFILES: { html: true, svg: true, svgFilters: true },
+      ADD_TAGS: ['foreignObject', 'style'],
+      FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'base', 'meta', 'link'],
+      ALLOWED_URI_REGEXP: EXPORT_URI_REGEXP,
+    });
+    const token = savedMermaidSvgs.length;
+    savedMermaidSvgs.push(cleanSvg);
+    canvas.innerHTML = `<span data-folio-mermaid-slot="${token}"></span>`;
+  });
+
+  const cleanBody = DOMPurify.sanitize(root.innerHTML, {
+    USE_PROFILES: { html: true, svg: true, svgFilters: true, mathMl: true },
+    ADD_TAGS: ['input'],
+    ADD_ATTR: [
+      'target',
+      'checked',
+      'type',
+      'disabled',
+      'aria-hidden',
+      'xmlns',
+      'encoding',
+      'style',
+      'id',
+      'class',
+      'data-folio-mermaid-slot',
+      'data-mermaid-b64',
+      'data-task-line',
+      'data-source-line',
+    ],
+    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'base', 'meta', 'link', 'style'],
+    ALLOWED_URI_REGEXP: EXPORT_URI_REGEXP,
+  });
+
+  if (savedMermaidSvgs.length === 0) return cleanBody;
+
+  const container = document.createElement('div');
+  container.innerHTML = cleanBody;
+  container.querySelectorAll<HTMLElement>('[data-folio-mermaid-slot]').forEach((slot) => {
+    const idx = Number(slot.getAttribute('data-folio-mermaid-slot'));
+    if (Number.isInteger(idx) && savedMermaidSvgs[idx]) {
+      const parent = slot.parentElement;
+      if (parent) parent.innerHTML = savedMermaidSvgs[idx];
+    }
+  });
+  return container.innerHTML;
+}
 
 function escapeHtml(str: string): string {
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -153,7 +222,7 @@ export async function buildStandaloneHtml(
   }
 
   const useLandscapePdf = forPdf && maxTableCols >= 9;
-  const bodyHtml = workingRoot.innerHTML;
+  const bodyHtml = sanitizeExportBodyHtml(workingRoot);
   const hasMath = bodyHtml.includes('katex');
 
   const pdfTableCss = forPdf
@@ -253,6 +322,7 @@ export async function buildStandaloneHtml(
 <html lang="${settings.language || 'en'}" data-theme="${exportTheme}"${customThemeAttr} data-font="${settings.fontStyle}"${fontAttribute} data-width="comfortable"${useLandscapePdf ? ' data-pdf-landscape="true"' : ''}>
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="${forPdf ? EXPORT_OFFLINE_CSP : EXPORT_STANDALONE_HTML_CSP}" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeHtml(title)}</title>
   ${hasMath ? `<style>${katexCss}</style>` : ''}
@@ -349,7 +419,7 @@ export async function buildPngExportHtml(
     }
   });
 
-  const bodyHtml = workingRoot.innerHTML;
+  const bodyHtml = sanitizeExportBodyHtml(workingRoot);
   const hasMath = bodyHtml.includes('katex');
 
   const pngExportCss = `
@@ -449,6 +519,7 @@ export async function buildPngExportHtml(
 <html lang="${settings.language || 'en'}" data-theme="${exportTheme}"${customThemeAttr} data-font="${settings.fontStyle}"${fontAttribute} data-width="comfortable" data-export-png="true">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="${EXPORT_OFFLINE_CSP}" />
   <meta name="viewport" content="width=760, initial-scale=1.0" />
   <title>${escapeHtml(title)}</title>
   ${hasMath ? `<style>${katexCss}</style>` : ''}

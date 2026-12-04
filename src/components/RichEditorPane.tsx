@@ -19,6 +19,7 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  ImagePlus,
   Italic,
   Link2,
   List,
@@ -34,6 +35,12 @@ import {
   X,
 } from 'lucide-react';
 import { getMessages } from '../lib/i18n';
+import {
+  extractImageFilesFromDataTransfer,
+  toFolioFileUrl,
+  type EditorImageInput,
+  type SavedEditorImage,
+} from '../lib/editorImages';
 import { registerTabCacheClear, setActiveRichEditorFlusher } from '../lib/editorCacheBridge';
 import { SAFE_URI_REGEXP } from '../lib/markdown';
 import {
@@ -277,6 +284,9 @@ export interface RichEditorPaneProps {
   onFindMatchCount?: (count: number) => void;
   onChangeEditorMode: (mode: EditorMode) => void;
   onChange: (tabId: string, next: string) => void;
+  onSaveImages?: (inputs: EditorImageInput[]) => Promise<SavedEditorImage[]>;
+  onPickImages?: () => Promise<SavedEditorImage[]>;
+  onClearDragOverlay?: () => void;
 }
 
 export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
@@ -291,6 +301,9 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
   onFindMatchCount,
   onChangeEditorMode,
   onChange,
+  onSaveImages,
+  onPickImages,
+  onClearDragOverlay,
 }) => {
   const msg = getMessages(language);
   const [initialContent] = useState(() => {
@@ -302,6 +315,10 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
   const lastEmittedRef = useRef<string>(value);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const onSaveImagesRef = useRef(onSaveImages);
+  onSaveImagesRef.current = onSaveImages;
+  const onClearDragOverlayRef = useRef(onClearDragOverlay);
+  onClearDragOverlayRef.current = onClearDragOverlay;
   const placeholderRef = useRef(msg.editor.richPlaceholder);
   placeholderRef.current = msg.editor.richPlaceholder;
   const findExtensionRef = useRef(createFindHighlightExtension());
@@ -357,6 +374,68 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       attributes: {
         class: 'md-body rich-editor-prosemirror',
         spellcheck: 'false',
+      },
+      handlePaste: (view, event) => {
+        const saveFn = onSaveImagesRef.current;
+        if (!saveFn) return false;
+        const imageFiles = extractImageFilesFromDataTransfer(event.clipboardData);
+        if (imageFiles.length === 0) return false;
+        event.preventDefault();
+        const insertAt = view.state.selection.from;
+        void saveFn(imageFiles.map((file) => ({ file }))).then((saved) => {
+          if (saved.length === 0 || view.isDestroyed) return;
+          const imageType = view.state.schema.nodes.image;
+          if (!imageType) return;
+          const pos = Math.max(0, Math.min(insertAt, view.state.doc.content.size));
+          let tr = view.state.tr;
+          let cursor = pos;
+          for (const img of saved) {
+            const node = imageType.create({
+              src: toFolioFileUrl(img.absolutePath),
+              alt: img.alt,
+              origSrc: img.relativePath,
+            });
+            tr = tr.insert(cursor, node);
+            cursor += node.nodeSize;
+          }
+          view.dispatch(tr.scrollIntoView());
+          view.focus();
+        });
+        return true;
+      },
+      handleDrop: (view, event, _slice, moved) => {
+        if (moved) return false;
+        const saveFn = onSaveImagesRef.current;
+        if (!saveFn) return false;
+        const totalFiles = event.dataTransfer?.files?.length || 0;
+        if (totalFiles === 0) return false;
+        const imageFiles = extractImageFilesFromDataTransfer(event.dataTransfer);
+        if (imageFiles.length === 0 || imageFiles.length !== totalFiles) return false;
+        event.preventDefault();
+        event.stopPropagation();
+        onClearDragOverlayRef.current?.();
+        const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
+        const insertAt = coords ? coords.pos : view.state.selection.from;
+        void saveFn(imageFiles.map((file) => ({ file }))).then((saved) => {
+          if (saved.length === 0 || view.isDestroyed) return;
+          const imageType = view.state.schema.nodes.image;
+          if (!imageType) return;
+          const pos = Math.max(0, Math.min(insertAt, view.state.doc.content.size));
+          let tr = view.state.tr;
+          let cursor = pos;
+          for (const img of saved) {
+            const node = imageType.create({
+              src: toFolioFileUrl(img.absolutePath),
+              alt: img.alt,
+              origSrc: img.relativePath,
+            });
+            tr = tr.insert(cursor, node);
+            cursor += node.nodeSize;
+          }
+          view.dispatch(tr.scrollIntoView());
+          view.focus();
+        });
+        return true;
       },
     },
     onUpdate: ({ editor: ed }) => {
@@ -644,6 +723,30 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
           >
             <Link2 size={14} />
           </button>
+          {onPickImages && (
+            <button
+              type="button"
+              className="editor-tool-btn"
+              data-action="insert-image"
+              onClick={async () => {
+                if (!editor || editor.isDestroyed) return;
+                const saved = await onPickImages();
+                if (saved.length === 0 || editor.isDestroyed) return;
+                const nodes = saved.map((img) => ({
+                  type: 'image',
+                  attrs: {
+                    src: toFolioFileUrl(img.absolutePath),
+                    alt: img.alt,
+                    origSrc: img.relativePath,
+                  },
+                }));
+                editor.chain().focus().insertContent(nodes).run();
+              }}
+              title={msg.editor.insertImage}
+            >
+              <ImagePlus size={14} />
+            </button>
+          )}
 
           <div className="toolbar-sep" />
 

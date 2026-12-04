@@ -318,6 +318,27 @@ export interface FolioAPI {
   ) => Promise<{ ok: boolean; filePath?: string; name?: string; content?: string; error?: string }>;
   revealInExplorer: (targetPath: string) => Promise<boolean>;
 
+  // Image assets (clipboard paste / drag-drop / picker -> local assets/<doc>/ folder)
+  saveImageAsset?: (payload: {
+    documentPath: string;
+    bytes?: Uint8Array;
+    dataBase64?: string;
+    sourcePath?: string;
+    fileName?: string;
+    mimeType?: string;
+  }) => Promise<{
+    ok: boolean;
+    needsSave?: boolean;
+    reused?: boolean;
+    fileName?: string;
+    absolutePath?: string;
+    relativePath?: string;
+    alt?: string;
+    error?: string;
+  }>;
+  pickImageDialog?: () => Promise<string[] | null>;
+  confirmSaveBeforeImage?: () => Promise<boolean>;
+
   openFolderDialog: () => Promise<{
     folderPath: string;
     name: string;

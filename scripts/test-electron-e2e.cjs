@@ -1,11 +1,21 @@
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, session } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const zlib = require('node:zlib');
 const { checkForUpdate, downloadUpdateAsset } = require('../electron/updates.cjs');
+const {
+  EXPORT_WINDOW_CSP,
+  isAllowedExportUrl,
+  hardenExportHtmlForWindow,
+} = require('../electron/exportSecurity.cjs');
+const {
+  sanitizePathSegment,
+  saveImageAsset,
+} = require('../electron/imageStore.cjs');
 const {
   clampPinBounds,
   addExcerptToState,
@@ -731,6 +741,35 @@ async function runTests() {
           window.__E2E__.encodingPrompts.push({ title, enc });
           return window.__E2E__.encodingChoice;
         },
+        confirmSaveBeforeImage: async () => {
+          window.__E2E__.saveBeforeImagePrompts = (window.__E2E__.saveBeforeImagePrompts || 0) + 1;
+          return Boolean(window.__E2E__.confirmSaveBeforeImageResult);
+        },
+        saveImageAsset: async (payload) => {
+          window.__E2E__.savedImages = window.__E2E__.savedImages || [];
+          const idx = window.__E2E__.savedImages.length + 1;
+          const docStem = (payload.documentPath || 'doc').split(/[\\\\/]/).pop().replace(/\\.[^.]+$/, '');
+          const ext = (payload.mimeType === 'image/jpeg' || /\\.jpe?g$/i.test(payload.fileName || '')) ? '.jpg' : '.png';
+          const baseName = payload.fileName && !/^image\\./i.test(payload.fileName)
+            ? payload.fileName.replace(/\\.[^.]+$/, '')
+            : 'image-20261204-23450' + idx;
+          const finalName = baseName + ext;
+          const rel = './assets/' + docStem + '/' + finalName;
+          const abs = winDir + '\\\\assets\\\\' + docStem + '\\\\' + finalName;
+          const rec = {
+            ok: true,
+            fileName: finalName,
+            relativePath: rel,
+            absolutePath: abs,
+            alt: /^image-/.test(baseName) ? 'image' : baseName,
+            byteLength: payload.bytes ? payload.bytes.length : 0,
+            sourcePath: payload.sourcePath || null,
+            documentPath: payload.documentPath,
+          };
+          window.__E2E__.savedImages.push(rec);
+          return rec;
+        },
+        pickImageDialog: async () => window.__E2E__.nextPickedImages || null,
         confirmClose: async () => {
           window.__E2E__.closeConfirmed += 1;
         },
@@ -1964,7 +2003,265 @@ async function runTests() {
     assert.deepEqual(settingsTabsCheck.tabs, ['appearance', 'typography', 'general'], 'Settings must expose 3 clean categories');
     assert.equal(hasGeneralEditorMode, true, 'General settings tab must render language and editor mode controls');
     await evalJS(`window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', ctrlKey: true, bubbles: true }))`);
-    console.log('PASS [32/32] Custom theme engine, categorized Settings (Appearance/Typography/General), Ctrl+, & uninstall verified');
+    console.log('PASS [32/34] Custom theme engine, categorized Settings (Appearance/Typography/General), Ctrl+, & uninstall verified');
+
+    // TEST 33: Defense-in-Depth Export Hardening (exportSecurity.cjs + main.cjs config + live isolated export window beacon/script block + local image PDF)
+    assert.equal(isAllowedExportUrl('file:///C:/notes/a.png'), true, 'file: URLs must be allowed in export session');
+    assert.equal(isAllowedExportUrl('data:image/png;base64,iVBORw0KGgo='), true, 'data: URLs must be allowed');
+    assert.equal(isAllowedExportUrl('blob:null/abc'), true, 'blob: URLs must be allowed');
+    assert.equal(isAllowedExportUrl('https://evil.example/beacon.png'), false, 'https: remote beacons must be blocked');
+    assert.equal(isAllowedExportUrl('http://127.0.0.1:8080/beacon.png'), false, 'http: remote beacons must be blocked');
+    assert.equal(isAllowedExportUrl('ws://127.0.0.1:8080'), false, 'ws: URLs must be blocked');
+    assert.equal(isAllowedExportUrl('javascript:alert(1)'), false, 'javascript: URLs must be blocked');
+    assert.equal(isAllowedExportUrl(''), false, 'empty URL must be rejected');
+
+    const maliciousRawHtml =
+      '<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"><base href="https://evil.test/"><script>window.__xss=1</script></head>' +
+      '<body><p>Clean</p><iframe src="https://evil.test"></iframe><img src="x" onerror="window.__xss2=1"></body></html>';
+    const hardenedOut = hardenExportHtmlForWindow(maliciousRawHtml);
+    assert.ok(!/<script\b/i.test(hardenedOut), 'hardenExportHtmlForWindow must strip <script> tags');
+    assert.ok(!/<iframe\b/i.test(hardenedOut), 'hardenExportHtmlForWindow must strip <iframe> tags');
+    assert.ok(!/<base\b/i.test(hardenedOut), 'hardenExportHtmlForWindow must strip <base> tags');
+    assert.ok(!/\bonerror\s*=/i.test(hardenedOut), 'hardenExportHtmlForWindow must strip inline on* handlers');
+    assert.ok(hardenedOut.includes(EXPORT_WINDOW_CSP), 'hardenExportHtmlForWindow must inject strict offline CSP');
+    assert.ok(!hardenedOut.includes('default-src *'), 'caller weakening CSP meta must be stripped');
+
+    // Verify main.cjs export windows actually enable sandbox: true, webSecurity: true, and isolated partition
+    assert.ok(
+      MAIN_SRC.includes("session.fromPartition('folio-export')") &&
+        MAIN_SRC.includes('sandbox: true') &&
+        MAIN_SRC.includes('webSecurity: true') &&
+        !MAIN_SRC.includes('webSecurity: false'),
+      'main.cjs export windows must use isolated folio-export partition with sandbox: true and webSecurity: true'
+    );
+
+    // Live Electron hidden export BrowserWindow test: local file:// image renders while http:// beacon & <script> are blocked
+    let beaconHits = 0;
+    const beaconServer = http.createServer((_req, res) => {
+      beaconHits += 1;
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      res.end(fs.readFileSync(ICON_PATH));
+    });
+    await new Promise((resolve) => beaconServer.listen(0, '127.0.0.1', resolve));
+    const beaconPort = beaconServer.address().port;
+    const exportSes = session.fromPartition('folio-export-e2e');
+    exportSes.webRequest.onBeforeRequest((details, cb) => {
+      cb({ cancel: !isAllowedExportUrl(details.url) });
+    });
+    const exportTmpHtml = path.join(tmpDir, 'hardened-export-test.html');
+    const localImgUrl = pathToFileURL(hashImgPath).href;
+    const rawDoc = `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Hardened</title><script>window.__pwned = true;</script></head><body><h1>Offline Export</h1><img id="local-img" src="${localImgUrl}" /><img id="beacon-img" src="http://127.0.0.1:${beaconPort}/beacon.png" onerror="window.__pwned2 = true" /></body></html>`;
+    fs.writeFileSync(exportTmpHtml, hardenExportHtmlForWindow(rawDoc), 'utf-8');
+    const exportTestWin = new BrowserWindow({
+      show: false,
+      width: 800,
+      height: 600,
+      webPreferences: {
+        session: exportSes,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true,
+      },
+    });
+    try {
+      await exportTestWin.loadFile(exportTmpHtml);
+      await sleep(250);
+      const exportAudit = await exportTestWin.webContents.executeJavaScript(`(() => {
+        const local = document.getElementById('local-img');
+        const beacon = document.getElementById('beacon-img');
+        return {
+          localLoaded: Boolean(local && local.complete && local.naturalWidth > 0),
+          beaconLoaded: Boolean(beacon && beacon.complete && beacon.naturalWidth > 0),
+          pwned: Boolean(window.__pwned || window.__pwned2),
+        };
+      })()`);
+      assert.equal(exportAudit.localLoaded, true, `Local file:// image must still render under sandbox+webSecurity+CSP, got: ${JSON.stringify(exportAudit)}`);
+      assert.equal(exportAudit.beaconLoaded, false, 'Remote http:// beacon image must NOT load in offline export');
+      assert.equal(exportAudit.pwned, false, 'Injected script and onerror handler must NOT execute');
+      assert.equal(beaconHits, 0, `Isolated export session must make ZERO HTTP requests, got ${beaconHits}`);
+      const pdfBytes = await exportTestWin.webContents.printToPDF({ printBackground: true, pageSize: 'A4' });
+      assert.equal(pdfBytes.subarray(0, 5).toString('ascii'), '%PDF-', 'Hardened export window must still generate valid PDF');
+    } finally {
+      if (!exportTestWin.isDestroyed()) exportTestWin.destroy();
+      beaconServer.close();
+    }
+    console.log('PASS [33/34] Hardened PDF/PNG export window (sandbox + webSecurity + offline partition + CSP) verified');
+
+    // TEST 34: Local Image Asset Store (imageStore.cjs) + Source/WYSIWYG Paste & Undo & Unsaved Guard E2E
+    const imgWorkspace = path.join(tmpDir, 'img-workspace');
+    fs.mkdirSync(imgWorkspace, { recursive: true });
+    const zhDocPath = path.join(imgWorkspace, '我的技术笔记.md');
+    fs.writeFileSync(zhDocPath, '# 我的技术笔记\n', 'utf-8');
+    const tinyPngBytes = fs.readFileSync(ICON_PATH);
+
+    // 34a: Unsaved doc guard in imageStore
+    const unsavedRes = saveImageAsset({ documentPath: '', bytes: tinyPngBytes, mimeType: 'image/png' });
+    assert.equal(unsavedRes.ok, false);
+    assert.equal(unsavedRes.needsSave, true, 'Empty documentPath must signal needsSave: true');
+
+    // 34b: Clipboard PNG bitmap saved into assets/<中文文档名>/ with timestamp & POSIX relative path
+    const fixedDate = new Date(2026, 11, 4, 23, 45, 10);
+    const clip1 = saveImageAsset({
+      documentPath: zhDocPath,
+      bytes: tinyPngBytes,
+      fileName: 'image.png',
+      mimeType: 'image/png',
+      now: fixedDate,
+    });
+    assert.equal(clip1.ok, true, `Clipboard image save must succeed: ${clip1.error}`);
+    assert.equal(clip1.relativePath, './assets/我的技术笔记/image-20261204-234510.png');
+    assert.equal(fs.existsSync(clip1.absolutePath), true, 'Saved clipboard PNG must exist on disk');
+
+    // 34c: Same-second collision numbering never overwrites existing file
+    const clip2 = saveImageAsset({
+      documentPath: zhDocPath,
+      bytes: Buffer.concat([tinyPngBytes, Buffer.from('extra')]),
+      fileName: 'image.png',
+      mimeType: 'image/png',
+      now: fixedDate,
+    });
+    assert.equal(clip2.ok, true);
+    assert.equal(clip2.relativePath, './assets/我的技术笔记/image-20261204-234510-1.png');
+    assert.equal(fs.readFileSync(clip1.absolutePath).length, tinyPngBytes.length, 'Existing file must NEVER be overwritten');
+
+    // 34d: Dragged local image copied cleanly with Unicode filename + collision numbering + in-place reuse
+    const srcImgPath = path.join(tmpDir, '架构图.png');
+    fs.writeFileSync(srcImgPath, tinyPngBytes);
+    const drop1 = saveImageAsset({ documentPath: zhDocPath, sourcePath: srcImgPath });
+    assert.equal(drop1.ok, true);
+    assert.equal(drop1.relativePath, './assets/我的技术笔记/架构图.png');
+    const drop2 = saveImageAsset({ documentPath: zhDocPath, sourcePath: srcImgPath });
+    assert.equal(drop2.ok, true);
+    assert.equal(drop2.relativePath, './assets/我的技术笔记/架构图-1.png');
+    const reuseRes = saveImageAsset({ documentPath: zhDocPath, sourcePath: drop1.absolutePath });
+    assert.equal(reuseRes.ok, true);
+    assert.equal(reuseRes.reused, true, 'Re-dropping an image already in assets/<docStem>/ must reuse it');
+    assert.equal(reuseRes.relativePath, './assets/我的技术笔记/架构图.png');
+
+    // 34e: Sanitization against path traversal, Windows reserved names, and non-image extensions
+    assert.equal(sanitizePathSegment('CON'), '_CON');
+    const travRes = saveImageAsset({
+      documentPath: zhDocPath,
+      bytes: tinyPngBytes,
+      fileName: '../../evil:name?.png',
+      mimeType: 'image/png',
+    });
+    assert.equal(travRes.ok, true);
+    assert.ok(
+      path.resolve(travRes.absolutePath).startsWith(path.resolve(path.join(imgWorkspace, 'assets', '我的技术笔记'))),
+      'Sanitized image must stay strictly inside assets/<docStem>/'
+    );
+    const badExtPath = path.join(tmpDir, 'not-an-image.exe');
+    fs.writeFileSync(badExtPath, Buffer.from('MZ'));
+    const badExtRes = saveImageAsset({ documentPath: zhDocPath, sourcePath: badExtPath });
+    assert.equal(badExtRes.ok, false, 'Non-image extensions must be rejected');
+
+    // 34f: Live Renderer E2E — Unsaved doc paste guard + Source paste + Undo + WYSIWYG paste
+    await evalJS(`(() => {
+      window.__E2E__.savedImages = [];
+      window.__E2E__.saveBeforeImagePrompts = 0;
+      window.__E2E__.confirmSaveBeforeImageResult = false;
+    })()`);
+    // Create a new unsaved blank tab (Ctrl+N) and ensure Split mode so .editor-textarea is mounted
+    await evalJS(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true }))`);
+    await sleep(140);
+    await evalJS(`document.querySelector('button[data-view-mode="split"]')?.click()`);
+    await sleep(160);
+    await evalJS(`(() => {
+      const ta = document.querySelector('.editor-textarea');
+      if (!ta) throw new Error('Unsaved tab .editor-textarea not found');
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'image.png', { type: 'image/png' }));
+      const evt = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+      ta.dispatchEvent(evt);
+    })()`);
+    await sleep(200);
+    const unsavedPasteCheck = await evalJS(`({
+      prompts: window.__E2E__.saveBeforeImagePrompts,
+      savedCount: window.__E2E__.savedImages.length,
+      val: document.querySelector('.editor-textarea')?.value || '',
+    })`);
+    assert.equal(unsavedPasteCheck.prompts, 1, 'Pasting image in unsaved tab must prompt to save first');
+    assert.equal(unsavedPasteCheck.savedCount, 0, 'Declining save must NOT write any image asset');
+    assert.ok(!unsavedPasteCheck.val.includes('!['), 'Declining save must NOT insert broken image markdown');
+
+    // Close the unsaved tab cleanly (confirm=true) and switch to saved tab in Split mode
+    await evalJS(`(() => {
+      const origConfirm = window.confirm;
+      window.confirm = () => true;
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', ctrlKey: true, bubbles: true }));
+      window.confirm = origConfirm;
+    })()`);
+    await sleep(160);
+    await evalJS(`document.querySelector('button[data-view-mode="split"]')?.click()`);
+    await sleep(160);
+
+    // Paste PNG into Source EditorPane -> verify relative Markdown inserted & Ctrl+Z reverts cleanly
+    await evalJS(`(() => {
+      const ta = document.querySelector('.editor-textarea');
+      if (!ta) throw new Error('Saved tab .editor-textarea not found');
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'image.png', { type: 'image/png' }));
+      ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    })()`);
+    await sleep(240);
+    const sourcePasteState = await evalJS(`({
+      savedCount: window.__E2E__.savedImages.length,
+      relPath: window.__E2E__.savedImages[0]?.relativePath || '',
+      hasImgMd: (document.querySelector('.editor-textarea')?.value || '').includes('![image](./assets/'),
+      hasInsertBtn: Boolean(document.querySelector('.editor-toolbar [data-action="insert-image"]')),
+    })`);
+    assert.equal(sourcePasteState.savedCount, 1, 'Source paste must invoke saveImageAsset once');
+    assert.equal(sourcePasteState.hasImgMd, true, 'Source paste must insert relative Markdown image link');
+    assert.equal(sourcePasteState.hasInsertBtn, true, 'Source toolbar must expose insert-image button');
+
+    // Undo in Source editor must remove the Markdown snippet cleanly
+    await evalJS(`(() => {
+      const ta = document.querySelector('.editor-textarea');
+      ta.focus();
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+    })()`);
+    await sleep(140);
+    const afterSourceUndo = await evalJS(`(document.querySelector('.editor-textarea')?.value || '').includes('![image](./assets/')`);
+    assert.equal(afterSourceUndo, false, 'Ctrl+Z in Source editor must cleanly undo pasted image markdown');
+
+    // Switch to WYSIWYG Visual Editor and paste a PNG -> verify <img> with data-orig-src renders & serializes
+    await evalJS(`document.querySelector('button[data-view-mode="edit"]')?.click()`);
+    await sleep(160);
+    await evalJS(`document.querySelector('[data-editor-mode="wysiwyg"]')?.click()`);
+    for (let i = 0; i < 40; i++) {
+      if (await evalJS(`Boolean(document.querySelector('.rich-editor-prosemirror'))`)) break;
+      await sleep(60);
+    }
+    await evalJS(`(() => {
+      const pm = document.querySelector('.rich-editor-prosemirror');
+      if (!pm) throw new Error('.rich-editor-prosemirror not found');
+      pm.focus();
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'screenshot-diagram.png', { type: 'image/png' }));
+      pm.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    })()`);
+    await sleep(320);
+    const wysiwygPasteState = await evalJS(`(() => {
+      const imgs = Array.from(document.querySelectorAll('.rich-editor-prosemirror img'));
+      const last = imgs[imgs.length - 1];
+      return {
+        savedCount: window.__E2E__.savedImages.length,
+        hasImgEl: Boolean(last),
+        origSrc: last?.getAttribute('data-orig-src') || '',
+        renderSrc: last?.getAttribute('src') || '',
+        hasInsertBtn: Boolean(document.querySelector('.rich-editor-pane [data-action="insert-image"]')),
+      };
+    })()`);
+    assert.equal(wysiwygPasteState.savedCount, 2, 'WYSIWYG paste must invoke saveImageAsset');
+    assert.equal(wysiwygPasteState.hasImgEl, true, 'WYSIWYG paste must insert live <img> node');
+    assert.ok(wysiwygPasteState.origSrc.startsWith('./assets/'), `WYSIWYG image must preserve relative data-orig-src, got: ${wysiwygPasteState.origSrc}`);
+    assert.ok(wysiwygPasteState.renderSrc.startsWith('folio-file://local?path='), 'WYSIWYG image must render via folio-file:// URL');
+    assert.equal(wysiwygPasteState.hasInsertBtn, true, 'WYSIWYG toolbar must expose insert-image button');
+    console.log('PASS [34/34] Image asset store, unsaved-doc guard, Source/WYSIWYG paste & undo verified');
 
     await require('./test-rich-roundtrip.cjs')(evalJS, sleep);
     await require('./test-preview-cases.cjs')({ win, tmpDir, inlineLocalImagesInHtml });

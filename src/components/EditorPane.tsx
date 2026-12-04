@@ -7,12 +7,19 @@ import {
   GitBranch,
   Heading1,
   Heading2,
+  ImagePlus,
   Italic,
   Link2,
   Quote,
   Sigma,
   Table,
 } from 'lucide-react';
+import {
+  extractImageFilesFromDataTransfer,
+  formatMarkdownImage,
+  type EditorImageInput,
+  type SavedEditorImage,
+} from '../lib/editorImages';
 import { getMessages } from '../lib/i18n';
 import type { EditorMode, Language } from '../types';
 
@@ -48,6 +55,9 @@ interface EditorPaneProps {
   onChangeEditorMode?: (mode: EditorMode) => void;
   onChange: (next: string) => void;
   onScrollRatio?: (ratio: number) => void;
+  onSaveImages?: (inputs: EditorImageInput[]) => Promise<SavedEditorImage[]>;
+  onPickImages?: () => Promise<SavedEditorImage[]>;
+  onClearDragOverlay?: () => void;
 }
 
 /**
@@ -104,6 +114,9 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   onChangeEditorMode,
   onChange,
   onScrollRatio,
+  onSaveImages,
+  onPickImages,
+  onClearDragOverlay,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const suppressScrollSyncUntilRef = useRef<number>(0);
@@ -310,6 +323,71 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [scrollToLineRequest, normalizedValue]);
 
+  const insertMarkdownImages = (
+    images: SavedEditorImage[],
+    selStart?: number,
+    selEnd?: number
+  ) => {
+    if (images.length === 0) return;
+    const el = textareaRef.current;
+    const current = el ? el.value : normalizedValue;
+    const start = Math.max(
+      0,
+      Math.min(selStart ?? el?.selectionStart ?? current.length, current.length)
+    );
+    const end = Math.max(
+      start,
+      Math.min(selEnd ?? el?.selectionEnd ?? start, current.length)
+    );
+    const snippet = images.map((img) => formatMarkdownImage(img.relativePath, img.alt)).join('\n');
+    const next = current.slice(0, start) + snippet + current.slice(end);
+    const nextPos = start + snippet.length;
+    commitChange(next, nextPos, nextPos, true);
+    requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(nextPos, nextPos);
+      }
+    });
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!onSaveImages) return;
+    const imageFiles = extractImageFilesFromDataTransfer(e.clipboardData);
+    if (imageFiles.length === 0) return;
+    e.preventDefault();
+    const start = e.currentTarget.selectionStart;
+    const end = e.currentTarget.selectionEnd;
+    const saved = await onSaveImages(imageFiles.map((file) => ({ file })));
+    insertMarkdownImages(saved, start, end);
+  };
+
+  const handleEditorDrop = async (e: React.DragEvent<HTMLElement>) => {
+    if (!onSaveImages) return;
+    const totalFiles = e.dataTransfer?.files?.length || 0;
+    if (totalFiles === 0) return;
+    const imageFiles = extractImageFilesFromDataTransfer(e.dataTransfer);
+    if (imageFiles.length === 0 || imageFiles.length !== totalFiles) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onClearDragOverlay?.();
+    const ta = textareaRef.current;
+    const start = ta?.selectionStart;
+    const end = ta?.selectionEnd;
+    const saved = await onSaveImages(imageFiles.map((file) => ({ file })));
+    insertMarkdownImages(saved, start, end);
+  };
+
+  const handlePickImageClick = async () => {
+    if (!onPickImages) return;
+    const ta = textareaRef.current;
+    const start = ta?.selectionStart;
+    const end = ta?.selectionEnd;
+    const saved = await onPickImages();
+    insertMarkdownImages(saved, start, end);
+  };
+
   const handleScroll = (e: React.UIEvent<HTMLTextAreaElement>) => {
     if (!onScrollRatio) return;
     if (Date.now() < suppressScrollSyncUntilRef.current) return;
@@ -321,7 +399,11 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   };
 
   return (
-    <section className={`editor-pane ${solo ? 'solo' : ''}`} aria-label={msg.editor.sourceAria}>
+    <section
+      className={`editor-pane ${solo ? 'solo' : ''}`}
+      aria-label={msg.editor.sourceAria}
+      onDrop={handleEditorDrop}
+    >
       <div className="editor-toolbar">
         <div className="editor-toolbar-group">
           <button
@@ -373,6 +455,17 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           >
             <Link2 size={14} />
           </button>
+          {onPickImages && (
+            <button
+              type="button"
+              className="editor-tool-btn"
+              data-action="insert-image"
+              onClick={handlePickImageClick}
+              title={msg.editor.insertImage}
+            >
+              <ImagePlus size={14} />
+            </button>
+          )}
           <div className="toolbar-sep" />
           <button
             type="button"
@@ -466,6 +559,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         value={normalizedValue}
         onChange={(e) => commitChange(e.target.value, e.target.selectionStart, e.target.selectionEnd)}
         onKeyDown={handleKeyDown}
+        onPaste={handlePaste}
         onScroll={handleScroll}
         placeholder={msg.editor.sourcePlaceholder}
       />
