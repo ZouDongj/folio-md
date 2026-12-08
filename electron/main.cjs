@@ -4,20 +4,45 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
-const { pathToFileURL } = require('url');
+const { pathToFileURL, fileURLToPath } = require('url');
 const { checkForUpdate, downloadUpdateAsset } = require('./updates.cjs');
 const { searchFolderContent } = require('./folderSearch.cjs');
 const { isAllowedExportUrl, hardenExportHtmlForWindow } = require('./exportSecurity.cjs');
 const { saveImageAsset } = require('./imageStore.cjs');
 const {
+  decodeFileBuffer,
+  encodeUtf8Buffer,
+  hashBuffer,
+  atomicWriteFile,
+} = require('./fileCodec.cjs');
+const {
+  inlineExportFontsInHtml,
+  inlineLocalImagesInHtml,
+} = require('./exportAssets.cjs');
+const {
+  IMAGE_PICKER_EXTENSIONS,
+  MEDIA_EXTENSIONS,
+  isUncPath,
+  isExecutableOrScriptPath,
+  resolveContainedPath,
+} = require('./mediaTypes.cjs');
+const {
+  createMediaAuthorizer,
+  isAllowedAppNavigationUrl: checkAllowedAppNavigationUrl,
+  extractPathFromArgv: extractCliPathFromArgv,
+  validateCreateFileInFolder,
+  shouldIgnoreFolderWatchEvent: checkIgnoreFolderWatchEvent,
+} = require('./mainSecurity.cjs');
+const {
   listInstalledThemes,
   installThemeFromFile,
   removeInstalledTheme,
   seedStarterThemes,
+  isThemePackagePath,
 } = require('./themeStore.cjs');
 const {
   PIN_COLLAPSED_HEIGHT,
-  createDefaultPinState,
+  clampPinOpacity,
   clampPinBounds,
   loadPinStateSync,
   addExcerptToState,
@@ -27,6 +52,13 @@ const {
 
 const isDev = !app.isPackaged && (process.env.FOLIO_DEV || '').trim() === '1';
 const isMac = process.platform === 'darwin';
+
+// Isolate dev userData before acquiring the single-instance lock so local dev sessions
+// never collide with or mutate the user's installed Folio instance and profile.
+if (isDev && !process.argv.some((arg) => /^--user-data-dir(?:=|$)/.test(arg))) {
+  app.setPath('userData', path.join(app.getPath('appData'), 'folio-md-dev'));
+}
+
 const MD_EXTENSIONS = new Set(['.md', '.markdown', '.mdown', '.mkd', '.mdx', '.txt']);
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -43,6 +75,9 @@ const IGNORED_DIRS = new Set([
   '.nuxt',
   'release',
 ]);
+const APP_DIST_DIR = path.resolve(__dirname, '..', 'dist');
+const APP_INDEX_PATH = path.join(APP_DIST_DIR, 'index.html');
+const DEV_SERVER_ORIGIN = 'http://localhost:5173';
 
 let mainWindow = null;
 let pinWindow = null;
@@ -56,29 +91,28 @@ let pinAppearance = {
 };
 let isAppQuitting = false;
 let isQuittingConfirmed = false;
+let isDestroyingPinWindow = false;
+let isUpdatingPinBounds = false;
 let fileWatcher = null;
+let fileWatchTimer = null;
 let watchedFilePath = null;
 let folderWatcher = null;
+let folderWatchTimer = null;
 let watchedFolderPath = null;
-let selfWriteGuard = new Map(); // filePath -> timestamp
-let pendingInitialPath = extractPathFromArgv(process.argv);
+let selfWriteGuard = new Map(); // filePath -> { ts, hash }
+let pendingInitialPaths = [];
+let rendererReadyForPaths = false;
 let currentLanguage = 'en';
+let lastVerifiedUpdate = null;
 let downloadedUpdate = null; // { version, installerPath }
 let activeUpdateDownload = null;
+let pinPersistTimer = null;
+let pinPersistChain = Promise.resolve();
+let exportSessionConfigured = false;
+let starterThemesSeeded = false;
 
-const IMAGE_MIME_TYPES = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.svg': 'image/svg+xml',
-  '.bmp': 'image/bmp',
-  '.ico': 'image/x-icon',
-  '.avif': 'image/avif',
-  '.mp4': 'video/mp4',
-  '.webm': 'video/webm',
-};
+const mediaAuthorizer = createMediaAuthorizer();
+const activeExportTempFiles = new Set();
 
 const MAIN_STRINGS = {
   'zh-CN': {
@@ -91,6 +125,7 @@ const MAIN_STRINGS = {
     saveAsTitle: '另存为 Markdown 文件',
     fileExists: '该文件名已存在',
     createFailed: '创建文件失败',
+    invalidFileName: '文件名包含非法路径',
     openFolderTitle: '打开文档文件夹',
     folderNotFound: '文件夹不存在',
     exportHtmlTitle: '导出为独立 HTML',
@@ -127,6 +162,13 @@ const MAIN_STRINGS = {
     btnSaveNow: '保存文档',
     pickImageTitle: '选择要插入的图片',
     imageFilter: '图片文件',
+    importThemeTitle: '导入 Folio 主题包',
+    importThemeFilter: 'Folio 主题包',
+    openExecTitle: '打开程序或脚本确认',
+    openExecMessage: (name) => `确定要通过系统打开可执行文件或脚本「${name}」吗？`,
+    openExecDetail: (fullPath) =>
+      `目标路径：${fullPath}\n\n请仅在确认文档与目标文件可信的情况下继续运行。`,
+    btnOpenExec: '仍然打开',
   },
   en: {
     openFileTitle: 'Open Markdown File',
@@ -138,6 +180,7 @@ const MAIN_STRINGS = {
     saveAsTitle: 'Save As Markdown File',
     fileExists: 'A file with this name already exists',
     createFailed: 'Failed to create file',
+    invalidFileName: 'File name contains an invalid path',
     openFolderTitle: 'Open Workspace Folder',
     folderNotFound: 'Folder does not exist',
     exportHtmlTitle: 'Export Standalone HTML',
@@ -178,6 +221,13 @@ const MAIN_STRINGS = {
     btnSaveNow: 'Save Document',
     pickImageTitle: 'Insert Image',
     imageFilter: 'Image Files',
+    importThemeTitle: 'Import Folio Theme Package',
+    importThemeFilter: 'Folio Theme Package',
+    openExecTitle: 'Confirm Opening Program or Script',
+    openExecMessage: (name) => `Open executable or script "${name}" with the system handler?`,
+    openExecDetail: (fullPath) =>
+      `Target path: ${fullPath}\n\nOnly continue if you trust both the document and this file.`,
+    btnOpenExec: 'Open Anyway',
   },
 };
 
@@ -185,270 +235,46 @@ function getMainStrings() {
   return MAIN_STRINGS[currentLanguage] || MAIN_STRINGS.en;
 }
 
-const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
-const UTF16LE_DECODER = new TextDecoder('utf-16le', { fatal: false });
-const UTF16BE_DECODER = new TextDecoder('utf-16be', { fatal: false });
-let GB18030_FATAL_DECODER = null;
-let GB18030_LOOSE_DECODER = null;
-try {
-  GB18030_FATAL_DECODER = new TextDecoder('gb18030', { fatal: true });
-  GB18030_LOOSE_DECODER = new TextDecoder('gb18030', { fatal: false });
-} catch {
-  // Fallback if ICU lacks gb18030
+function getAppIconPath() {
+  const iconPath = path.join(__dirname, '..', 'build', isMac ? 'icon-mac.png' : 'icon.png');
+  return fs.existsSync(iconPath) ? iconPath : undefined;
 }
 
-function finalizeDecodedText(rawText, encoding, hasBom) {
-  const lineEnding = rawText.includes('\r\n') ? '\r\n' : '\n';
-  const content = rawText.replace(/\r\n/g, '\n');
-  return { content, encoding, lineEnding, hasBom };
+function authorizeMediaRoot(dirPath) {
+  mediaAuthorizer.authorizeRoot(dirPath);
 }
 
-/**
- * Decodes a raw file buffer with BOM detection (UTF-16 LE/BE, UTF-8), strict UTF-8 validation,
- * and GB18030/GBK fallback for legacy Chinese text files. Normalizes internal line endings to LF
- * while preserving original `lineEnding` and `hasBom` metadata for lossless save.
- */
-function decodeFileBuffer(buf) {
-  // Check UTF-16 LE BOM (FF FE) and UTF-16 BE BOM (FE FF)
-  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
-    let text = UTF16LE_DECODER.decode(buf.subarray(2));
-    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-    return finalizeDecodedText(text, 'utf-16le', true);
-  }
-  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
-    let text = UTF16BE_DECODER.decode(buf.subarray(2));
-    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-    return finalizeDecodedText(text, 'utf-16be', true);
-  }
-
-  const hasUtf8Bom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
-  try {
-    let text = UTF8_FATAL_DECODER.decode(buf);
-    if (text.charCodeAt(0) === 0xfeff) {
-      text = text.slice(1);
-    }
-    return finalizeDecodedText(text, 'utf-8', hasUtf8Bom);
-  } catch {
-    if (GB18030_FATAL_DECODER) {
-      try {
-        return finalizeDecodedText(GB18030_FATAL_DECODER.decode(buf), 'gb18030', false);
-      } catch {
-        // Fall through to loose decoder
-      }
-    }
-    const fallback = GB18030_LOOSE_DECODER
-      ? GB18030_LOOSE_DECODER.decode(buf)
-      : buf.toString('utf-8');
-    return finalizeDecodedText(fallback, 'unknown', false);
-  }
+function authorizeDocumentDir(filePath) {
+  mediaAuthorizer.authorizeDocumentDir(filePath);
 }
 
-function encodeUtf8Buffer(content, lineEnding = '\n', hasBom = false) {
-  const normalized = String(content ?? '').replace(/\r\n/g, '\n');
-  const withEol = lineEnding === '\r\n' ? normalized.replace(/\n/g, '\r\n') : normalized;
-  const bodyBuf = Buffer.from(withEol, 'utf-8');
-  return hasBom ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), bodyBuf]) : bodyBuf;
+function isAuthorizedMediaPath(candidatePath) {
+  authorizeMediaRoot(getThemesRootDir());
+  return mediaAuthorizer.isAuthorizedPath(candidatePath);
 }
 
-function hashBuffer(buf) {
-  return crypto.createHash('sha256').update(buf).digest('hex');
-}
-
-/**
- * Atomic same-directory write (temp file -> fsync -> rename) so a mid-write crash or I/O error
- * can never truncate or corrupt an existing document on disk.
- */
-async function atomicWriteFile(filePath, data) {
-  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf-8');
-  const dir = path.dirname(filePath);
-  const base = path.basename(filePath);
-  const tmpPath = path.join(
-    dir,
-    `.${base}.folio-tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-  );
-  let handle = null;
-  try {
-    handle = await fs.promises.open(tmpPath, 'w');
-    await handle.writeFile(buf);
-    await handle.sync();
-    await handle.close();
-    handle = null;
-    await fs.promises.rename(tmpPath, filePath);
-    return buf;
-  } catch (err) {
-    if (handle) {
-      await handle.close().catch(() => {});
-    }
-    await fs.promises.unlink(tmpPath).catch(() => {});
-    throw err;
-  }
-}
-
-/**
- * Resolves a KaTeX font filename (e.g. KaTeX_Main-Regular-xxxx.woff2 or KaTeX_Main-Regular.woff2)
- * from the bundled dist/assets directory or node_modules/katex/dist/fonts.
- */
-function findLocalFontFile(rawFontUrl) {
-  const clean = rawFontUrl.split(/[?#]/)[0].replace(/^file:\/\/\/?/i, '').replace(/^https?:\/\/[^/]+/i, '');
-  const baseName = path.basename(decodeURIComponent(clean));
-  const candidates = [
-    path.join(__dirname, '..', 'dist', clean.replace(/^\/+/, '')),
-    path.join(__dirname, '..', 'dist', 'assets', baseName),
-    path.join(__dirname, '..', 'node_modules', 'katex', 'dist', 'fonts', baseName),
-  ];
-  const unhashed = baseName.replace(/-[A-Za-z0-9_-]{6,12}(\.(?:woff2?|ttf))$/i, '$1');
-  if (unhashed !== baseName) {
-    candidates.push(path.join(__dirname, '..', 'node_modules', 'katex', 'dist', 'fonts', unhashed));
-  }
-  for (const p of candidates) {
-    try {
-      if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
-    } catch {
-      // ignore
-    }
-  }
-  return null;
-}
-
-/**
- * Inlines bundled math fonts (preferring .woff2, falling back to .woff / .ttf) as Base64 data URIs
- * inside exported standalone HTML so ZERO local or host font paths remain.
- */
-async function inlineExportFontsInHtml(html) {
-  const fontFaceRegex = /@font-face\s*\{[^}]*\}/gi;
-  const matches = Array.from(html.matchAll(fontFaceRegex));
-  if (matches.length === 0) return html;
-
-  const fontCache = new Map();
-  const formatOrder = [
-    { ext: 'woff2', mime: 'font/woff2', fmt: 'woff2' },
-    { ext: 'woff', mime: 'font/woff', fmt: 'woff' },
-    { ext: 'ttf', mime: 'font/ttf', fmt: 'truetype' },
-  ];
-
-  let result = html;
-  for (const m of matches) {
-    const block = m[0];
-    if (!/url\(/i.test(block)) continue;
-
-    // 1. If Vite already inlined the woff2 as a data URI, keep just that woff2 data URI and drop trailing .woff/.ttf URLs
-    const existingDataWoff2 = block.match(/url\(\s*["']?(data:font\/woff2;base64,[A-Za-z0-9+/=]+)["']?\s*\)/i);
-    if (existingDataWoff2) {
-      const updatedBlock = block.replace(
-        /src\s*:(?:[^;}(]|\([^)]*\))+;?/gi,
-        `src:url(${existingDataWoff2[1]}) format("woff2");`
-      );
-      result = result.replace(block, updatedBlock);
-      continue;
-    }
-
-    // 2. Otherwise pick highest-priority local font URL (woff2 -> woff -> ttf) and inline as Base64
-    let chosen = null;
-    for (const spec of formatOrder) {
-      const re = new RegExp(`url\\(\\s*["']?([^)"']+\\.${spec.ext}(?:\\?[^)"']*)?)["']?\\s*\\)`, 'i');
-      const fm = block.match(re);
-      if (fm && !fm[1].startsWith('data:')) {
-        chosen = { rawUrl: fm[1], ...spec };
-        break;
-      }
-    }
-    if (!chosen) continue;
-
-    const cacheKey = `${chosen.ext}:${chosen.rawUrl}`;
-    let dataUri = fontCache.get(cacheKey);
-    if (dataUri === undefined) {
-      const localFontPath = findLocalFontFile(chosen.rawUrl);
-      if (localFontPath) {
-        try {
-          const buf = await fs.promises.readFile(localFontPath);
-          dataUri = `data:${chosen.mime};base64,${buf.toString('base64')}`;
-        } catch {
-          dataUri = null;
-        }
-      } else {
-        dataUri = null;
-      }
-      fontCache.set(cacheKey, dataUri);
-    }
-
-    if (dataUri) {
-      const updatedBlock = block.replace(
-        /src\s*:(?:[^;}(]|\([^)]*\))+;?/gi,
-        `src:url(${dataUri}) format("${chosen.fmt}");`
-      );
-      result = result.replace(block, updatedBlock);
-    }
-  }
-
-  return result;
-}
-
-/**
- * Convert local folio-file:// and file:/// <img src="..."> URLs in exported HTML
- * into self-contained Base64 data URIs so the standalone .html file renders images
- * cleanly on any computer without broken local paths.
- */
-async function inlineLocalImagesInHtml(html) {
-  const imgSrcRegex = /(<img\b[^>]*?\bsrc=["'])((?:folio-file:\/\/local\?path=|file:\/\/\/?)[^"']+)(["'])/gi;
-  const matches = Array.from(html.matchAll(imgSrcRegex));
-  if (matches.length === 0) return html;
-
-  const replacementCache = new Map();
-
-  for (const m of matches) {
-    const rawUrl = m[2];
-    if (replacementCache.has(rawUrl)) continue;
-
-    let localPath = null;
-    try {
-      if (rawUrl.startsWith('folio-file://local?path=')) {
-        const decodedParam = rawUrl.slice('folio-file://local?path='.length).replace(/&amp;/g, '&');
-        localPath = path.normalize(decodeURIComponent(decodedParam));
-      } else if (/^file:\/\//i.test(rawUrl)) {
-        let p = decodeURIComponent(rawUrl.replace(/^file:\/\//i, ''));
-        if (/^\/[a-zA-Z]:/.test(p)) p = p.slice(1);
-        localPath = path.normalize(p);
-      }
-    } catch {
-      localPath = null;
-    }
-
-    if (!localPath) continue;
-    const ext = path.extname(localPath).toLowerCase();
-    const mime = IMAGE_MIME_TYPES[ext];
-    if (!mime) continue;
-
-    try {
-      const buf = await fs.promises.readFile(localPath);
-      replacementCache.set(rawUrl, `data:${mime};base64,${buf.toString('base64')}`);
-    } catch {
-      // If file is missing or unreadable, leave src unchanged
-    }
-  }
-
-  if (replacementCache.size === 0) return html;
-  return html.replace(imgSrcRegex, (full, prefix, rawUrl, suffix) => {
-    const dataUri = replacementCache.get(rawUrl);
-    return dataUri ? `${prefix}${dataUri}${suffix}` : full;
+function isAllowedAppNavigationUrl(rawUrl) {
+  return checkAllowedAppNavigationUrl(rawUrl, {
+    isDev,
+    devServerOrigin: DEV_SERVER_ORIGIN,
+    appIndexPath: APP_INDEX_PATH,
   });
 }
 
-const ALLOWED_MEDIA_EXTENSIONS = new Set([
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.gif',
-  '.webp',
-  '.svg',
-  '.bmp',
-  '.ico',
-  '.avif',
-  '.mp4',
-  '.webm',
-  '.mp3',
-  '.wav',
-  '.ogg',
-]);
+function attachWindowNavigationGuards(win) {
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    if (!isAllowedAppNavigationUrl(targetUrl)) {
+      event.preventDefault();
+    }
+  });
+}
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -457,29 +283,37 @@ protocol.registerSchemesAsPrivileged([
       standard: true,
       secure: true,
       supportFetchAPI: true,
-      bypassCSP: true,
     },
   },
 ]);
 
-function extractPathFromArgv(argv) {
-  const args = app.isPackaged ? argv.slice(1) : argv.slice(2);
-  for (const arg of args) {
-    if (!arg || arg.startsWith('-')) continue;
-    try {
-      const resolved = path.resolve(arg);
-      if (fs.existsSync(resolved)) {
-        const stat = fs.statSync(resolved);
-        if (stat.isDirectory()) return resolved;
-        if (stat.isFile() && MD_EXTENSIONS.has(path.extname(resolved).toLowerCase())) {
-          return resolved;
-        }
-      }
-    } catch {
-      // ignore invalid paths
-    }
+function extractPathFromArgv(argv, cwd = process.cwd()) {
+  return extractCliPathFromArgv(argv, cwd, {
+    isPackaged: app.isPackaged,
+    mdExtensions: MD_EXTENSIONS,
+    isThemePackagePath,
+  });
+}
+
+function queueOrDeliverPath(targetPath) {
+  if (!targetPath || isUncPath(targetPath)) return;
+  const resolved = path.resolve(targetPath);
+  if (isUncPath(resolved)) return;
+  try {
+    const stat = fs.statSync(resolved);
+    if (stat.isDirectory()) authorizeMediaRoot(resolved);
+    else if (stat.isFile()) authorizeDocumentDir(resolved);
+  } catch {
+    // ignore stat errors
   }
-  return null;
+
+  if (rendererReadyForPaths && mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+    mainWindow.webContents.send('app:open-path', resolved);
+    return;
+  }
+  pendingInitialPaths.push(resolved);
 }
 
 const ZH_COLLATOR = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
@@ -537,22 +371,43 @@ async function buildFolderTree(dirPath, depth = 0, maxDepth = 16) {
 }
 
 function stopFileWatcher() {
+  if (fileWatchTimer) {
+    clearTimeout(fileWatchTimer);
+    fileWatchTimer = null;
+  }
   if (fileWatcher) {
     try {
       fileWatcher.close();
     } catch {}
     fileWatcher = null;
-    watchedFilePath = null;
   }
+  watchedFilePath = null;
 }
 
 function stopFolderWatcher() {
+  if (folderWatchTimer) {
+    clearTimeout(folderWatchTimer);
+    folderWatchTimer = null;
+  }
   if (folderWatcher) {
     try {
       folderWatcher.close();
     } catch {}
     folderWatcher = null;
-    watchedFolderPath = null;
+  }
+  watchedFolderPath = null;
+}
+
+function shouldIgnoreFolderWatchEvent(changedName) {
+  return checkIgnoreFolderWatchEvent(changedName, IGNORED_DIRS);
+}
+
+function pruneSelfWriteGuard() {
+  const now = Date.now();
+  for (const [k, entry] of selfWriteGuard.entries()) {
+    if (now - entry.ts > 15000) {
+      selfWriteGuard.delete(k);
+    }
   }
 }
 
@@ -597,9 +452,9 @@ function createWindow() {
   } else {
     Menu.setApplicationMenu(null);
   }
+  isAppQuitting = false;
   isQuittingConfirmed = false;
-
-  const iconPath = path.join(__dirname, '..', 'build', isMac ? 'icon-mac.png' : 'icon.png');
+  rendererReadyForPaths = false;
 
   const windowOptions = {
     width: 1320,
@@ -608,7 +463,7 @@ function createWindow() {
     minHeight: 540,
     backgroundColor: '#FAF9F5',
     title: 'Folio',
-    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    icon: getAppIconPath(),
     titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
     ...(isMac
       ? { trafficLightPosition: { x: 16, y: 15 } }
@@ -623,7 +478,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       webSecurity: true,
     },
   };
@@ -631,17 +486,12 @@ function createWindow() {
   mainWindow = new BrowserWindow(windowOptions);
 
   if (isDev) {
-    mainWindow.loadURL('http://localhost:5173');
+    mainWindow.loadURL(DEV_SERVER_ORIGIN);
   } else {
-    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+    mainWindow.loadFile(APP_INDEX_PATH);
   }
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      shell.openExternal(url);
-    }
-    return { action: 'deny' };
-  });
+  attachWindowNavigationGuards(mainWindow);
 
   mainWindow.on('close', (event) => {
     if (isQuittingConfirmed || !mainWindow || mainWindow.isDestroyed()) return;
@@ -652,6 +502,7 @@ function createWindow() {
 
   mainWindow.on('closed', () => {
     isQuittingConfirmed = false;
+    rendererReadyForPaths = false;
     stopFileWatcher();
     stopFolderWatcher();
     destroyPinWindow();
@@ -666,6 +517,14 @@ function getPinStorePath() {
 function getPinState() {
   if (!pinState) {
     pinState = loadPinStateSync(getPinStorePath());
+    for (const item of pinState.items || []) {
+      if (item && typeof item.sourceDirPath === 'string' && item.sourceDirPath) {
+        authorizeMediaRoot(item.sourceDirPath);
+      }
+      if (item && typeof item.sourceFilePath === 'string' && item.sourceFilePath) {
+        authorizeDocumentDir(item.sourceFilePath);
+      }
+    }
   }
   return pinState;
 }
@@ -676,13 +535,30 @@ function getPinStateWithVisibility() {
   return { ...state, visible };
 }
 
-let pinPersistTimer = null;
-function persistPinState(immediate = false) {
+function persistPinState(immediate = false, { sync = false } = {}) {
   const writeNow = () => {
     pinPersistTimer = null;
     try {
+      const storePath = getPinStorePath();
       const data = JSON.stringify(getPinState(), null, 2);
-      atomicWriteFile(getPinStorePath(), Buffer.from(data, 'utf-8')).catch(() => {});
+      if (sync) {
+        const tmpPath = path.join(
+          path.dirname(storePath),
+          `.${path.basename(storePath)}.folio-tmp-${process.pid}-${Date.now()}`
+        );
+        try {
+          fs.writeFileSync(tmpPath, data, 'utf-8');
+          fs.renameSync(tmpPath, storePath);
+        } catch {
+          try {
+            if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+          } catch {}
+        }
+        return;
+      }
+      pinPersistChain = pinPersistChain
+        .then(() => atomicWriteFile(storePath, Buffer.from(data, 'utf-8')))
+        .catch(() => {});
     } catch {
       // ignore persistence errors
     }
@@ -729,6 +605,25 @@ function getClampedPinBounds(rawBounds) {
   }
 }
 
+function applyPinWindowBounds(win, bounds) {
+  if (!win || win.isDestroyed()) return;
+  const targetHeight = bounds.collapsed ? PIN_COLLAPSED_HEIGHT : bounds.expandedHeight;
+  isUpdatingPinBounds = true;
+  try {
+    win.setResizable(true);
+    win.setMinimumSize(280, bounds.collapsed ? PIN_COLLAPSED_HEIGHT : 220);
+    win.setBounds({
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: targetHeight,
+    });
+    win.setResizable(!bounds.collapsed);
+  } finally {
+    isUpdatingPinBounds = false;
+  }
+}
+
 function ensurePinWindow() {
   if (pinWindow && !pinWindow.isDestroyed()) {
     return pinWindow;
@@ -738,7 +633,6 @@ function ensurePinWindow() {
   const safeBounds = getClampedPinBounds(state.bounds);
   state.bounds = safeBounds;
 
-  const iconPath = path.join(__dirname, '..', 'build', isMac ? 'icon-mac.png' : 'icon.png');
   pinWindow = new BrowserWindow({
     x: safeBounds.x,
     y: safeBounds.y,
@@ -752,14 +646,14 @@ function ensurePinWindow() {
     resizable: !safeBounds.collapsed,
     maximizable: false,
     minimizable: true,
-    backgroundColor: getThemeBgColor(pinAppearance.theme),
+    backgroundColor: getThemeBgColor(pinAppearance.theme, pinAppearance.customTheme),
     title: 'Folio — Desktop Reference',
-    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    icon: getAppIconPath(),
     webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
+      preload: path.join(__dirname, 'pinPreload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       webSecurity: true,
     },
   });
@@ -769,19 +663,14 @@ function ensurePinWindow() {
   }
 
   if (isDev) {
-    pinWindow.loadURL('http://localhost:5173/?window=pin');
+    pinWindow.loadURL(`${DEV_SERVER_ORIGIN}/?window=pin`);
   } else {
-    pinWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), {
+    pinWindow.loadFile(APP_INDEX_PATH, {
       query: { window: 'pin' },
     });
   }
 
-  pinWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      shell.openExternal(url);
-    }
-    return { action: 'deny' };
-  });
+  attachWindowNavigationGuards(pinWindow);
 
   pinWindow.webContents.on('did-finish-load', () => {
     if (!pinWindow || pinWindow.isDestroyed()) return;
@@ -790,7 +679,7 @@ function ensurePinWindow() {
   });
 
   const syncBoundsFromWindow = () => {
-    if (!pinWindow || pinWindow.isDestroyed()) return;
+    if (isUpdatingPinBounds || !pinWindow || pinWindow.isDestroyed() || pinWindow.isMinimized()) return;
     const b = pinWindow.getBounds();
     const s = getPinState();
     s.bounds = {
@@ -810,7 +699,7 @@ function ensurePinWindow() {
   pinWindow.on('hide', () => broadcastPinState());
 
   pinWindow.on('close', (event) => {
-    if (isAppQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+    if (isAppQuitting || isDestroyingPinWindow || !mainWindow || mainWindow.isDestroyed()) return;
     event.preventDefault();
     pinWindow.hide();
   });
@@ -824,22 +713,16 @@ function ensurePinWindow() {
 }
 
 function showPinWindowInactive() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
   const win = ensurePinWindow();
   const state = getPinState();
   const safe = getClampedPinBounds(state.bounds);
   state.bounds = safe;
 
-  win.setMinimumSize(280, safe.collapsed ? PIN_COLLAPSED_HEIGHT : 220);
-  win.setResizable(!safe.collapsed);
-  win.setBounds({
-    x: safe.x,
-    y: safe.y,
-    width: safe.width,
-    height: safe.collapsed ? PIN_COLLAPSED_HEIGHT : safe.expandedHeight,
-  });
+  applyPinWindowBounds(win, safe);
   win.setAlwaysOnTop(safe.alwaysOnTop !== false, 'floating');
   if (typeof win.setOpacity === 'function') {
-    win.setOpacity(typeof safe.opacity === 'number' ? safe.opacity : 1);
+    win.setOpacity(clampPinOpacity(safe.opacity));
   }
 
   if (!win.isVisible()) {
@@ -864,637 +747,26 @@ function hidePinWindow() {
 }
 
 function destroyPinWindow() {
-  isAppQuitting = true;
-  persistPinState(true);
-  if (pinWindow && !pinWindow.isDestroyed()) {
-    pinWindow.destroy();
+  isDestroyingPinWindow = true;
+  try {
+    persistPinState(true, { sync: true });
+    if (pinWindow && !pinWindow.isDestroyed()) {
+      pinWindow.destroy();
+    }
+    pinWindow = null;
+  } finally {
+    isDestroyingPinWindow = false;
   }
-  pinWindow = null;
 }
 
-const gotSingleLock = app.requestSingleInstanceLock();
-if (!gotSingleLock) {
-  app.quit();
-} else {
-  // Handle Finder double-click / "Open With" / Dock drag on macOS
-  app.on('open-file', (event, filePath) => {
-    event.preventDefault();
-    if (!filePath) return;
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-      mainWindow.webContents.send('app:open-path', filePath);
-    } else {
-      pendingInitialPath = filePath;
-    }
-  });
-
-  app.on('second-instance', (_event, argv) => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-      const target = extractPathFromArgv(argv);
-      if (target) {
-        mainWindow.webContents.send('app:open-path', target);
-      }
-    }
-  });
-
-  app.whenReady().then(() => {
-    currentLanguage = (app.getLocale() || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
-
-    protocol.handle('folio-file', (request) => {
-      try {
-        const parsed = new URL(request.url);
-        const filePath = parsed.searchParams.get('path');
-        if (!filePath) return new Response('Missing path', { status: 400 });
-        const normalized = path.normalize(filePath);
-        const ext = path.extname(normalized).toLowerCase();
-        if (!ALLOWED_MEDIA_EXTENSIONS.has(ext)) {
-          return new Response('Forbidden file type', { status: 403 });
-        }
-        if (!fs.existsSync(normalized)) {
-          return new Response('Not found', { status: 404 });
-        }
-        return net.fetch(pathToFileURL(normalized).href);
-      } catch (err) {
-        return new Response('Bad request', { status: 400 });
-      }
-    });
-
-    createWindow();
-
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
-    });
-  });
+function getThemesRootDir() {
+  const dir = path.join(app.getPath('userData'), 'themes');
+  if (!starterThemesSeeded) {
+    starterThemesSeeded = true;
+    seedStarterThemes(path.join(__dirname, 'starter-themes'), dir);
+  }
+  return dir;
 }
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
-});
-
-// ================= IPC HANDLERS =================
-
-ipcMain.handle('app:get-initial-path', () => {
-  const p = pendingInitialPath;
-  pendingInitialPath = null;
-  return p;
-});
-
-ipcMain.handle('app:check-for-update', () => checkForUpdate(net.fetch, app.getVersion()));
-
-ipcMain.handle('app:download-update', async (_event, updateInfo) => {
-  if (process.platform !== 'win32') {
-    return { ok: false, error: 'In-app installer is only supported on Windows' };
-  }
-  if (activeUpdateDownload) {
-    return activeUpdateDownload;
-  }
-  activeUpdateDownload = downloadUpdateAsset(net.fetch, updateInfo, {
-    onProgress: (progress) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('app:update-progress', progress);
-      }
-    },
-  }).then((result) => {
-    if (result.ok && result.installerPath) {
-      downloadedUpdate = { version: result.version, installerPath: result.installerPath };
-    }
-    return result;
-  }).finally(() => {
-    activeUpdateDownload = null;
-  });
-  return activeUpdateDownload;
-});
-
-ipcMain.handle('app:install-update', async () => {
-  if (process.platform !== 'win32' || !downloadedUpdate?.installerPath) {
-    return { ok: false, error: 'No downloaded update ready' };
-  }
-  const installerPath = downloadedUpdate.installerPath;
-  if (!fs.existsSync(installerPath)) {
-    downloadedUpdate = null;
-    return { ok: false, error: 'Downloaded installer no longer exists' };
-  }
-  try {
-    const child = spawn(installerPath, ['--updated', '--force-run', '/S'], {
-      detached: true,
-      stdio: 'ignore',
-    });
-    child.unref();
-    isQuittingConfirmed = true;
-    setTimeout(() => {
-      app.quit();
-    }, 150);
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err.message || 'Failed to launch installer' };
-  }
-});
-
-ipcMain.handle('window:set-theme-overlay', (_event, { color, symbolColor, overlayColor }) => {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  try {
-    if (color) mainWindow.setBackgroundColor(color);
-    if (!isMac && typeof mainWindow.setTitleBarOverlay === 'function') {
-      mainWindow.setTitleBarOverlay({
-        color: overlayColor || color,
-        symbolColor,
-        height: 44,
-      });
-    }
-  } catch {
-    try {
-      if (!isMac && typeof mainWindow.setTitleBarOverlay === 'function' && color) {
-        mainWindow.setTitleBarOverlay({ color, symbolColor, height: 44 });
-      }
-    } catch {}
-  }
-});
-
-ipcMain.handle('shell:open-external', async (_event, url) => {
-  if (typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('mailto:'))) {
-    await shell.openExternal(url);
-    return true;
-  }
-  return false;
-});
-
-ipcMain.handle('shell:open-path', async (_event, targetPath) => {
-  if (typeof targetPath !== 'string' || !targetPath) return false;
-  try {
-    const normalized = path.normalize(targetPath);
-    if (!fs.existsSync(normalized) || !fs.statSync(normalized).isFile()) return false;
-    const err = await shell.openPath(normalized);
-    return err === '';
-  } catch {
-    return false;
-  }
-});
-
-ipcMain.handle('app:set-language', (_event, language) => {
-  if (language === 'zh-CN' || language === 'en') {
-    currentLanguage = language;
-  }
-});
-
-ipcMain.handle('app:confirm-close', () => {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  isQuittingConfirmed = true;
-  mainWindow.close();
-});
-
-ipcMain.handle('dialog:confirm-unsaved-close', async (_event, titles) => {
-  if (!mainWindow || mainWindow.isDestroyed()) return 'cancel';
-  const t = getMainStrings();
-  const list = Array.isArray(titles) ? titles : [];
-  const detail =
-    list.length > 0
-      ? list.slice(0, 8).map((name) => `• ${name}`).join('\n') + (list.length > 8 ? '\n…' : '')
-      : '';
-  const { response } = await dialog.showMessageBox(mainWindow, {
-    type: 'warning',
-    title: t.unsavedCloseTitle,
-    message: t.unsavedCloseMessage(list.length || 1),
-    detail,
-    buttons: [t.btnSaveAndClose, t.btnDiscardAndClose, t.btnCancel],
-    defaultId: 0,
-    cancelId: 2,
-    noLink: true,
-  });
-  if (response === 0) return 'save';
-  if (response === 1) return 'discard';
-  return 'cancel';
-});
-
-ipcMain.handle('dialog:confirm-overwrite-conflict', async (_event, title) => {
-  if (!mainWindow || mainWindow.isDestroyed()) return false;
-  const t = getMainStrings();
-  const { response } = await dialog.showMessageBox(mainWindow, {
-    type: 'warning',
-    title: t.conflictOverwriteTitle,
-    message: t.conflictOverwriteMessage(String(title || 'document')),
-    detail: t.conflictOverwriteDetail,
-    buttons: [t.btnCancel, t.btnOverwrite],
-    defaultId: 0,
-    cancelId: 0,
-    noLink: true,
-  });
-  return response === 1;
-});
-
-ipcMain.handle('dialog:confirm-encoding-save', async (_event, { title, encoding }) => {
-  if (!mainWindow || mainWindow.isDestroyed()) return 'cancel';
-  const t = getMainStrings();
-  const label =
-    encoding === 'gb18030'
-      ? 'GBK / GB18030'
-      : encoding === 'utf-16le'
-        ? 'UTF-16 LE'
-        : encoding === 'utf-16be'
-          ? 'UTF-16 BE'
-          : String(encoding || 'non-UTF-8');
-  const { response } = await dialog.showMessageBox(mainWindow, {
-    type: 'warning',
-    title: t.encodingSaveTitle,
-    message: t.encodingSaveMessage(String(title || 'document'), label),
-    detail: t.encodingSaveDetail,
-    buttons: [t.btnSaveAsUtf8, t.btnConvertAndSave, t.btnCancel],
-    defaultId: 0,
-    cancelId: 2,
-    noLink: true,
-  });
-  if (response === 0) return 'save-as';
-  if (response === 1) return 'utf8';
-  return 'cancel';
-});
-
-ipcMain.handle('dialog:confirm-missing-file', async (_event, title) => {
-  if (!mainWindow || mainWindow.isDestroyed()) return false;
-  const t = getMainStrings();
-  const { response } = await dialog.showMessageBox(mainWindow, {
-    type: 'warning',
-    title: t.missingFileTitle,
-    message: t.missingFileMessage(String(title || 'document')),
-    detail: t.missingFileDetail,
-    buttons: [t.btnCancel, t.btnRecreate],
-    defaultId: 0,
-    cancelId: 0,
-    noLink: true,
-  });
-  return response === 1;
-});
-
-ipcMain.handle('dialog:confirm-save-before-image', async () => {
-  if (!mainWindow || mainWindow.isDestroyed()) return false;
-  const t = getMainStrings();
-  const { response } = await dialog.showMessageBox(mainWindow, {
-    type: 'info',
-    title: t.saveBeforeImageTitle,
-    message: t.saveBeforeImageMessage,
-    detail: t.saveBeforeImageDetail,
-    buttons: [t.btnSaveNow, t.btnCancel],
-    defaultId: 0,
-    cancelId: 1,
-    noLink: true,
-  });
-  return response === 0;
-});
-
-ipcMain.handle('image:save-asset', async (_event, payload) => {
-  return saveImageAsset(payload);
-});
-
-ipcMain.handle('image:pick-dialog', async () => {
-  if (!mainWindow || mainWindow.isDestroyed()) return null;
-  const t = getMainStrings();
-  const result = await dialog.showOpenDialog(mainWindow, {
-    title: t.pickImageTitle,
-    properties: ['openFile', 'multiSelections'],
-    filters: [
-      {
-        name: t.imageFilter,
-        extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'svg'],
-      },
-    ],
-  });
-  if (result.canceled || !result.filePaths.length) return null;
-  return result.filePaths;
-});
-
-ipcMain.handle('file:open-dialog', async () => {
-  if (!mainWindow) return null;
-  const t = getMainStrings();
-  const result = await dialog.showOpenDialog(mainWindow, {
-    title: t.openFileTitle,
-    properties: ['openFile', 'multiSelections'],
-    filters: [
-      { name: t.markdownFilter, extensions: ['md', 'markdown', 'mdown', 'mkd', 'mdx'] },
-      { name: t.textFilter, extensions: ['txt'] },
-      { name: t.allFilesFilter, extensions: ['*'] },
-    ],
-  });
-  if (result.canceled || result.filePaths.length === 0) return null;
-  return result.filePaths;
-});
-
-ipcMain.handle('file:read', async (_event, filePath) => {
-  try {
-    const rawBuf = await fs.promises.readFile(filePath);
-    const decoded = decodeFileBuffer(rawBuf);
-    const stat = await fs.promises.stat(filePath);
-    return {
-      ok: true,
-      filePath,
-      name: path.basename(filePath),
-      dir: path.dirname(filePath),
-      content: decoded.content,
-      encoding: decoded.encoding,
-      lineEnding: decoded.lineEnding,
-      hasBom: decoded.hasBom,
-      mtimeMs: stat.mtimeMs,
-      size: stat.size,
-    };
-  } catch (err) {
-    return { ok: false, error: err.message || getMainStrings().readFailed };
-  }
-});
-
-ipcMain.handle(
-  'file:write',
-  async (
-    _event,
-    {
-      filePath,
-      content,
-      lineEnding,
-      hasBom,
-      expectedMtimeMs,
-      expectedSavedContent,
-      expectedEncoding,
-      expectedExists,
-      confirmedDiskContent,
-      confirmedDiskEncoding,
-      force,
-    }
-  ) => {
-    try {
-      const normalizedContent = String(content ?? '').replace(/\r\n/g, '\n');
-      const normalizedExpected =
-        typeof expectedSavedContent === 'string'
-          ? expectedSavedContent.replace(/\r\n/g, '\n')
-          : undefined;
-      const existsOnDisk = fs.existsSync(filePath);
-
-      if (!force && expectedExists && !existsOnDisk) {
-        return { ok: false, missingOnDisk: true };
-      }
-
-      if (existsOnDisk) {
-        const existingStat = await fs.promises.stat(filePath);
-        const rawBuf = await fs.promises.readFile(filePath);
-        const diskDecoded = decodeFileBuffer(rawBuf);
-
-        if (!force) {
-          // Catch silent background UTF-8 -> legacy encoding conversion even if decoded text is unchanged
-          if (
-            expectedEncoding &&
-            diskDecoded.encoding !== expectedEncoding &&
-            diskDecoded.encoding !== 'utf-8'
-          ) {
-            return {
-              ok: false,
-              encodingChanged: true,
-              diskEncoding: diskDecoded.encoding,
-              diskContent: diskDecoded.content,
-              diskLineEnding: diskDecoded.lineEnding,
-              diskHasBom: diskDecoded.hasBom,
-              diskMtimeMs: existingStat.mtimeMs,
-            };
-          }
-
-          if (typeof normalizedExpected === 'string') {
-            if (diskDecoded.content !== normalizedExpected && diskDecoded.content !== normalizedContent) {
-              return {
-                ok: false,
-                conflict: true,
-                diskContent: diskDecoded.content,
-                diskEncoding: diskDecoded.encoding,
-                diskLineEnding: diskDecoded.lineEnding,
-                diskHasBom: diskDecoded.hasBom,
-                diskMtimeMs: existingStat.mtimeMs,
-              };
-            }
-          } else if (
-            typeof expectedMtimeMs === 'number' &&
-            Math.abs(existingStat.mtimeMs - expectedMtimeMs) > 0
-          ) {
-            if (diskDecoded.content !== normalizedContent) {
-              return {
-                ok: false,
-                conflict: true,
-                diskContent: diskDecoded.content,
-                diskEncoding: diskDecoded.encoding,
-                diskLineEnding: diskDecoded.lineEnding,
-                diskHasBom: diskDecoded.hasBom,
-                diskMtimeMs: existingStat.mtimeMs,
-              };
-            }
-          }
-        } else if (typeof confirmedDiskContent === 'string') {
-          // Re-verify disk didn't change a second time while the user was deciding in the conflict modal
-          const normalizedConfirmed = confirmedDiskContent.replace(/\r\n/g, '\n');
-          const encMismatch =
-            confirmedDiskEncoding && diskDecoded.encoding !== confirmedDiskEncoding;
-          if (diskDecoded.content !== normalizedConfirmed || encMismatch) {
-            return {
-              ok: false,
-              conflict: true,
-              diskContent: diskDecoded.content,
-              diskEncoding: diskDecoded.encoding,
-              diskLineEnding: diskDecoded.lineEnding,
-              diskHasBom: diskDecoded.hasBom,
-              diskMtimeMs: existingStat.mtimeMs,
-            };
-          }
-        }
-      }
-
-      const outBuf = encodeUtf8Buffer(normalizedContent, lineEnding || '\n', Boolean(hasBom));
-      selfWriteGuard.set(filePath, { ts: Date.now(), hash: hashBuffer(outBuf) });
-      await atomicWriteFile(filePath, outBuf);
-      const stat = await fs.promises.stat(filePath);
-      return { ok: true, filePath, mtimeMs: stat.mtimeMs };
-    } catch (err) {
-      return { ok: false, error: err.message || getMainStrings().writeFailed };
-    }
-  }
-);
-
-ipcMain.handle('file:save-as-dialog', async (_event, defaultName) => {
-  if (!mainWindow) return { ok: false, canceled: true };
-  const t = getMainStrings();
-  const result = await dialog.showSaveDialog(mainWindow, {
-    title: t.saveAsTitle,
-    defaultPath: defaultName || 'untitled.md',
-    filters: [
-      { name: t.markdownFilter, extensions: ['md'] },
-      { name: t.allFilesFilter, extensions: ['*'] },
-    ],
-  });
-  if (result.canceled || !result.filePath) {
-    return { ok: false, canceled: true };
-  }
-  return {
-    ok: true,
-    filePath: result.filePath,
-    name: path.basename(result.filePath),
-    dir: path.dirname(result.filePath),
-  };
-});
-
-ipcMain.handle('file:create-in-folder', async (_event, { folderPath, fileName, initialContent }) => {
-  const t = getMainStrings();
-  try {
-    const cleanName = fileName.trim().endsWith('.md') ? fileName.trim() : `${fileName.trim()}.md`;
-    const targetPath = path.join(folderPath, cleanName);
-    if (fs.existsSync(targetPath)) {
-      return { ok: false, error: t.fileExists };
-    }
-    const content = initialContent ?? `# ${path.basename(cleanName, path.extname(cleanName))}\n\n`;
-    await fs.promises.writeFile(targetPath, content, 'utf-8');
-    return {
-      ok: true,
-      filePath: targetPath,
-      name: cleanName,
-      content,
-    };
-  } catch (err) {
-    return { ok: false, error: err.message || t.createFailed };
-  }
-});
-
-ipcMain.handle('file:reveal-in-explorer', async (_event, targetPath) => {
-  if (targetPath && fs.existsSync(targetPath)) {
-    shell.showItemInFolder(targetPath);
-    return true;
-  }
-  return false;
-});
-
-ipcMain.handle('folder:open-dialog', async () => {
-  if (!mainWindow) return null;
-  const t = getMainStrings();
-  const result = await dialog.showOpenDialog(mainWindow, {
-    title: t.openFolderTitle,
-    properties: ['openDirectory'],
-  });
-  if (result.canceled || result.filePaths.length === 0) return null;
-  const folderPath = result.filePaths[0];
-  return {
-    folderPath,
-    name: path.basename(folderPath),
-    tree: await buildFolderTree(folderPath),
-  };
-});
-
-ipcMain.handle('folder:read-tree', async (_event, folderPath) => {
-  try {
-    if (!fs.existsSync(folderPath)) return { ok: false, error: getMainStrings().folderNotFound };
-    return {
-      ok: true,
-      folderPath,
-      name: path.basename(folderPath),
-      tree: await buildFolderTree(folderPath),
-    };
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
-});
-
-ipcMain.handle('path:stat', async (_event, targetPath) => {
-  try {
-    const stat = await fs.promises.stat(targetPath);
-    return {
-      ok: true,
-      isDirectory: stat.isDirectory(),
-      isFile: stat.isFile(),
-      ext: path.extname(targetPath).toLowerCase(),
-    };
-  } catch {
-    return { ok: false };
-  }
-});
-
-ipcMain.handle('watch:file', async (_event, filePath) => {
-  if (watchedFilePath === filePath && fileWatcher) return true;
-  stopFileWatcher();
-  if (!filePath || !fs.existsSync(filePath)) return false;
-
-  watchedFilePath = filePath;
-  let timer = null;
-  try {
-    fileWatcher = fs.watch(filePath, () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(async () => {
-        try {
-          const rawBuf = await fs.promises.readFile(filePath);
-          const lastSelf = selfWriteGuard.get(filePath);
-          if (lastSelf && Date.now() - lastSelf.ts < 1500 && hashBuffer(rawBuf) === lastSelf.hash) {
-            return;
-          }
-          const decoded = decodeFileBuffer(rawBuf);
-          const stat = await fs.promises.stat(filePath);
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('file:external-change', {
-              filePath,
-              content: decoded.content,
-              encoding: decoded.encoding,
-              lineEnding: decoded.lineEnding,
-              hasBom: decoded.hasBom,
-              mtimeMs: stat.mtimeMs,
-            });
-          }
-        } catch {
-          // file may have been deleted or locked momentarily
-        }
-      }, 220);
-    });
-    return true;
-  } catch {
-    return false;
-  }
-});
-
-ipcMain.handle('watch:folder', async (_event, folderPath) => {
-  if (watchedFolderPath === folderPath && folderWatcher) return true;
-  stopFolderWatcher();
-  if (!folderPath || !fs.existsSync(folderPath)) return false;
-
-  watchedFolderPath = folderPath;
-  let timer = null;
-  try {
-    folderWatcher = fs.watch(folderPath, { recursive: true }, () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(async () => {
-        const tree = await buildFolderTree(folderPath);
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('folder:changed', {
-            folderPath,
-            tree,
-          });
-        }
-      }, 450);
-    });
-    return true;
-  } catch {
-    return false;
-  }
-});
-
-ipcMain.handle('export:html', async (_event, { html, defaultName }) => {
-  if (!mainWindow) return { ok: false, canceled: true };
-  const t = getMainStrings();
-  const result = await dialog.showSaveDialog(mainWindow, {
-    title: t.exportHtmlTitle,
-    defaultPath: (defaultName || 'document') + '.html',
-    filters: [{ name: t.htmlFilter, extensions: ['html'] }],
-  });
-  if (result.canceled || !result.filePath) {
-    return { ok: false, canceled: true };
-  }
-  try {
-    const withImages = await inlineLocalImagesInHtml(html);
-    const standaloneHtml = await inlineExportFontsInHtml(withImages);
-    await atomicWriteFile(result.filePath, Buffer.from(standaloneHtml, 'utf-8'));
-    return { ok: true, filePath: result.filePath };
-  } catch (err) {
-    return { ok: false, error: err.message || t.exportHtmlFailed };
-  }
-});
-
-let exportSessionConfigured = false;
 
 function getExportSession() {
   const exportSes = session.fromPartition('folio-export');
@@ -1502,6 +774,37 @@ function getExportSession() {
     exportSessionConfigured = true;
     exportSes.webRequest.onBeforeRequest((details, callback) => {
       callback({ cancel: !isAllowedExportUrl(details.url) });
+    });
+    // Intercept file:// at the protocol layer (webRequest does not reliably cover file:// in Chromium)
+    exportSes.protocol.handle('file', async (request) => {
+      try {
+        if (!isAllowedExportUrl(request.url)) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        const rawPath = fileURLToPath(request.url);
+        if (!rawPath || isUncPath(rawPath) || !path.isAbsolute(rawPath)) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        let realPath;
+        try {
+          realPath = await fs.promises.realpath(rawPath);
+        } catch {
+          return new Response('Not found', { status: 404 });
+        }
+        if (isUncPath(realPath)) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        const isExportHtml = activeExportTempFiles.has(realPath);
+        const isAllowedDistAsset = Boolean(resolveContainedPath(APP_DIST_DIR, realPath, { allowSelf: false }));
+        const isAllowedMedia =
+          MEDIA_EXTENSIONS.has(path.extname(realPath).toLowerCase()) && isAuthorizedMediaPath(realPath);
+        if (!isExportHtml && !isAllowedDistAsset && !isAllowedMedia) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        return net.fetch(pathToFileURL(realPath).href, { bypassCustomProtocolHandlers: true });
+      } catch {
+        return new Response('Forbidden', { status: 403 });
+      }
     });
   }
   return exportSes;
@@ -1525,361 +828,1161 @@ function createHardenedExportWindow({ width, height, useContentSize = false }) {
   return win;
 }
 
-ipcMain.handle('export:pdf', async (_event, { html, defaultName }) => {
-  if (!mainWindow) return { ok: false, canceled: true };
-  const t = getMainStrings();
-  const saveResult = await dialog.showSaveDialog(mainWindow, {
-    title: t.exportPdfTitle,
-    defaultPath: (defaultName || 'document') + '.pdf',
-    filters: [{ name: t.pdfFilter, extensions: ['pdf'] }],
-  });
-  if (saveResult.canceled || !saveResult.filePath) {
-    return { ok: false, canceled: true };
-  }
-
-  const tmpPath = path.join(os.tmpdir(), `folio-export-${Date.now()}.html`);
+async function withExportWindow(html, { width, height, useContentSize = false, prefix }, callback) {
+  const tmpPath = path.join(
+    os.tmpdir(),
+    `folio-export-${prefix}-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.html`
+  );
   const tmpFileUrl = pathToFileURL(tmpPath).href;
-  const hardenedHtml = hardenExportHtmlForWindow(html);
-  const useLandscape = /data-pdf-landscape="true"/i.test(hardenedHtml);
-  let printWin = null;
+  const withFonts = await inlineExportFontsInHtml(html);
+  const hardenedHtml = hardenExportHtmlForWindow(withFonts);
+  let exportWin = null;
+  let realTmpPath = null;
   try {
     await fs.promises.writeFile(tmpPath, hardenedHtml, 'utf-8');
-    printWin = createHardenedExportWindow({
-      width: useLandscape ? 1123 : 960,
-      height: useLandscape ? 794 : 1200,
-    });
-    printWin.webContents.on('will-navigate', (event, targetUrl) => {
+    realTmpPath = await fs.promises.realpath(tmpPath).catch(() => path.resolve(tmpPath));
+    activeExportTempFiles.add(realTmpPath);
+    exportWin = createHardenedExportWindow({ width, height, useContentSize });
+    exportWin.webContents.on('will-navigate', (event, targetUrl) => {
       if (targetUrl !== tmpFileUrl) event.preventDefault();
     });
-    await printWin.loadFile(tmpPath);
-    await printWin.webContents.executeJavaScript('document.fonts ? document.fonts.ready : Promise.resolve()');
-    await new Promise((r) => setTimeout(r, 250));
-
-    const pdfBuffer = await printWin.webContents.printToPDF({
-      printBackground: true,
-      pageSize: 'A4',
-      landscape: useLandscape,
-      margins: {
-        top: 0.4,
-        bottom: 0.4,
-        left: 0.4,
-        right: 0.4,
-      },
-    });
-
-    await atomicWriteFile(saveResult.filePath, pdfBuffer);
-    return { ok: true, filePath: saveResult.filePath };
-  } catch (err) {
-    return { ok: false, error: err.message || t.exportPdfFailed };
+    await exportWin.loadFile(tmpPath);
+    return await callback(exportWin, hardenedHtml);
   } finally {
-    if (printWin && !printWin.isDestroyed()) {
-      printWin.close();
+    if (exportWin && !exportWin.isDestroyed()) {
+      exportWin.close();
+    }
+    if (realTmpPath) {
+      activeExportTempFiles.delete(realTmpPath);
     }
     try {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch {}
   }
-});
-
-app.on('before-quit', () => {
-  destroyPinWindow();
-});
-
-app.on('will-quit', () => {
-  try {
-    globalShortcut.unregisterAll();
-  } catch {
-    // ignore
-  }
-});
-
-app.whenReady().then(() => {
-  try {
-    globalShortcut.register('Alt+Shift+P', () => {
-      togglePinWindowVisibility();
-    });
-  } catch {
-    // ignore if global shortcut cannot be registered on system
-  }
-});
-
-let starterThemesSeeded = false;
-
-function getThemesRootDir() {
-  const dir = path.join(app.getPath('userData'), 'themes');
-  if (!starterThemesSeeded) {
-    starterThemesSeeded = true;
-    seedStarterThemes(path.join(__dirname, 'starter-themes'), dir);
-  }
-  return dir;
 }
 
-ipcMain.handle('theme:list', () => listInstalledThemes(getThemesRootDir()));
+function registerIpcHandlers() {
+  ipcMain.handle('app:get-initial-path', () => {
+    rendererReadyForPaths = true;
+    const first = pendingInitialPaths.shift() || null;
+    if (pendingInitialPaths.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
+      const rest = pendingInitialPaths.splice(0);
+      setImmediate(() => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        for (const extraPath of rest) {
+          mainWindow.webContents.send('app:open-path', extraPath);
+        }
+      });
+    }
+    return first;
+  });
 
-ipcMain.handle('theme:import-dialog', async () => {
-  if (!mainWindow) return { ok: false, canceled: true };
-  const result = await dialog.showOpenDialog(mainWindow, {
-    title: currentLanguage === 'zh-CN' ? '导入 Folio 主题包' : 'Import Folio Theme Package',
-    properties: ['openFile'],
-    filters: [
-      {
-        name: currentLanguage === 'zh-CN' ? 'Folio 主题包' : 'Folio Theme Package',
-        extensions: ['folio-theme', 'json', 'zip', 'ftheme'],
+  ipcMain.handle('app:check-for-update', async () => {
+    const info = await checkForUpdate(net.fetch, app.getVersion());
+    if (info) {
+      lastVerifiedUpdate = info;
+    } else if (info === null) {
+      lastVerifiedUpdate = null;
+    }
+    return info;
+  });
+
+  ipcMain.handle('app:download-update', async (_event, requestedInfo) => {
+    if (process.platform !== 'win32') {
+      return { ok: false, error: 'In-app installer is only supported on Windows' };
+    }
+    if (activeUpdateDownload) {
+      return activeUpdateDownload;
+    }
+    // Always download from main-process-verified update metadata, never from renderer-supplied URLs
+    const verified = lastVerifiedUpdate;
+    if (
+      !verified ||
+      !verified.canInstallInApp ||
+      !verified.downloadUrl ||
+      (requestedInfo?.version && requestedInfo.version !== verified.version)
+    ) {
+      return { ok: false, error: 'No verified update metadata available' };
+    }
+    activeUpdateDownload = downloadUpdateAsset(net.fetch, verified, {
+      onProgress: (progress) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('app:update-progress', progress);
+        }
       },
-    ],
+    })
+      .then((result) => {
+        if (result.ok && result.installerPath) {
+          downloadedUpdate = { version: result.version, installerPath: result.installerPath };
+        }
+        return result;
+      })
+      .finally(() => {
+        activeUpdateDownload = null;
+      });
+    return activeUpdateDownload;
   });
-  if (result.canceled || !result.filePaths?.length) {
-    return { ok: false, canceled: true };
-  }
-  return installThemeFromFile(result.filePaths[0], getThemesRootDir());
-});
 
-ipcMain.handle('theme:install-path', (_event, filePath) => {
-  return installThemeFromFile(filePath, getThemesRootDir());
-});
-
-ipcMain.handle('theme:remove', (_event, id) => {
-  return removeInstalledTheme(id, getThemesRootDir());
-});
-
-ipcMain.handle('folder:search-content', async (_event, { folderPath, query }) => {
-  return searchFolderContent(folderPath, query, {
-    decodeFileBuffer,
-    ignoredDirs: IGNORED_DIRS,
-    mdExtensions: MD_EXTENSIONS,
+  ipcMain.handle('app:install-update', async () => {
+    if (process.platform !== 'win32' || !downloadedUpdate?.installerPath) {
+      return { ok: false, error: 'No downloaded update ready' };
+    }
+    const installerPath = downloadedUpdate.installerPath;
+    if (!fs.existsSync(installerPath)) {
+      downloadedUpdate = null;
+      return { ok: false, error: 'Downloaded installer no longer exists' };
+    }
+    try {
+      const child = spawn(installerPath, ['--updated', '--force-run', '/S'], {
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.unref();
+      isQuittingConfirmed = true;
+      setTimeout(() => {
+        app.quit();
+      }, 150);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message || 'Failed to launch installer' };
+    }
   });
-});
 
-ipcMain.handle('pin:get-state', () => getPinStateWithVisibility());
+  ipcMain.handle('window:set-theme-overlay', (_event, { color, symbolColor, overlayColor }) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      if (color) mainWindow.setBackgroundColor(color);
+      if (!isMac && typeof mainWindow.setTitleBarOverlay === 'function') {
+        mainWindow.setTitleBarOverlay({
+          color: overlayColor || color,
+          symbolColor,
+          height: 44,
+        });
+      }
+    } catch {
+      try {
+        if (!isMac && typeof mainWindow.setTitleBarOverlay === 'function' && color) {
+          mainWindow.setTitleBarOverlay({ color, symbolColor, height: 44 });
+        }
+      } catch {}
+    }
+  });
 
-ipcMain.handle('pin:add-excerpt', (_event, excerpt) => {
-  if (!excerpt || typeof excerpt.html !== 'string') {
-    return getPinStateWithVisibility();
-  }
-  pinState = addExcerptToState(getPinState(), excerpt);
-  persistPinState(true);
-  showPinWindowInactive();
-  return getPinStateWithVisibility();
-});
+  ipcMain.handle('shell:open-external', async (_event, url) => {
+    if (typeof url === 'string' && /^(?:https?:\/\/|mailto:)/i.test(url)) {
+      await shell.openExternal(url);
+      return true;
+    }
+    return false;
+  });
 
-ipcMain.handle('pin:remove-excerpt', (_event, id) => {
-  pinState = removeExcerptFromState(getPinState(), id);
-  persistPinState(true);
-  if (pinState.items.length === 0) {
-    hidePinWindow();
-  } else {
-    broadcastPinState();
-  }
-  return getPinStateWithVisibility();
-});
+  ipcMain.handle('shell:open-path', async (_event, targetPath) => {
+    if (typeof targetPath !== 'string' || !targetPath.trim()) return false;
+    if (isUncPath(targetPath)) return false;
+    try {
+      const normalized = path.normalize(targetPath);
+      if (isUncPath(normalized) || !path.isAbsolute(normalized)) return false;
+      // Block Windows NTFS Alternate Data Streams (e.g. payload.bat::$DATA)
+      if (process.platform === 'win32' && normalized.slice(2).includes(':')) return false;
 
-ipcMain.handle('pin:clear-excerpts', () => {
-  pinState = clearPinState(getPinState());
-  persistPinState(true);
-  hidePinWindow();
-  return getPinStateWithVisibility();
-});
+      const realTarget = await fs.promises.realpath(normalized);
+      if (isUncPath(realTarget)) return false;
+      const stat = await fs.promises.stat(realTarget);
+      if (!stat.isFile()) return false;
 
-ipcMain.handle('pin:select-excerpt', (_event, id) => {
-  const s = getPinState();
-  if (s.items.some((item) => item.id === id)) {
-    s.activeId = id;
-    if (s.bounds.collapsed) {
-      s.bounds = {
-        ...s.bounds,
-        collapsed: false,
-        height: s.bounds.expandedHeight || 430,
+      const needsConfirm =
+        isExecutableOrScriptPath(normalized) ||
+        isExecutableOrScriptPath(realTarget) ||
+        (process.platform !== 'win32' && (stat.mode & 0o111) !== 0);
+
+      if (needsConfirm) {
+        if (!mainWindow || mainWindow.isDestroyed()) return false;
+        const t = getMainStrings();
+        const { response } = await dialog.showMessageBox(mainWindow, {
+          type: 'warning',
+          title: t.openExecTitle,
+          message: t.openExecMessage(path.basename(realTarget)),
+          detail: t.openExecDetail(realTarget),
+          buttons: [t.btnCancel, t.btnOpenExec],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        });
+        if (response !== 1) return false;
+      }
+
+      const err = await shell.openPath(realTarget);
+      return err === '';
+    } catch {
+      return false;
+    }
+  });
+
+  ipcMain.handle('app:set-language', (_event, language) => {
+    if (language === 'zh-CN' || language === 'en') {
+      currentLanguage = language;
+    }
+  });
+
+  ipcMain.handle('app:confirm-close', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    isQuittingConfirmed = true;
+    mainWindow.close();
+  });
+
+  ipcMain.handle('dialog:confirm-unsaved-close', async (_event, titles) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return 'cancel';
+    const t = getMainStrings();
+    const list = Array.isArray(titles) ? titles : [];
+    const detail =
+      list.length > 0
+        ? list.slice(0, 8).map((name) => `• ${name}`).join('\n') + (list.length > 8 ? '\n…' : '')
+        : '';
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: t.unsavedCloseTitle,
+      message: t.unsavedCloseMessage(list.length || 1),
+      detail,
+      buttons: [t.btnSaveAndClose, t.btnDiscardAndClose, t.btnCancel],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+    });
+    if (response === 0) return 'save';
+    if (response === 1) return 'discard';
+    return 'cancel';
+  });
+
+  ipcMain.handle('dialog:confirm-overwrite-conflict', async (_event, title) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    const t = getMainStrings();
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: t.conflictOverwriteTitle,
+      message: t.conflictOverwriteMessage(String(title || 'document')),
+      detail: t.conflictOverwriteDetail,
+      buttons: [t.btnCancel, t.btnOverwrite],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    return response === 1;
+  });
+
+  ipcMain.handle('dialog:confirm-encoding-save', async (_event, { title, encoding }) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return 'cancel';
+    const t = getMainStrings();
+    const label =
+      encoding === 'gb18030'
+        ? 'GBK / GB18030'
+        : encoding === 'utf-16le'
+          ? 'UTF-16 LE'
+          : encoding === 'utf-16be'
+            ? 'UTF-16 BE'
+            : String(encoding || 'non-UTF-8');
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: t.encodingSaveTitle,
+      message: t.encodingSaveMessage(String(title || 'document'), label),
+      detail: t.encodingSaveDetail,
+      buttons: [t.btnSaveAsUtf8, t.btnConvertAndSave, t.btnCancel],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+    });
+    if (response === 0) return 'save-as';
+    if (response === 1) return 'utf8';
+    return 'cancel';
+  });
+
+  ipcMain.handle('dialog:confirm-missing-file', async (_event, title) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    const t = getMainStrings();
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: t.missingFileTitle,
+      message: t.missingFileMessage(String(title || 'document')),
+      detail: t.missingFileDetail,
+      buttons: [t.btnCancel, t.btnRecreate],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    return response === 1;
+  });
+
+  ipcMain.handle('dialog:confirm-save-before-image', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    const t = getMainStrings();
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      title: t.saveBeforeImageTitle,
+      message: t.saveBeforeImageMessage,
+      detail: t.saveBeforeImageDetail,
+      buttons: [t.btnSaveNow, t.btnCancel],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    return response === 0;
+  });
+
+  ipcMain.handle('image:save-asset', async (_event, payload) => {
+    const result = saveImageAsset(payload);
+    if (result && result.ok && payload && typeof payload.documentPath === 'string') {
+      authorizeDocumentDir(payload.documentPath);
+    }
+    return result;
+  });
+
+  ipcMain.handle('image:pick-dialog', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return null;
+    const t = getMainStrings();
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: t.pickImageTitle,
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        {
+          name: t.imageFilter,
+          extensions: IMAGE_PICKER_EXTENSIONS,
+        },
+      ],
+    });
+    if (result.canceled || !result.filePaths.length) return null;
+    return result.filePaths;
+  });
+
+  ipcMain.handle('file:open-dialog', async () => {
+    if (!mainWindow) return null;
+    const t = getMainStrings();
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: t.openFileTitle,
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: t.markdownFilter, extensions: ['md', 'markdown', 'mdown', 'mkd', 'mdx'] },
+        { name: t.textFilter, extensions: ['txt'] },
+        { name: t.allFilesFilter, extensions: ['*'] },
+      ],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return result.filePaths;
+  });
+
+  ipcMain.handle('file:read', async (_event, filePath) => {
+    try {
+      const rawBuf = await fs.promises.readFile(filePath);
+      const decoded = decodeFileBuffer(rawBuf);
+      const stat = await fs.promises.stat(filePath);
+      authorizeDocumentDir(filePath);
+      return {
+        ok: true,
+        filePath,
+        name: path.basename(filePath),
+        dir: path.dirname(filePath),
+        content: decoded.content,
+        encoding: decoded.encoding,
+        lineEnding: decoded.lineEnding,
+        hasBom: decoded.hasBom,
+        mtimeMs: stat.mtimeMs,
+        size: stat.size,
       };
-      showPinWindowInactive();
+    } catch (err) {
+      return { ok: false, error: err.message || getMainStrings().readFailed };
+    }
+  });
+
+  ipcMain.handle(
+    'file:write',
+    async (
+      _event,
+      {
+        filePath,
+        content,
+        lineEnding,
+        hasBom,
+        expectedMtimeMs,
+        expectedSavedContent,
+        expectedEncoding,
+        expectedExists,
+        confirmedDiskContent,
+        confirmedDiskEncoding,
+        force,
+      }
+    ) => {
+      try {
+        const normalizedContent = String(content ?? '').replace(/\r\n/g, '\n');
+        const normalizedExpected =
+          typeof expectedSavedContent === 'string'
+            ? expectedSavedContent.replace(/\r\n/g, '\n')
+            : undefined;
+        const existsOnDisk = fs.existsSync(filePath);
+        let diskDecoded = null;
+
+        if (!force && expectedExists && !existsOnDisk) {
+          return { ok: false, missingOnDisk: true };
+        }
+
+        if (existsOnDisk) {
+          const existingStat = await fs.promises.stat(filePath);
+          const rawBuf = await fs.promises.readFile(filePath);
+          diskDecoded = decodeFileBuffer(rawBuf);
+
+          if (!force) {
+            // Catch silent background UTF-8 -> legacy encoding conversion even if decoded text is unchanged
+            if (
+              expectedEncoding &&
+              diskDecoded.encoding !== expectedEncoding &&
+              diskDecoded.encoding !== 'utf-8'
+            ) {
+              return {
+                ok: false,
+                encodingChanged: true,
+                diskEncoding: diskDecoded.encoding,
+                diskContent: diskDecoded.content,
+                diskLineEnding: diskDecoded.lineEnding,
+                diskHasBom: diskDecoded.hasBom,
+                diskMtimeMs: existingStat.mtimeMs,
+              };
+            }
+
+            if (typeof normalizedExpected === 'string') {
+              if (diskDecoded.content !== normalizedExpected && diskDecoded.content !== normalizedContent) {
+                return {
+                  ok: false,
+                  conflict: true,
+                  diskContent: diskDecoded.content,
+                  diskEncoding: diskDecoded.encoding,
+                  diskLineEnding: diskDecoded.lineEnding,
+                  diskHasBom: diskDecoded.hasBom,
+                  diskMtimeMs: existingStat.mtimeMs,
+                };
+              }
+            } else if (
+              typeof expectedMtimeMs === 'number' &&
+              Math.abs(existingStat.mtimeMs - expectedMtimeMs) > 0
+            ) {
+              if (diskDecoded.content !== normalizedContent) {
+                return {
+                  ok: false,
+                  conflict: true,
+                  diskContent: diskDecoded.content,
+                  diskEncoding: diskDecoded.encoding,
+                  diskLineEnding: diskDecoded.lineEnding,
+                  diskHasBom: diskDecoded.hasBom,
+                  diskMtimeMs: existingStat.mtimeMs,
+                };
+              }
+            }
+          } else if (typeof confirmedDiskContent === 'string') {
+            // Re-verify disk didn't change a second time while the user was deciding in the conflict modal
+            const normalizedConfirmed = confirmedDiskContent.replace(/\r\n/g, '\n');
+            const encMismatch =
+              confirmedDiskEncoding && diskDecoded.encoding !== confirmedDiskEncoding;
+            if (diskDecoded.content !== normalizedConfirmed || encMismatch) {
+              return {
+                ok: false,
+                conflict: true,
+                diskContent: diskDecoded.content,
+                diskEncoding: diskDecoded.encoding,
+                diskLineEnding: diskDecoded.lineEnding,
+                diskHasBom: diskDecoded.hasBom,
+                diskMtimeMs: existingStat.mtimeMs,
+              };
+            }
+          }
+        }
+
+        // Never carry a UTF-16 BOM forward as a UTF-8 BOM when converting a legacy-encoded file to UTF-8
+        const preserveBom =
+          Boolean(hasBom) && (!diskDecoded || diskDecoded.encoding === 'utf-8');
+        const outBuf = encodeUtf8Buffer(normalizedContent, lineEnding || '\n', preserveBom);
+        const outHash = hashBuffer(outBuf);
+        pruneSelfWriteGuard();
+        selfWriteGuard.set(filePath, { ts: Date.now(), hash: outHash });
+        await atomicWriteFile(filePath, outBuf);
+        selfWriteGuard.set(filePath, { ts: Date.now(), hash: outHash });
+        authorizeDocumentDir(filePath);
+        const stat = await fs.promises.stat(filePath);
+        return { ok: true, filePath, mtimeMs: stat.mtimeMs };
+      } catch (err) {
+        return { ok: false, error: err.message || getMainStrings().writeFailed };
+      }
+    }
+  );
+
+  ipcMain.handle('file:save-as-dialog', async (_event, defaultName) => {
+    if (!mainWindow) return { ok: false, canceled: true };
+    const t = getMainStrings();
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: t.saveAsTitle,
+      defaultPath: defaultName || 'untitled.md',
+      filters: [
+        { name: t.markdownFilter, extensions: ['md'] },
+        { name: t.allFilesFilter, extensions: ['*'] },
+      ],
+    });
+    if (result.canceled || !result.filePath) {
+      return { ok: false, canceled: true };
+    }
+    return {
+      ok: true,
+      filePath: result.filePath,
+      name: path.basename(result.filePath),
+      dir: path.dirname(result.filePath),
+    };
+  });
+
+  ipcMain.handle('file:create-in-folder', async (_event, { folderPath, fileName, initialContent }) => {
+    const t = getMainStrings();
+    try {
+      const checked = validateCreateFileInFolder(folderPath, fileName);
+      if (!checked.ok) {
+        return { ok: false, error: t.invalidFileName };
+      }
+      const { cleanName, targetPath } = checked;
+      if (fs.existsSync(targetPath)) {
+        return { ok: false, error: t.fileExists };
+      }
+      const content = initialContent ?? `# ${path.basename(cleanName, path.extname(cleanName))}\n\n`;
+      await atomicWriteFile(targetPath, Buffer.from(content, 'utf-8'));
+      authorizeDocumentDir(targetPath);
+      return {
+        ok: true,
+        filePath: targetPath,
+        name: cleanName,
+        content,
+      };
+    } catch (err) {
+      return { ok: false, error: err.message || t.createFailed };
+    }
+  });
+
+  ipcMain.handle('file:reveal-in-explorer', async (_event, targetPath) => {
+    if (!targetPath || isUncPath(targetPath)) return false;
+    const normalized = path.normalize(targetPath);
+    if (!isUncPath(normalized) && fs.existsSync(normalized)) {
+      shell.showItemInFolder(normalized);
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle('folder:open-dialog', async () => {
+    if (!mainWindow) return null;
+    const t = getMainStrings();
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: t.openFolderTitle,
+      properties: ['openDirectory'],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const folderPath = result.filePaths[0];
+    authorizeMediaRoot(folderPath);
+    return {
+      folderPath,
+      name: path.basename(folderPath),
+      tree: await buildFolderTree(folderPath),
+    };
+  });
+
+  ipcMain.handle('folder:read-tree', async (_event, folderPath) => {
+    try {
+      if (!folderPath || !fs.existsSync(folderPath)) return { ok: false, error: getMainStrings().folderNotFound };
+      authorizeMediaRoot(folderPath);
+      return {
+        ok: true,
+        folderPath,
+        name: path.basename(folderPath),
+        tree: await buildFolderTree(folderPath),
+      };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('path:stat', async (_event, targetPath) => {
+    try {
+      if (!targetPath || isUncPath(targetPath)) return { ok: false };
+      const normalized = path.normalize(targetPath);
+      if (isUncPath(normalized)) return { ok: false };
+      const stat = await fs.promises.stat(normalized);
+      return {
+        ok: true,
+        isDirectory: stat.isDirectory(),
+        isFile: stat.isFile(),
+        ext: path.extname(normalized).toLowerCase(),
+      };
+    } catch {
+      return { ok: false };
+    }
+  });
+
+  ipcMain.handle('watch:file', async (_event, filePath) => {
+    if (watchedFilePath === filePath && fileWatcher) return true;
+    stopFileWatcher();
+    if (!filePath || !fs.existsSync(filePath)) return false;
+
+    const dirPath = path.dirname(filePath);
+    const targetBase = path.basename(filePath);
+    const targetBaseCmp = process.platform === 'win32' || isMac ? targetBase.toLowerCase() : targetBase;
+    watchedFilePath = filePath;
+
+    try {
+      // Watch parent directory filtered by target basename so atomic save-by-rename never kills the watcher
+      fileWatcher = fs.watch(dirPath, (_eventType, changedName) => {
+        if (changedName) {
+          const changedBase = path.basename(String(changedName));
+          const changedCmp = process.platform === 'win32' || isMac ? changedBase.toLowerCase() : changedBase;
+          if (changedCmp !== targetBaseCmp) return;
+        }
+        if (fileWatchTimer) clearTimeout(fileWatchTimer);
+        fileWatchTimer = setTimeout(async () => {
+          fileWatchTimer = null;
+          if (watchedFilePath !== filePath) return;
+          try {
+            const rawBuf = await fs.promises.readFile(filePath);
+            const lastSelf = selfWriteGuard.get(filePath);
+            if (lastSelf && Date.now() - lastSelf.ts < 2000 && hashBuffer(rawBuf) === lastSelf.hash) {
+              return;
+            }
+            const decoded = decodeFileBuffer(rawBuf);
+            const stat = await fs.promises.stat(filePath);
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('file:external-change', {
+                filePath,
+                content: decoded.content,
+                encoding: decoded.encoding,
+                lineEnding: decoded.lineEnding,
+                hasBom: decoded.hasBom,
+                mtimeMs: stat.mtimeMs,
+              });
+            }
+          } catch {
+            // file may have been deleted or locked momentarily
+          }
+        }, 220);
+      });
+      fileWatcher.on('error', () => {
+        stopFileWatcher();
+      });
+      return true;
+    } catch {
+      stopFileWatcher();
+      return false;
+    }
+  });
+
+  ipcMain.handle('watch:folder', async (_event, folderPath) => {
+    if (watchedFolderPath === folderPath && folderWatcher) return true;
+    stopFolderWatcher();
+    if (!folderPath || !fs.existsSync(folderPath)) return false;
+
+    watchedFolderPath = folderPath;
+    try {
+      folderWatcher = fs.watch(folderPath, { recursive: true }, (_eventType, changedName) => {
+        if (shouldIgnoreFolderWatchEvent(changedName)) return;
+        if (folderWatchTimer) clearTimeout(folderWatchTimer);
+        folderWatchTimer = setTimeout(async () => {
+          folderWatchTimer = null;
+          if (watchedFolderPath !== folderPath) return;
+          const tree = await buildFolderTree(folderPath);
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('folder:changed', {
+              folderPath,
+              tree,
+            });
+          }
+        }, 450);
+      });
+      folderWatcher.on('error', () => {
+        stopFolderWatcher();
+      });
+      return true;
+    } catch {
+      stopFolderWatcher();
+      return false;
+    }
+  });
+
+  ipcMain.handle('export:html', async (_event, { html, defaultName }) => {
+    if (!mainWindow) return { ok: false, canceled: true };
+    const t = getMainStrings();
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: t.exportHtmlTitle,
+      defaultPath: (defaultName || 'document') + '.html',
+      filters: [{ name: t.htmlFilter, extensions: ['html'] }],
+    });
+    if (result.canceled || !result.filePath) {
+      return { ok: false, canceled: true };
+    }
+    try {
+      const withImages = await inlineLocalImagesInHtml(html, {
+        isPathAllowed: isAuthorizedMediaPath,
+      });
+      const standaloneHtml = await inlineExportFontsInHtml(withImages);
+      await atomicWriteFile(result.filePath, Buffer.from(standaloneHtml, 'utf-8'));
+      return { ok: true, filePath: result.filePath };
+    } catch (err) {
+      return { ok: false, error: err.message || t.exportHtmlFailed };
+    }
+  });
+
+  ipcMain.handle('export:pdf', async (_event, { html, defaultName }) => {
+    if (!mainWindow) return { ok: false, canceled: true };
+    const t = getMainStrings();
+    const saveResult = await dialog.showSaveDialog(mainWindow, {
+      title: t.exportPdfTitle,
+      defaultPath: (defaultName || 'document') + '.pdf',
+      filters: [{ name: t.pdfFilter, extensions: ['pdf'] }],
+    });
+    if (saveResult.canceled || !saveResult.filePath) {
+      return { ok: false, canceled: true };
+    }
+
+    const useLandscape = /data-pdf-landscape="true"/i.test(String(html || ''));
+    try {
+      const pdfBuffer = await withExportWindow(
+        html,
+        {
+          prefix: 'pdf',
+          width: useLandscape ? 1123 : 960,
+          height: useLandscape ? 794 : 1200,
+        },
+        async (printWin) => {
+          await printWin.webContents.executeJavaScript('document.fonts ? document.fonts.ready : Promise.resolve()');
+          await new Promise((r) => setTimeout(r, 250));
+          return printWin.webContents.printToPDF({
+            printBackground: true,
+            pageSize: 'A4',
+            landscape: useLandscape,
+            margins: {
+              top: 0.4,
+              bottom: 0.4,
+              left: 0.4,
+              right: 0.4,
+            },
+          });
+        }
+      );
+
+      await atomicWriteFile(saveResult.filePath, pdfBuffer);
+      return { ok: true, filePath: saveResult.filePath };
+    } catch (err) {
+      return { ok: false, error: err.message || t.exportPdfFailed };
+    }
+  });
+
+  ipcMain.handle('export:png', async (_event, { html, defaultName }) => {
+    if (!mainWindow) return { ok: false, canceled: true };
+    const t = getMainStrings();
+    const saveResult = await dialog.showSaveDialog(mainWindow, {
+      title: t.exportPngTitle,
+      defaultPath: (defaultName || 'document') + '.png',
+      filters: [{ name: t.pngFilter, extensions: ['png'] }],
+    });
+    if (saveResult.canceled || !saveResult.filePath) {
+      return { ok: false, canceled: true };
+    }
+
+    const MAX_PNG_CSS_HEIGHT = 16000;
+    try {
+      const { pngBuffer, truncated } = await withExportWindow(
+        html,
+        { prefix: 'png', width: 760, height: 900, useContentSize: true },
+        async (captureWin) => {
+          let attached = false;
+          try {
+            await captureWin.webContents.executeJavaScript(`
+              (async () => {
+                if (document.fonts && document.fonts.ready) {
+                  await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 5000))]);
+                }
+                const imgs = Array.from(document.images);
+                for (const img of imgs) {
+                  if (img.loading === 'lazy') {
+                    img.loading = 'eager';
+                  }
+                }
+                const waitImages = Promise.all(
+                  imgs.map((img) =>
+                    img.complete
+                      ? Promise.resolve()
+                      : new Promise((resolve) => {
+                          img.addEventListener('load', resolve, { once: true });
+                          img.addEventListener('error', resolve, { once: true });
+                        })
+                  )
+                );
+                await Promise.race([waitImages, new Promise((r) => setTimeout(r, 10000))]);
+              })()
+            `);
+            await new Promise((r) => setTimeout(r, 200));
+
+            const contentHeight = await captureWin.webContents.executeJavaScript(
+              'Math.max(200, Math.ceil(Math.max(document.documentElement.scrollHeight, document.body.scrollHeight)))'
+            );
+            const isTruncated = contentHeight > MAX_PNG_CSS_HEIGHT;
+            const targetHeight = Math.min(contentHeight, MAX_PNG_CSS_HEIGHT);
+            const scale = targetHeight <= 8000 ? 2 : targetHeight <= 14000 ? 1.5 : 1;
+
+            captureWin.webContents.debugger.attach('1.3');
+            attached = true;
+            await captureWin.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+              width: 760,
+              height: targetHeight,
+              deviceScaleFactor: scale,
+              mobile: false,
+            });
+            const { data } = await captureWin.webContents.debugger.sendCommand('Page.captureScreenshot', {
+              format: 'png',
+              fromSurface: true,
+              captureBeyondViewport: true,
+              clip: { x: 0, y: 0, width: 760, height: targetHeight, scale: 1 },
+            });
+
+            return { pngBuffer: Buffer.from(data, 'base64'), truncated: isTruncated };
+          } finally {
+            if (attached && !captureWin.isDestroyed()) {
+              try {
+                captureWin.webContents.debugger.detach();
+              } catch {}
+            }
+          }
+        }
+      );
+
+      await atomicWriteFile(saveResult.filePath, pngBuffer);
+      return { ok: true, filePath: saveResult.filePath, truncated };
+    } catch (err) {
+      return { ok: false, error: err.message || t.exportPngFailed };
+    }
+  });
+
+  ipcMain.handle('theme:list', () => listInstalledThemes(getThemesRootDir()));
+
+  ipcMain.handle('theme:import-dialog', async () => {
+    if (!mainWindow) return { ok: false, canceled: true };
+    const t = getMainStrings();
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: t.importThemeTitle,
+      properties: ['openFile'],
+      filters: [
+        {
+          name: t.importThemeFilter,
+          extensions: ['folio-theme', 'json', 'zip', 'ftheme'],
+        },
+      ],
+    });
+    if (result.canceled || !result.filePaths?.length) {
+      return { ok: false, canceled: true };
+    }
+    return installThemeFromFile(result.filePaths[0], getThemesRootDir());
+  });
+
+  ipcMain.handle('theme:install-path', (_event, filePath) => {
+    return installThemeFromFile(filePath, getThemesRootDir());
+  });
+
+  ipcMain.handle('theme:remove', (_event, id) => {
+    return removeInstalledTheme(id, getThemesRootDir());
+  });
+
+  ipcMain.handle('folder:search-content', async (_event, { folderPath, query }) => {
+    return searchFolderContent(folderPath, query, {
+      decodeFileBuffer,
+      ignoredDirs: IGNORED_DIRS,
+      mdExtensions: MD_EXTENSIONS,
+    });
+  });
+
+  ipcMain.handle('pin:get-state', () => getPinStateWithVisibility());
+
+  ipcMain.handle('pin:get-appearance', () => pinAppearance);
+
+  ipcMain.handle('pin:add-excerpt', (_event, excerpt) => {
+    if (!excerpt || typeof excerpt.html !== 'string') {
+      return getPinStateWithVisibility();
+    }
+    if (typeof excerpt.sourceDirPath === 'string' && excerpt.sourceDirPath) {
+      authorizeMediaRoot(excerpt.sourceDirPath);
+    }
+    pinState = addExcerptToState(getPinState(), excerpt);
+    persistPinState(true);
+    showPinWindowInactive();
+    return getPinStateWithVisibility();
+  });
+
+  ipcMain.handle('pin:remove-excerpt', (_event, id) => {
+    pinState = removeExcerptFromState(getPinState(), id);
+    persistPinState(true);
+    if (pinState.items.length === 0) {
+      hidePinWindow();
     } else {
       broadcastPinState();
     }
+    return getPinStateWithVisibility();
+  });
+
+  ipcMain.handle('pin:clear-excerpts', () => {
+    pinState = clearPinState(getPinState());
+    persistPinState(true);
+    hidePinWindow();
+    return getPinStateWithVisibility();
+  });
+
+  ipcMain.handle('pin:select-excerpt', (_event, id) => {
+    const s = getPinState();
+    if (s.items.some((item) => item.id === id)) {
+      s.activeId = id;
+      if (s.bounds.collapsed) {
+        s.bounds = {
+          ...s.bounds,
+          collapsed: false,
+          height: s.bounds.expandedHeight || 430,
+        };
+        showPinWindowInactive();
+      } else {
+        broadcastPinState();
+      }
+      persistPinState();
+    }
+    return getPinStateWithVisibility();
+  });
+
+  ipcMain.handle('pin:set-always-on-top', (_event, flag) => {
+    const s = getPinState();
+    const nextTop = Boolean(flag);
+    s.bounds = { ...s.bounds, alwaysOnTop: nextTop };
+    if (pinWindow && !pinWindow.isDestroyed()) {
+      pinWindow.setAlwaysOnTop(nextTop, 'floating');
+    }
     persistPinState();
-  }
-  return getPinStateWithVisibility();
-});
-
-ipcMain.handle('pin:set-always-on-top', (_event, flag) => {
-  const s = getPinState();
-  const nextTop = Boolean(flag);
-  s.bounds = { ...s.bounds, alwaysOnTop: nextTop };
-  if (pinWindow && !pinWindow.isDestroyed()) {
-    pinWindow.setAlwaysOnTop(nextTop, 'floating');
-  }
-  persistPinState();
-  broadcastPinState();
-  return getPinStateWithVisibility();
-});
-
-ipcMain.handle('pin:set-opacity', (_event, rawOpacity) => {
-  const s = getPinState();
-  const nextOpacity =
-    typeof rawOpacity === 'number' && Number.isFinite(rawOpacity)
-      ? Math.round(Math.max(0.45, Math.min(1, rawOpacity)) * 100) / 100
-      : 1;
-  s.bounds = { ...s.bounds, opacity: nextOpacity };
-  if (pinWindow && !pinWindow.isDestroyed() && typeof pinWindow.setOpacity === 'function') {
-    pinWindow.setOpacity(nextOpacity);
-  }
-  persistPinState();
-  broadcastPinState();
-  return getPinStateWithVisibility();
-});
-
-ipcMain.handle('pin:set-hovering', (_event, hovering) => {
-  if (!pinWindow || pinWindow.isDestroyed() || typeof pinWindow.setOpacity !== 'function') return;
-  const s = getPinState();
-  const baseOpacity = typeof s.bounds?.opacity === 'number' ? s.bounds.opacity : 1;
-  if (baseOpacity >= 0.99) return;
-  pinWindow.setOpacity(hovering ? 1 : baseOpacity);
-});
-
-ipcMain.handle('pin:toggle-collapse', () => {
-  const s = getPinState();
-  const nextCollapsed = !s.bounds.collapsed;
-  const currentBounds = pinWindow && !pinWindow.isDestroyed() ? pinWindow.getBounds() : s.bounds;
-  const expandedHeight = nextCollapsed
-    ? Math.max(220, currentBounds.height || s.bounds.expandedHeight || 430)
-    : Math.max(220, s.bounds.expandedHeight || 430);
-  s.bounds = getClampedPinBounds({
-    ...s.bounds,
-    x: currentBounds.x,
-    y: currentBounds.y,
-    width: currentBounds.width,
-    expandedHeight,
-    collapsed: nextCollapsed,
-    height: nextCollapsed ? PIN_COLLAPSED_HEIGHT : expandedHeight,
+    broadcastPinState();
+    return getPinStateWithVisibility();
   });
-  if (pinWindow && !pinWindow.isDestroyed()) {
-    pinWindow.setMinimumSize(280, nextCollapsed ? PIN_COLLAPSED_HEIGHT : 220);
-    pinWindow.setResizable(!nextCollapsed);
-    pinWindow.setBounds({
-      x: s.bounds.x,
-      y: s.bounds.y,
-      width: s.bounds.width,
-      height: nextCollapsed ? PIN_COLLAPSED_HEIGHT : s.bounds.expandedHeight,
-    });
-  }
-  persistPinState();
-  broadcastPinState();
-  return getPinStateWithVisibility();
-});
 
-ipcMain.handle('pin:show', () => {
-  showPinWindowInactive();
-  return getPinStateWithVisibility();
-});
-
-ipcMain.handle('pin:hide', () => {
-  hidePinWindow();
-  return getPinStateWithVisibility();
-});
-
-ipcMain.handle('pin:sync-appearance', (_event, appearance) => {
-  if (!appearance || typeof appearance !== 'object') return;
-  pinAppearance = { ...pinAppearance, ...appearance };
-  if (pinWindow && !pinWindow.isDestroyed()) {
-    pinWindow.setBackgroundColor(getThemeBgColor(pinAppearance.theme, pinAppearance.customTheme));
-    pinWindow.webContents.send('pin:appearance-changed', pinAppearance);
-  }
-});
-
-ipcMain.handle('pin:jump-to-source', (_event, target) => {
-  if (!target || !mainWindow || mainWindow.isDestroyed()) return false;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
-  mainWindow.webContents.send('app:jump-to-source', target);
-  return true;
-});
-
-ipcMain.handle('export:png', async (_event, { html, defaultName }) => {
-  if (!mainWindow) return { ok: false, canceled: true };
-  const t = getMainStrings();
-  const saveResult = await dialog.showSaveDialog(mainWindow, {
-    title: t.exportPngTitle,
-    defaultPath: (defaultName || 'document') + '.png',
-    filters: [{ name: t.pngFilter, extensions: ['png'] }],
+  ipcMain.handle('pin:set-opacity', (_event, rawOpacity) => {
+    const s = getPinState();
+    const nextOpacity = clampPinOpacity(rawOpacity);
+    s.bounds = { ...s.bounds, opacity: nextOpacity };
+    if (pinWindow && !pinWindow.isDestroyed() && typeof pinWindow.setOpacity === 'function') {
+      pinWindow.setOpacity(nextOpacity);
+    }
+    persistPinState();
+    broadcastPinState();
+    return getPinStateWithVisibility();
   });
-  if (saveResult.canceled || !saveResult.filePath) {
-    return { ok: false, canceled: true };
+
+  ipcMain.handle('pin:set-hovering', (_event, hovering) => {
+    if (!pinWindow || pinWindow.isDestroyed() || typeof pinWindow.setOpacity !== 'function') return;
+    const s = getPinState();
+    const baseOpacity = clampPinOpacity(s.bounds?.opacity);
+    if (baseOpacity >= 0.99) return;
+    pinWindow.setOpacity(hovering ? 1 : baseOpacity);
+  });
+
+  ipcMain.handle('pin:toggle-collapse', () => {
+    const s = getPinState();
+    const nextCollapsed = !s.bounds.collapsed;
+    const currentBounds =
+      pinWindow && !pinWindow.isDestroyed() && !pinWindow.isMinimized()
+        ? pinWindow.getBounds()
+        : s.bounds;
+    const expandedHeight = nextCollapsed
+      ? Math.max(220, currentBounds.height || s.bounds.expandedHeight || 430)
+      : Math.max(220, s.bounds.expandedHeight || 430);
+    s.bounds = getClampedPinBounds({
+      ...s.bounds,
+      x: currentBounds.x,
+      y: currentBounds.y,
+      width: currentBounds.width,
+      expandedHeight,
+      collapsed: nextCollapsed,
+      height: nextCollapsed ? PIN_COLLAPSED_HEIGHT : expandedHeight,
+    });
+    if (pinWindow && !pinWindow.isDestroyed()) {
+      applyPinWindowBounds(pinWindow, s.bounds);
+    }
+    persistPinState();
+    broadcastPinState();
+    return getPinStateWithVisibility();
+  });
+
+  ipcMain.handle('pin:show', () => {
+    showPinWindowInactive();
+    return getPinStateWithVisibility();
+  });
+
+  ipcMain.handle('pin:hide', () => {
+    hidePinWindow();
+    return getPinStateWithVisibility();
+  });
+
+  ipcMain.handle('pin:sync-appearance', (_event, appearance) => {
+    if (!appearance || typeof appearance !== 'object') return;
+    pinAppearance = { ...pinAppearance, ...appearance };
+    if (pinWindow && !pinWindow.isDestroyed()) {
+      pinWindow.setBackgroundColor(getThemeBgColor(pinAppearance.theme, pinAppearance.customTheme));
+      pinWindow.webContents.send('pin:appearance-changed', pinAppearance);
+    }
+  });
+
+  ipcMain.handle('pin:jump-to-source', (_event, target) => {
+    if (!target || !mainWindow || mainWindow.isDestroyed()) return false;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    mainWindow.webContents.send('app:jump-to-source', target);
+    return true;
+  });
+}
+
+function bootstrapPrimaryInstance() {
+  const initialArgPath = extractPathFromArgv(process.argv, process.cwd());
+  if (initialArgPath) {
+    queueOrDeliverPath(initialArgPath);
   }
 
-  const tmpPath = path.join(os.tmpdir(), `folio-export-png-${Date.now()}.html`);
-  const tmpFileUrl = pathToFileURL(tmpPath).href;
-  const hardenedHtml = hardenExportHtmlForWindow(html);
-  const MAX_PNG_CSS_HEIGHT = 16000;
-  let captureWin = null;
-  let attached = false;
-  try {
-    await fs.promises.writeFile(tmpPath, hardenedHtml, 'utf-8');
-    captureWin = createHardenedExportWindow({
-      width: 760,
-      height: 900,
-      useContentSize: true,
-    });
-    captureWin.webContents.on('will-navigate', (event, targetUrl) => {
-      if (targetUrl !== tmpFileUrl) event.preventDefault();
-    });
-    await captureWin.loadFile(tmpPath);
-    await captureWin.webContents.executeJavaScript(`
-      (async () => {
-        if (document.fonts && document.fonts.ready) {
-          await document.fonts.ready;
-        }
-        const imgs = Array.from(document.images);
-        await Promise.all(
-          imgs.map((img) =>
-            img.complete
-              ? Promise.resolve()
-              : new Promise((resolve) => {
-                  img.addEventListener('load', resolve, { once: true });
-                  img.addEventListener('error', resolve, { once: true });
-                })
-          )
-        );
-      })()
-    `);
-    await new Promise((r) => setTimeout(r, 200));
-
-    const contentHeight = await captureWin.webContents.executeJavaScript(
-      'Math.max(200, Math.ceil(Math.max(document.documentElement.scrollHeight, document.body.scrollHeight)))'
-    );
-    const truncated = contentHeight > MAX_PNG_CSS_HEIGHT;
-    const targetHeight = Math.min(contentHeight, MAX_PNG_CSS_HEIGHT);
-    const scale = targetHeight <= 8000 ? 2 : targetHeight <= 14000 ? 1.5 : 1;
-
-    captureWin.webContents.debugger.attach('1.3');
-    attached = true;
-    await captureWin.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
-      width: 760,
-      height: targetHeight,
-      deviceScaleFactor: scale,
-      mobile: false,
-    });
-    const { data } = await captureWin.webContents.debugger.sendCommand('Page.captureScreenshot', {
-      format: 'png',
-      fromSurface: true,
-      captureBeyondViewport: true,
-      clip: { x: 0, y: 0, width: 760, height: targetHeight, scale: 1 },
-    });
-
-    const pngBuffer = Buffer.from(data, 'base64');
-    await atomicWriteFile(saveResult.filePath, pngBuffer);
-    return { ok: true, filePath: saveResult.filePath, truncated };
-  } catch (err) {
-    return { ok: false, error: err.message || t.exportPngFailed };
-  } finally {
-    if (attached && captureWin && !captureWin.isDestroyed()) {
-      try {
-        captureWin.webContents.debugger.detach();
-      } catch {}
+  // Handle Finder double-click / "Open With" / Dock drag on macOS
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    if (!filePath) return;
+    queueOrDeliverPath(filePath);
+    if ((!mainWindow || mainWindow.isDestroyed()) && app.isReady()) {
+      createWindow();
     }
-    if (captureWin && !captureWin.isDestroyed()) {
-      captureWin.close();
+  });
+
+  app.on('second-instance', (_event, argv, workingDirectory) => {
+    const target = extractPathFromArgv(argv, workingDirectory);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+      if (target) {
+        queueOrDeliverPath(target);
+      }
+    } else {
+      if (target) queueOrDeliverPath(target);
+      if (app.isReady()) createWindow();
     }
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+
+  app.on('before-quit', () => {
+    isAppQuitting = true;
+    destroyPinWindow();
+  });
+
+  app.on('will-quit', () => {
     try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch {}
-  }
-});
+      globalShortcut.unregisterAll();
+    } catch {
+      // ignore
+    }
+  });
+
+  registerIpcHandlers();
+
+  app.whenReady().then(() => {
+    currentLanguage = (app.getLocale() || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+    authorizeMediaRoot(getThemesRootDir());
+
+    protocol.handle('folio-file', async (request) => {
+      try {
+        const parsed = new URL(request.url);
+        const filePath = parsed.searchParams.get('path');
+        if (!filePath || isUncPath(filePath)) {
+          return new Response('Forbidden path', { status: 403 });
+        }
+        const normalized = path.normalize(filePath);
+        if (isUncPath(normalized) || !path.isAbsolute(normalized)) {
+          return new Response('Forbidden path', { status: 403 });
+        }
+        let realPath;
+        try {
+          realPath = await fs.promises.realpath(normalized);
+        } catch {
+          return new Response('Not found', { status: 404 });
+        }
+        if (isUncPath(realPath) || !path.isAbsolute(realPath)) {
+          return new Response('Forbidden path', { status: 403 });
+        }
+        const ext = path.extname(realPath).toLowerCase();
+        if (!MEDIA_EXTENSIONS.has(ext)) {
+          return new Response('Forbidden file type', { status: 403 });
+        }
+        if (!isAuthorizedMediaPath(realPath)) {
+          return new Response('Forbidden path', { status: 403 });
+        }
+        let stat;
+        try {
+          stat = await fs.promises.stat(realPath);
+        } catch {
+          return new Response('Not found', { status: 404 });
+        }
+        if (!stat.isFile()) {
+          return new Response('Forbidden path', { status: 403 });
+        }
+        return net.fetch(pathToFileURL(realPath).href, { bypassCustomProtocolHandlers: true });
+      } catch {
+        return new Response('Bad request', { status: 400 });
+      }
+    });
+
+    // In packaged / production builds, confine raw file:// fetches strictly to Folio's own dist/ bundle
+    // so untrusted Markdown (<img src="file://..."> or CSS url(file://...)) cannot bypass folio-file:// scoping or leak SMB.
+    if (!isDev) {
+      const realDistDir = fs.existsSync(APP_DIST_DIR)
+        ? fs.realpathSync(APP_DIST_DIR)
+        : APP_DIST_DIR;
+      session.defaultSession.protocol.handle('file', async (request) => {
+        try {
+          if (!isAllowedExportUrl(request.url)) {
+            return new Response('Forbidden', { status: 403 });
+          }
+          const rawPath = fileURLToPath(request.url);
+          if (!rawPath || isUncPath(rawPath) || !path.isAbsolute(rawPath)) {
+            return new Response('Forbidden', { status: 403 });
+          }
+          let realPath;
+          try {
+            realPath = await fs.promises.realpath(rawPath);
+          } catch {
+            return new Response('Not found', { status: 404 });
+          }
+          if (!resolveContainedPath(realDistDir, realPath, { allowSelf: false })) {
+            return new Response('Forbidden', { status: 403 });
+          }
+          return net.fetch(pathToFileURL(realPath).href, { bypassCustomProtocolHandlers: true });
+        } catch {
+          return new Response('Forbidden', { status: 403 });
+        }
+      });
+    }
+
+    createWindow();
+
+    try {
+      globalShortcut.register('Alt+Shift+P', () => {
+        togglePinWindowVisibility();
+      });
+    } catch {
+      // ignore if global shortcut cannot be registered on system
+    }
+
+    app.on('activate', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        createWindow();
+      }
+    });
+  });
+}
+
+const gotSingleLock = app.requestSingleInstanceLock();
+if (!gotSingleLock) {
+  app.quit();
+} else {
+  bootstrapPrimaryInstance();
+}

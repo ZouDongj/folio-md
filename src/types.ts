@@ -398,6 +398,7 @@ export interface FolioAPI {
 
   // Desktop Excerpt (Pin Board)
   pinGetState?: () => Promise<PinBoardState>;
+  pinGetAppearance?: () => Promise<PinAppearance>;
   pinAddExcerpt?: (excerpt: Omit<PinnedExcerpt, 'id' | 'createdAt'>) => Promise<PinBoardState>;
   pinRemoveExcerpt?: (id: string) => Promise<PinBoardState>;
   pinClearExcerpts?: () => Promise<PinBoardState>;

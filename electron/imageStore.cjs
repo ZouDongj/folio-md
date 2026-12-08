@@ -8,31 +8,12 @@
 
 const fs = require('fs');
 const path = require('path');
+const { IMAGE_UPLOAD_EXTENSIONS, MIME_TO_IMAGE_EXT } = require('./mediaTypes.cjs');
 
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024; // 25 MB
 
-const ALLOWED_IMAGE_EXTS = new Set([
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.gif',
-  '.webp',
-  '.bmp',
-  '.avif',
-  '.svg',
-]);
-
-const MIME_TO_EXT = {
-  'image/png': '.png',
-  'image/jpeg': '.jpg',
-  'image/jpg': '.jpg',
-  'image/gif': '.gif',
-  'image/webp': '.webp',
-  'image/bmp': '.bmp',
-  'image/x-ms-bmp': '.bmp',
-  'image/avif': '.avif',
-  'image/svg+xml': '.svg',
-};
+const ALLOWED_IMAGE_EXTS = IMAGE_UPLOAD_EXTENSIONS;
+const MIME_TO_EXT = MIME_TO_IMAGE_EXT;
 
 const WINDOWS_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 const GENERIC_CLIPBOARD_NAME_RE = /^(?:image|blob|paste|pasted(?:[-_\s]?image)?|screenshot)$/i;
@@ -59,7 +40,7 @@ function sanitizePathSegment(raw, fallback = 'image') {
 }
 
 function sniffImageExt(buf) {
-  if (!Buffer.isBuffer(buf) || buf.length < 4) return '.png';
+  if (!Buffer.isBuffer(buf) || buf.length < 4) return null;
   if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return '.png';
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return '.jpg';
   if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return '.gif';
@@ -77,7 +58,18 @@ function sniffImageExt(buf) {
     return '.webp';
   }
   if (buf[0] === 0x42 && buf[1] === 0x4d) return '.bmp';
-  return '.png';
+  if (
+    buf.length >= 12 &&
+    buf.subarray(4, 8).toString('ascii') === 'ftyp' &&
+    ['avif', 'avis', 'mif1'].includes(buf.subarray(8, 12).toString('ascii'))
+  ) {
+    return '.avif';
+  }
+  const head = buf.subarray(0, Math.min(buf.length, 256)).toString('utf8').trimStart();
+  if (/^(?:<\?xml[\s\S]*?)?<svg[\s>]/i.test(head)) {
+    return '.svg';
+  }
+  return null;
 }
 
 function formatTimestamp(now = new Date()) {
@@ -226,6 +218,9 @@ function saveImageAsset(payload) {
     }
 
     const ext = resolveExtension(fileName, mimeType, buf);
+    if (!ext) {
+      return { ok: false, error: `Unsupported image format: ${mimeType || fileName || 'unknown'}` };
+    }
     const rawNameStem =
       typeof fileName === 'string' && fileName.trim()
         ? path.basename(fileName.trim(), path.extname(fileName.trim())).trim()

@@ -1,27 +1,58 @@
+'use strict';
+
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const FOLIO_REPOSITORY = 'amber616314-byte/folio-md';
+const DEFAULT_FOLIO_REPOSITORY = 'ZouDongj/folio-md';
 const STABLE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const SEMVER_PARTS = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 const UPDATE_CHECK_TIMEOUT_MS = 10000;
 const DOWNLOAD_IDLE_TIMEOUT_MS = 45000;
 const DOWNLOAD_MAX_RETRIES = 3;
-const ALLOWED_DOWNLOAD_HOSTS = new Set([
-  'github.com',
+const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const ALLOWED_CDN_DOWNLOAD_HOSTS = new Set([
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
 ]);
 
-function extractReleaseTagFromUrl(rawUrl) {
+/**
+ * Compares two SemVer strings numerically, ensuring a stable release (e.g. 1.4.1)
+ * always ranks strictly newer than its prerelease (e.g. 1.4.1-rc.1).
+ */
+function compareVersions(a, b) {
+  const ma = String(a || '').replace(/^v/, '').match(SEMVER_PARTS);
+  const mb = String(b || '').replace(/^v/, '').match(SEMVER_PARTS);
+  if (!ma || !mb) {
+    return String(a || '').localeCompare(String(b || ''), 'en', { numeric: true });
+  }
+  for (let i = 1; i <= 3; i++) {
+    const diff = Number(ma[i]) - Number(mb[i]);
+    if (diff !== 0) return diff;
+  }
+  const preA = ma[4] || '';
+  const preB = mb[4] || '';
+  if (!preA && !preB) return 0;
+  if (!preA) return 1;
+  if (!preB) return -1;
+  return preA.localeCompare(preB, 'en', { numeric: true });
+}
+
+function resolvePlatformAssetName(version, platform, arch) {
+  return platform === 'darwin'
+    ? `Folio-${version}-${arch}.dmg`
+    : `Folio-Setup-${version}.exe`;
+}
+
+function extractReleaseTagFromUrl(rawUrl, repository = DEFAULT_FOLIO_REPOSITORY) {
   if (typeof rawUrl !== 'string' || !rawUrl) return null;
   try {
     const parsed = new URL(rawUrl, 'https://github.com');
     if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') {
       return null;
     }
-    const prefix = `/${FOLIO_REPOSITORY}/releases/tag/`;
+    const prefix = `/${repository}/releases/tag/`;
     if (!parsed.pathname.toLowerCase().startsWith(prefix.toLowerCase())) {
       return null;
     }
@@ -32,14 +63,50 @@ function extractReleaseTagFromUrl(rawUrl) {
   }
 }
 
+function isAllowedDownloadUrl(rawUrl, repository = DEFAULT_FOLIO_REPOSITORY) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (ALLOWED_CDN_DOWNLOAD_HOSTS.has(host)) {
+      return true;
+    }
+    if (host === 'github.com') {
+      const expectedPrefix = `/${repository}/releases/download/`;
+      return parsed.pathname.toLowerCase().startsWith(expectedPrefix.toLowerCase());
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isWindowsInstalledBuild({
+  platform = process.platform,
+  execPath = process.execPath,
+  env = process.env,
+  existsSync = fs.existsSync,
+} = {}) {
+  if (platform !== 'win32') return false;
+  if (env && env.PORTABLE_EXECUTABLE_FILE) return false;
+  if (typeof execPath !== 'string' || !execPath) return false;
+  try {
+    const uninstallerPath = path.join(path.dirname(execPath), 'Uninstall Folio.exe');
+    return Boolean(existsSync(uninstallerPath));
+  } catch {
+    return false;
+  }
+}
+
 async function checkForUpdateViaWebRedirect(
   fetchRelease,
   currentVersion,
-  { platform, arch, execPath, env, existsSync }
+  { platform, arch, execPath, env, existsSync, repository = DEFAULT_FOLIO_REPOSITORY }
 ) {
   try {
     const latestRes = await fetchRelease(
-      `https://github.com/${FOLIO_REPOSITORY}/releases/latest`,
+      `https://github.com/${repository}/releases/latest`,
       {
         method: 'GET',
         headers: {
@@ -65,21 +132,19 @@ async function checkForUpdateViaWebRedirect(
       }
     }
     if (!tag) {
-      tag = extractReleaseTagFromUrl(locationOrUrl);
+      tag = extractReleaseTagFromUrl(locationOrUrl, repository);
     }
     if (!tag) {
       return latestRes?.ok ? null : undefined;
     }
 
     const version = tag.replace(/^v/, '');
-    if (!STABLE_VERSION.test(version) || version.localeCompare(currentVersion, 'en', { numeric: true }) <= 0) {
+    if (!STABLE_VERSION.test(version) || compareVersions(version, currentVersion) <= 0) {
       return null;
     }
 
-    const assetName = platform === 'darwin'
-      ? `Folio-${version}-${arch}.dmg`
-      : `Folio-Setup-${version}.exe`;
-    const downloadUrl = `https://github.com/${FOLIO_REPOSITORY}/releases/download/${tag}/${assetName}`;
+    const assetName = resolvePlatformAssetName(version, platform, arch);
+    const downloadUrl = `https://github.com/${repository}/releases/download/${tag}/${assetName}`;
 
     const headRes = await fetchRelease(downloadUrl, {
       method: 'HEAD',
@@ -94,19 +159,23 @@ async function checkForUpdateViaWebRedirect(
     if (!headRes?.ok) {
       return undefined;
     }
-    if (headRes.url && !isAllowedDownloadUrl(headRes.url)) {
+    if (headRes.url && !isAllowedDownloadUrl(headRes.url, repository)) {
       return null;
     }
 
     const contentLengthHeader = headRes.headers?.get?.('content-length');
     const assetSize = contentLengthHeader ? Number(contentLengthHeader) : 0;
-    if (contentLengthHeader !== null && contentLengthHeader !== undefined && (!Number.isFinite(assetSize) || assetSize <= 0)) {
+    if (
+      contentLengthHeader !== null &&
+      contentLengthHeader !== undefined &&
+      (!Number.isFinite(assetSize) || assetSize <= 0)
+    ) {
       return null;
     }
 
     return {
       version,
-      releaseUrl: `https://github.com/${FOLIO_REPOSITORY}/releases/tag/${tag}`,
+      releaseUrl: `https://github.com/${repository}/releases/tag/${tag}`,
       assetName,
       downloadUrl,
       ...(assetSize > 0 ? { assetSize } : {}),
@@ -117,43 +186,23 @@ async function checkForUpdateViaWebRedirect(
   }
 }
 
-function isAllowedDownloadUrl(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl) return false;
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.protocol === 'https:' && ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname.toLowerCase());
-  } catch {
-    return false;
-  }
-}
-
-function isWindowsInstalledBuild({
-  platform = process.platform,
-  execPath = process.execPath,
-  env = process.env,
-  existsSync = fs.existsSync,
-} = {}) {
-  if (platform !== 'win32') return false;
-  if (env && env.PORTABLE_EXECUTABLE_FILE) return false;
-  if (typeof execPath !== 'string' || !execPath) return false;
-  try {
-    const uninstallerPath = path.join(path.dirname(execPath), 'Uninstall Folio.exe');
-    return Boolean(existsSync(uninstallerPath));
-  } catch {
-    return false;
-  }
-}
-
 async function checkForUpdate(
   fetchRelease,
   currentVersion,
-  { platform = process.platform, arch = process.arch, execPath = process.execPath, env = process.env, existsSync = fs.existsSync } = process
+  {
+    platform = process.platform,
+    arch = process.arch,
+    execPath = process.execPath,
+    env = process.env,
+    existsSync = fs.existsSync,
+    repository = DEFAULT_FOLIO_REPOSITORY,
+  } = process
 ) {
   if (!['win32', 'darwin'].includes(platform)) return null;
 
   try {
     const response = await fetchRelease(
-      `https://api.github.com/repos/${FOLIO_REPOSITORY}/releases/latest`,
+      `https://api.github.com/repos/${repository}/releases/latest`,
       {
         headers: {
           Accept: 'application/vnd.github+json',
@@ -171,6 +220,7 @@ async function checkForUpdate(
         execPath,
         env,
         existsSync,
+        repository,
       });
     }
 
@@ -179,13 +229,11 @@ async function checkForUpdate(
 
     const tag = release.tag_name;
     const version = tag.replace(/^v/, '');
-    if (!STABLE_VERSION.test(version) || version.localeCompare(currentVersion, 'en', { numeric: true }) <= 0) {
+    if (!STABLE_VERSION.test(version) || compareVersions(version, currentVersion) <= 0) {
       return null;
     }
 
-    const assetName = platform === 'darwin'
-      ? `Folio-${version}-${arch}.dmg`
-      : `Folio-Setup-${version}.exe`;
+    const assetName = resolvePlatformAssetName(version, platform, arch);
     const assets = Array.isArray(release.assets) ? release.assets : [];
     const matchedAsset = assets.find(
       (asset) => asset?.name === assetName && asset.state === 'uploaded' && asset.size > 0
@@ -196,10 +244,10 @@ async function checkForUpdate(
 
     const baseInfo = {
       version,
-      releaseUrl: `https://github.com/${FOLIO_REPOSITORY}/releases/tag/${tag}`,
+      releaseUrl: `https://github.com/${repository}/releases/tag/${tag}`,
     };
 
-    if (isAllowedDownloadUrl(matchedAsset.browser_download_url)) {
+    if (isAllowedDownloadUrl(matchedAsset.browser_download_url, repository)) {
       return {
         ...baseInfo,
         assetName: matchedAsset.name,
@@ -218,7 +266,24 @@ async function checkForUpdate(
       execPath,
       env,
       existsSync,
+      repository,
     });
+  }
+}
+
+async function renameWithRetry(srcPath, destPath, maxRetries = 5, retryDelayMs = 60) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.promises.rename(srcPath, destPath);
+      return;
+    } catch (err) {
+      const code = err && typeof err.code === 'string' ? err.code : '';
+      if (attempt < maxRetries && RETRYABLE_RENAME_CODES.has(code)) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
   }
 }
 
@@ -230,9 +295,15 @@ async function checkForUpdate(
 async function downloadUpdateAsset(
   fetchFn,
   updateInfo,
-  { tempDir, onProgress, idleTimeoutMs = DOWNLOAD_IDLE_TIMEOUT_MS, maxRetries = DOWNLOAD_MAX_RETRIES } = {}
+  {
+    tempDir,
+    onProgress,
+    idleTimeoutMs = DOWNLOAD_IDLE_TIMEOUT_MS,
+    maxRetries = DOWNLOAD_MAX_RETRIES,
+    repository = DEFAULT_FOLIO_REPOSITORY,
+  } = {}
 ) {
-  if (!updateInfo || !isAllowedDownloadUrl(updateInfo.downloadUrl) || !updateInfo.assetName) {
+  if (!updateInfo || !isAllowedDownloadUrl(updateInfo.downloadUrl, repository) || !updateInfo.assetName) {
     return { ok: false, error: 'Invalid update download metadata' };
   }
 
@@ -261,6 +332,15 @@ async function downloadUpdateAsset(
   let downloaded = 0;
   let hash = crypto.createHash('sha256');
   let lastEmitAt = 0;
+
+  const resetDownloadBuffer = async () => {
+    if (handle) {
+      await handle.close().catch(() => {});
+    }
+    handle = await fs.promises.open(partPath, 'w');
+    downloaded = 0;
+    hash = crypto.createHash('sha256');
+  };
 
   try {
     emitProgress({
@@ -298,23 +378,30 @@ async function downloadUpdateAsset(
           signal: controller.signal,
         });
 
+        // If a Range resume fails with 416 (Range Not Satisfiable), restart cleanly from byte 0
+        if (response.status === 416 && downloaded > 0) {
+          await resetDownloadBuffer();
+          throw new Error('HTTP 416 Range reset');
+        }
+
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}`);
         }
-        if (response.url && !isAllowedDownloadUrl(response.url)) {
+        if (response.url && !isAllowedDownloadUrl(response.url, repository)) {
           throw new Error('Unexpected redirect host');
         }
 
-        // If we requested a byte range, only append when server honors exact start offset with 206
+        // If we requested a byte range, only append when server explicitly honors exact start offset with 206 + Content-Range
         const contentRange = response.headers?.get?.('content-range');
         const rangeMatches =
           response.status === 206 &&
-          (typeof contentRange !== 'string' || contentRange.startsWith(`bytes ${downloaded}-`));
+          typeof contentRange === 'string' &&
+          contentRange.startsWith(`bytes ${downloaded}-`);
         if (downloaded > 0 && !rangeMatches) {
-          await handle.close();
-          handle = await fs.promises.open(partPath, 'w');
-          downloaded = 0;
-          hash = crypto.createHash('sha256');
+          await resetDownloadBuffer();
+          if (response.status === 206) {
+            throw new Error('HTTP 206 Content-Range mismatch');
+          }
         }
 
         if (response.status === 206 && typeof contentRange === 'string') {
@@ -400,7 +487,7 @@ async function downloadUpdateAsset(
       }
     }
 
-    await fs.promises.rename(partPath, finalPath);
+    await renameWithRetry(partPath, finalPath);
 
     emitProgress({
       phase: 'ready',
@@ -427,6 +514,8 @@ async function downloadUpdateAsset(
 }
 
 module.exports = {
+  DEFAULT_FOLIO_REPOSITORY,
+  compareVersions,
   checkForUpdate,
   downloadUpdateAsset,
   isAllowedDownloadUrl,

@@ -4,11 +4,11 @@
   "version": "1.4.1",
   "description": "Local-first, paper-inspired desktop Markdown reader & editor",
   "license": "MIT",
-  "author": "amber616314-byte",
-  "homepage": "https://github.com/amber616314-byte/folio-md",
+  "author": "ZouDongj (fork of amber616314-byte/folio-md)",
+  "homepage": "https://github.com/ZouDongj/folio-md",
   "repository": {
     "type": "git",
-    "url": "https://github.com/amber616314-byte/folio-md.git"
+    "url": "https://github.com/ZouDongj/folio-md.git"
   },
   "main": "electron/main.cjs",
   "type": "commonjs",
@@ -18,7 +18,9 @@
     "build:web": "vite build",
     "typecheck": "tsc --noEmit",
     "test:theme-schema": "node --test scripts/test-theme-schema.cjs",
-    "test": "npm run test:theme-schema && npm run typecheck && npm run build:web && node scripts/test-regression.mjs",
+    "test:unit": "node --test \"scripts/unit/*.test.mjs\"",
+    "test": "npm run test:theme-schema && npm run test:unit && npm run typecheck && npm run build:web && node scripts/test-regression.mjs",
+    "verify": "npm test",
     "start": "npm run build:web && electron .",
     "pack:win": "npm run build:web && electron-builder --win dir",
     "dist:win": "npm run build:web && electron-builder --win portable zip",

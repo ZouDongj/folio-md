@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('folioAPI', {
 
   // Desktop Excerpt (Pin Board)
   pinGetState: () => ipcRenderer.invoke('pin:get-state'),
+  pinGetAppearance: () => ipcRenderer.invoke('pin:get-appearance'),
   pinAddExcerpt: (excerpt) => ipcRenderer.invoke('pin:add-excerpt', excerpt),
   pinRemoveExcerpt: (id) => ipcRenderer.invoke('pin:remove-excerpt', id),
   pinClearExcerpts: () => ipcRenderer.invoke('pin:clear-excerpts'),

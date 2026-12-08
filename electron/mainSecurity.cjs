@@ -1,0 +1,223 @@
+'use strict';
+
+/**
+ * Pure main-process security & path-routing policy helpers extracted from electron/main.cjs
+ * so every authorization, navigation, CLI parsing, and filename rule is directly unit-testable.
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { fileURLToPath } = require('url');
+const { isUncPath, resolveContainedPath } = require('./mediaTypes.cjs');
+
+const CLI_VALUE_FLAGS = new Set([
+  '--user-data-dir',
+  '--remote-debugging-port',
+  '--remote-debugging-address',
+  '--inspect',
+  '--inspect-brk',
+  '--proxy-server',
+  '--lang',
+  '--log-file',
+  '--crash-dumps-dir',
+]);
+
+function normalizeComparablePath(p, platform = process.platform) {
+  const resolved = path.resolve(p);
+  return platform === 'win32' || platform === 'darwin' ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * Tracks authorized local media roots (opened workspaces, opened document directories,
+ * and installed theme directories), recording both lexical and realpath roots so symlinked
+ * workspaces work while symlink escapes out of authorized roots are blocked.
+ */
+function createMediaAuthorizer({
+  platform = process.platform,
+  homedir = () => os.homedir(),
+  tmpdir = () => os.tmpdir(),
+  realpathSync = fs.realpathSync,
+} = {}) {
+  const roots = new Set();
+
+  function isBroadSystemDir(dirPath) {
+    const resolved = path.resolve(dirPath);
+    const parent = path.dirname(resolved);
+    if (parent === resolved) return true; // filesystem root (e.g. C:\ or /)
+    const cmp = normalizeComparablePath(resolved, platform);
+    const home = normalizeComparablePath(homedir(), platform);
+    const homeParent = normalizeComparablePath(path.dirname(homedir()), platform);
+    const tmp = normalizeComparablePath(tmpdir(), platform);
+    return cmp === home || cmp === homeParent || cmp === tmp;
+  }
+
+  function authorizeRoot(dirPath) {
+    if (typeof dirPath !== 'string' || !dirPath.trim() || isUncPath(dirPath)) return;
+    try {
+      const resolved = path.resolve(dirPath);
+      if (isUncPath(resolved)) return;
+      roots.add(resolved);
+      try {
+        const real = realpathSync(resolved);
+        if (real && !isUncPath(real)) roots.add(real);
+      } catch {
+        // Directory may not exist on disk yet
+      }
+    } catch {
+      // ignore invalid paths
+    }
+  }
+
+  function authorizeDocumentDir(filePath) {
+    if (typeof filePath !== 'string' || !filePath.trim() || isUncPath(filePath)) return;
+    const resolvedFile = path.resolve(filePath);
+    if (isUncPath(resolvedFile)) return;
+    const docDir = path.dirname(resolvedFile);
+    authorizeRoot(docDir);
+    // Allow one parent level for repo layouts like docs/guide.md -> ../images/fig.png,
+    // while never widening out to home/temp/filesystem roots (e.g. Downloads -> user home).
+    const parentDir = path.dirname(docDir);
+    if (!isBroadSystemDir(parentDir)) {
+      authorizeRoot(parentDir);
+    }
+  }
+
+  function isAuthorizedPath(candidatePath) {
+    if (typeof candidatePath !== 'string' || !candidatePath.trim()) return false;
+    if (isUncPath(candidatePath) || !path.isAbsolute(candidatePath)) return false;
+    const normalized = path.resolve(candidatePath);
+    if (isUncPath(normalized)) return false;
+    for (const root of roots) {
+      if (resolveContainedPath(root, normalized, { allowSelf: false })) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  return {
+    roots,
+    isBroadSystemDir,
+    authorizeRoot,
+    authorizeDocumentDir,
+    isAuthorizedPath,
+  };
+}
+
+function isAllowedAppNavigationUrl(
+  rawUrl,
+  {
+    isDev = false,
+    devServerOrigin = 'http://localhost:5173',
+    appIndexPath,
+    platform = process.platform,
+  } = {}
+) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (isDev) {
+      return parsed.origin === devServerOrigin;
+    }
+    if (parsed.protocol !== 'file:') return false;
+    const targetFile = path.resolve(fileURLToPath(parsed));
+    return (
+      normalizeComparablePath(targetFile, platform) ===
+      normalizeComparablePath(appIndexPath, platform)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function extractPathFromArgv(
+  argv,
+  cwd = process.cwd(),
+  {
+    isPackaged = false,
+    mdExtensions = new Set(['.md', '.markdown', '.mdown', '.mkd', '.mdx', '.txt']),
+    isThemePackagePath = () => false,
+    existsSync = fs.existsSync,
+    statSync = fs.statSync,
+  } = {}
+) {
+  const args = isPackaged ? argv.slice(1) : argv.slice(2);
+  const baseDir = typeof cwd === 'string' && cwd.trim() ? cwd : process.cwd();
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg) continue;
+    if (arg.startsWith('-')) {
+      const flagName = arg.split('=')[0].toLowerCase();
+      if (!arg.includes('=') && CLI_VALUE_FLAGS.has(flagName)) {
+        i += 1;
+      }
+      continue;
+    }
+    if (isUncPath(arg)) continue;
+    try {
+      const resolved = path.resolve(baseDir, arg);
+      if (isUncPath(resolved)) continue;
+      if (existsSync(resolved)) {
+        const stat = statSync(resolved);
+        if (stat.isDirectory()) return resolved;
+        if (
+          stat.isFile() &&
+          (mdExtensions.has(path.extname(resolved).toLowerCase()) || isThemePackagePath(resolved))
+        ) {
+          return resolved;
+        }
+      }
+    } catch {
+      // ignore invalid paths
+    }
+  }
+  return null;
+}
+
+function validateCreateFileInFolder(folderPath, fileName) {
+  if (typeof folderPath !== 'string' || !folderPath.trim() || isUncPath(folderPath)) {
+    return { ok: false, reason: 'invalid' };
+  }
+  const trimmed = typeof fileName === 'string' ? fileName.trim() : '';
+  if (
+    !trimmed ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    trimmed.includes('\0') ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    trimmed.includes(':')
+  ) {
+    return { ok: false, reason: 'invalid' };
+  }
+  const cleanName = /\.md$/i.test(trimmed) ? trimmed : `${trimmed}.md`;
+  const targetPath = resolveContainedPath(folderPath, cleanName);
+  if (!targetPath || path.dirname(targetPath) !== path.resolve(folderPath)) {
+    return { ok: false, reason: 'invalid' };
+  }
+  return { ok: true, cleanName, targetPath };
+}
+
+function shouldIgnoreFolderWatchEvent(changedName, ignoredDirs) {
+  if (!changedName || typeof changedName !== 'string') return false;
+  const normalized = changedName.replace(/\\/g, '/');
+  if (normalized.includes('.folio-tmp-')) return true;
+  const segments = normalized.split('/').filter(Boolean);
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (ignoredDirs && ignoredDirs.has(seg)) return true;
+    if (i < segments.length - 1 && seg.startsWith('.')) return true;
+  }
+  return false;
+}
+
+module.exports = {
+  CLI_VALUE_FLAGS,
+  normalizeComparablePath,
+  createMediaAuthorizer,
+  isAllowedAppNavigationUrl,
+  extractPathFromArgv,
+  validateCreateFileInFolder,
+  shouldIgnoreFolderWatchEvent,
+};

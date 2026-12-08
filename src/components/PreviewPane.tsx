@@ -850,24 +850,26 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       return;
     }
 
-    // 4. Links
+    // 4. Links — always prevent default browser navigation inside the Electron window
     const anchor = target.closest<HTMLAnchorElement>('a[href]');
     if (anchor) {
+      e.preventDefault();
       const href = anchor.getAttribute('href') || '';
       if (href.startsWith('#')) {
-        e.preventDefault();
-        const targetId = decodeURIComponent(href.slice(1));
-        const dest = articleRef.current?.querySelector(`[id="${CSS.escape(targetId)}"]`);
-        dest?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        try {
+          const targetId = decodeURIComponent(href.slice(1));
+          const dest = articleRef.current?.querySelector(`[id="${CSS.escape(targetId)}"]`);
+          dest?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } catch {
+          // Ignore malformed percent-encoding in hash anchors
+        }
       } else if (/^(https?:|mailto:)/i.test(href)) {
-        e.preventDefault();
         if (window.folioAPI) {
           window.folioAPI.openExternal(href);
         } else {
           window.open(href, '_blank', 'noopener');
         }
       } else if (dirPath && onOpenRelativeLink && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href)) {
-        e.preventDefault();
         const hashIdx = href.indexOf('#');
         const pathPart = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
         const hashPart = hashIdx >= 0 ? href.slice(hashIdx + 1) : undefined;

@@ -434,6 +434,80 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
 
 const mdEngine = createMarkdownEngine();
 
+const RENDER_FORBID_TAGS = [
+  'style',
+  'form',
+  'script',
+  'iframe',
+  'object',
+  'embed',
+  'base',
+  'meta',
+  'link',
+  'textarea',
+  'select',
+];
+
+const RENDER_SANITIZE_CONFIG = {
+  ADD_TAGS: [
+    'math',
+    'semantics',
+    'mrow',
+    'mi',
+    'mo',
+    'mn',
+    'msup',
+    'msub',
+    'msubsup',
+    'mfrac',
+    'msqrt',
+    'mroot',
+    'mtable',
+    'mtr',
+    'mtd',
+    'mtext',
+    'mspace',
+    'annotation',
+    'input',
+  ],
+  ADD_ATTR: [
+    'target',
+    'data-copy-b64',
+    'data-mermaid-b64',
+    'data-task-line',
+    'data-source-line',
+    'data-pin-kind',
+    'checked',
+    'type',
+    'disabled',
+    'aria-hidden',
+    'xmlns',
+    'encoding',
+    'style',
+    'id',
+  ],
+  FORBID_TAGS: RENDER_FORBID_TAGS,
+  ALLOWED_URI_REGEXP: SAFE_URI_REGEXP,
+};
+
+/**
+ * Sanitizes rendered Markdown / pinned excerpt HTML while forbidding UI-hijacking tags
+ * (<style>, <form>, <script>, etc.) and restricting <input> strictly to checkbox elements.
+ */
+export function sanitizeRenderedHtml(content: string | DocumentFragment): string {
+  const sanitized = DOMPurify.sanitize(content, RENDER_SANITIZE_CONFIG);
+  if (!/<input\b/i.test(sanitized)) return sanitized;
+
+  const tpl = document.createElement('template');
+  tpl.innerHTML = sanitized;
+  for (const input of Array.from(tpl.content.querySelectorAll('input'))) {
+    if ((input.getAttribute('type') || '').toLowerCase() !== 'checkbox') {
+      input.remove();
+    }
+  }
+  return tpl.innerHTML;
+}
+
 export function renderMarkdown(
   source: string,
   dirPath: string | null = null,
@@ -456,46 +530,7 @@ export function renderMarkdown(
     content = template.content;
   }
 
-  const sanitized = DOMPurify.sanitize(content, {
-    ADD_TAGS: [
-      'math',
-      'semantics',
-      'mrow',
-      'mi',
-      'mo',
-      'mn',
-      'msup',
-      'msub',
-      'msubsup',
-      'mfrac',
-      'msqrt',
-      'mroot',
-      'mtable',
-      'mtr',
-      'mtd',
-      'mtext',
-      'mspace',
-      'annotation',
-      'input',
-    ],
-    ADD_ATTR: [
-      'target',
-      'data-copy-b64',
-      'data-mermaid-b64',
-      'data-task-line',
-      'data-source-line',
-      'data-pin-kind',
-      'checked',
-      'type',
-      'disabled',
-      'aria-hidden',
-      'xmlns',
-      'encoding',
-      'style',
-      'id',
-    ],
-    ALLOWED_URI_REGEXP: SAFE_URI_REGEXP,
-  });
+  const sanitized = sanitizeRenderedHtml(content);
 
   // Compute word / char count (CJK + Latin words)
   const plainText = source

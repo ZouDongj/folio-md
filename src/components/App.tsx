@@ -1147,9 +1147,13 @@ export const App: React.FC = () => {
         pushToast(msg.toasts.saveAsTargetDirty(destination.title), true);
         return false;
       }
+      const writeHasBom =
+        !targetTab.sourceEncoding || targetTab.sourceEncoding === 'utf-8'
+          ? Boolean(targetTab.hasBom)
+          : false;
       const written = await window.folioAPI.writeFile(res.filePath, targetTab.content, {
         lineEnding: targetTab.lineEnding,
-        hasBom: targetTab.hasBom,
+        hasBom: writeHasBom,
       });
       if (!written.ok) {
         pushToast(written.error || msg.toasts.saveFailed, true);
@@ -1169,7 +1173,7 @@ export const App: React.FC = () => {
             mtimeMs: written.mtimeMs,
             sourceEncoding: 'utf-8',
             lineEnding: targetTab.lineEnding,
-            hasBom: targetTab.hasBom,
+            hasBom: writeHasBom,
             ...(observedOwnWrite && {
               externalConflict: null,
               externalConflictMtimeMs: null,
@@ -1190,6 +1194,7 @@ export const App: React.FC = () => {
                   savedContent: targetTab.content,
                   mtimeMs: written.mtimeMs,
                   sourceEncoding: 'utf-8',
+                  hasBom: writeHasBom,
                   encodingBannerDismissed: false,
                   isWelcome: false,
                   externalConflict: null,
@@ -1252,10 +1257,18 @@ export const App: React.FC = () => {
         confirmedDiskEncoding = snapshot.externalConflictEncoding ?? undefined;
       }
 
-      const writePayload = () =>
-        window.folioAPI!.writeFile(snapshot.filePath!, snapshot.content, {
+      let lastWrittenHasBom = false;
+      const writePayload = () => {
+        const effectiveEncoding =
+          encodingConfirmed || (snapshot.sourceEncoding && snapshot.sourceEncoding !== 'utf-8')
+            ? 'utf-8'
+            : snapshot.sourceEncoding;
+        const preserveUtf8Bom =
+          !encodingConfirmed && (!effectiveEncoding || effectiveEncoding === 'utf-8') && Boolean(snapshot.hasBom);
+        lastWrittenHasBom = preserveUtf8Bom;
+        return window.folioAPI!.writeFile(snapshot.filePath!, snapshot.content, {
           lineEnding: snapshot.lineEnding || '\n',
-          hasBom: Boolean(snapshot.hasBom),
+          hasBom: preserveUtf8Bom,
           expectedMtimeMs: snapshot.mtimeMs,
           expectedSavedContent: snapshot.savedContent,
           expectedEncoding: encodingConfirmed ? undefined : snapshot.sourceEncoding,
@@ -1264,6 +1277,7 @@ export const App: React.FC = () => {
           confirmedDiskEncoding,
           force: forceWrite,
         });
+      };
 
       let res = await writePayload();
 
@@ -1341,6 +1355,7 @@ export const App: React.FC = () => {
                 savedContent: snapshot.content,
                 mtimeMs: res.mtimeMs,
                 sourceEncoding: 'utf-8',
+                hasBom: lastWrittenHasBom,
                 encodingBannerDismissed: false,
                 externalConflict: null,
                 externalConflictMtimeMs: null,

@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { resolveContainedPath } = require('./mediaTypes.cjs');
 
 const RESERVED_THEME_IDS = new Set(['claude-light', 'claude-dark', 'sepia', 'midnight']);
 const ALLOWED_MODES = new Set(['light', 'dark']);
@@ -33,11 +34,14 @@ const ALLOWED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.
 const ALLOWED_VIDEO_EXTS = new Set(['.mp4', '.webm']);
 const ALLOWED_ZIP_EXTS = new Set([
   '.json',
+  '.folio-theme',
   '.txt',
   '.md',
   ...ALLOWED_IMAGE_EXTS,
   ...ALLOWED_VIDEO_EXTS,
 ]);
+
+const UNSAFE_SVG_CONTENT_RE = /<script\b|on\w+\s*=|javascript:/i;
 
 const MAX_ZIP_ENTRIES = 64;
 const MAX_ZIP_TOTAL_BYTES = 25 * 1024 * 1024;
@@ -88,7 +92,7 @@ function isSafeInlineImageDataUri(val) {
     try {
       const b64 = val.slice(val.indexOf(',') + 1);
       const decoded = Buffer.from(b64, 'base64').toString('utf8');
-      if (/<script\b|on\w+\s*=|javascript:/i.test(decoded)) return false;
+      if (UNSAFE_SVG_CONTENT_RE.test(decoded)) return false;
     } catch {
       return false;
     }
@@ -274,6 +278,7 @@ function extractZipBuffer(zipBuf) {
 
   const rawFiles = [];
   let totalUncompressed = 0;
+  let actualTotalUncompressed = 0;
   let ptr = cdOffset;
 
   for (let i = 0; i < entryCount; i++) {
@@ -329,16 +334,44 @@ function extractZipBuffer(zipBuf) {
     const compressedSlice = zipBuf.subarray(dataStart, dataEnd);
     let data;
     if (method === 0) {
+      if (compressedSlice.length > MAX_SINGLE_FILE_BYTES) {
+        throw new Error(`Theme file exceeds 20 MB limit: ${normalizedName}`);
+      }
       data = Buffer.from(compressedSlice);
     } else if (method === 8) {
-      data = zlib.inflateRawSync(compressedSlice, { maxOutputLength: MAX_SINGLE_FILE_BYTES });
+      const remainingBudget = MAX_ZIP_TOTAL_BYTES - actualTotalUncompressed;
+      if (remainingBudget <= 0) {
+        throw new Error('Theme ZIP exceeds 25 MB total uncompressed size limit');
+      }
+      const maxLen = Math.min(MAX_SINGLE_FILE_BYTES, remainingBudget);
+      try {
+        data = zlib.inflateRawSync(compressedSlice, { maxOutputLength: maxLen });
+      } catch (err) {
+        if (err && (err.code === 'ERR_BUFFER_TOO_LARGE' || err instanceof RangeError)) {
+          throw new Error(
+            remainingBudget < MAX_SINGLE_FILE_BYTES
+              ? 'Theme ZIP exceeds 25 MB total uncompressed size limit'
+              : `Theme file exceeds 20 MB limit: ${normalizedName}`
+          );
+        }
+        throw err;
+      }
     } else {
       throw new Error(`Unsupported ZIP compression method (${method}) for ${normalizedName}`);
     }
 
+    // Always verify actual inflated byte length (never trust Central Directory header sizes alone)
+    if (data.length > MAX_SINGLE_FILE_BYTES) {
+      throw new Error(`Theme file exceeds 20 MB limit: ${normalizedName}`);
+    }
+    actualTotalUncompressed += data.length;
+    if (actualTotalUncompressed > MAX_ZIP_TOTAL_BYTES) {
+      throw new Error('Theme ZIP exceeds 25 MB total uncompressed size limit');
+    }
+
     if (ext === '.svg') {
       const text = data.toString('utf8');
-      if (/<script\b|on\w+\s*=|javascript:/i.test(text)) {
+      if (UNSAFE_SVG_CONTENT_RE.test(text)) {
         throw new Error(`Unsafe SVG script content blocked in ${normalizedName}`);
       }
     }
@@ -383,9 +416,8 @@ function resolveInstalledThemeEntry(themeDir) {
       manifest.background.asset &&
       !manifest.background.asset.startsWith('data:')
     ) {
-      const candidate = path.resolve(themeDir, manifest.background.asset);
-      const rootResolved = path.resolve(themeDir);
-      if (candidate.startsWith(rootResolved + path.sep) && fs.existsSync(candidate)) {
+      const candidate = resolveContainedPath(themeDir, manifest.background.asset);
+      if (candidate && fs.existsSync(candidate)) {
         resolvedAssetPath = candidate;
       }
     }
@@ -478,10 +510,9 @@ function installThemeFromFile(sourcePath, themesRootDir) {
 
   const manifest = validated.manifest;
 
-  // If manifest declares a bundled relative asset, verify it exists inside the ZIP
+  // If manifest declares a bundled relative asset (image, video, or ambient backdrop), verify it exists in the ZIP
   if (
     manifest.background &&
-    (manifest.background.type === 'image' || manifest.background.type === 'video') &&
     manifest.background.asset &&
     !manifest.background.asset.startsWith('data:')
   ) {
@@ -494,12 +525,14 @@ function installThemeFromFile(sourcePath, themesRootDir) {
 
   const targetDir = path.join(themesRootDir, manifest.id);
   const stagingDir = path.join(themesRootDir, `.staging-${manifest.id}-${Date.now()}`);
+  const backupDir = path.join(themesRootDir, `.backup-${manifest.id}-${Date.now()}`);
+  let movedOldToBackup = false;
   try {
     fs.mkdirSync(stagingDir, { recursive: true });
     for (const file of extractedFiles) {
       if (file.relPath === 'theme.json' || file.relPath === 'meta.json') continue;
-      const dest = path.resolve(stagingDir, file.relPath);
-      if (!dest.startsWith(path.resolve(stagingDir) + path.sep)) {
+      const dest = resolveContainedPath(stagingDir, file.relPath);
+      if (!dest) {
         throw new Error(`Unsafe staging path: ${file.relPath}`);
       }
       fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -510,12 +543,22 @@ function installThemeFromFile(sourcePath, themesRootDir) {
     fs.writeFileSync(path.join(stagingDir, 'theme.json'), JSON.stringify(manifest, null, 2), 'utf8');
     fs.writeFileSync(path.join(stagingDir, 'meta.json'), JSON.stringify({ installedAt }, null, 2), 'utf8');
 
-    fs.rmSync(targetDir, { recursive: true, force: true });
+    if (fs.existsSync(targetDir)) {
+      fs.renameSync(targetDir, backupDir);
+      movedOldToBackup = true;
+    }
     fs.renameSync(stagingDir, targetDir);
 
     const installed = resolveInstalledThemeEntry(targetDir);
     if (!installed) {
-      return { ok: false, error: 'Installed theme verification failed' };
+      throw new Error('Installed theme verification failed');
+    }
+    if (movedOldToBackup) {
+      try {
+        fs.rmSync(backupDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of old theme backup
+      }
     }
     return {
       ok: true,
@@ -523,6 +566,14 @@ function installThemeFromFile(sourcePath, themesRootDir) {
       themes: listInstalledThemes(themesRootDir),
     };
   } catch (err) {
+    if (movedOldToBackup && fs.existsSync(backupDir)) {
+      try {
+        if (fs.existsSync(targetDir)) {
+          fs.rmSync(targetDir, { recursive: true, force: true });
+        }
+        fs.renameSync(backupDir, targetDir);
+      } catch {}
+    }
     try {
       fs.rmSync(stagingDir, { recursive: true, force: true });
     } catch {}
@@ -534,9 +585,8 @@ function removeInstalledTheme(themeId, themesRootDir) {
   if (typeof themeId !== 'string' || !/^[a-z0-9_-]{1,50}$/i.test(themeId)) {
     return { ok: false, error: 'Invalid theme id' };
   }
-  const targetDir = path.resolve(themesRootDir, themeId);
-  const rootResolved = path.resolve(themesRootDir);
-  if (!targetDir.startsWith(rootResolved + path.sep)) {
+  const targetDir = resolveContainedPath(themesRootDir, themeId);
+  if (!targetDir) {
     return { ok: false, error: 'Invalid theme path' };
   }
   try {

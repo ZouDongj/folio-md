@@ -2,17 +2,20 @@ const fs = require('fs');
 const path = require('path');
 
 function buildSnippet(lineText, matchIdx, queryLen) {
+  const expandedPrefix = lineText.slice(0, matchIdx).replace(/\t/g, '  ');
+  const expandedMatch = lineText.slice(matchIdx, matchIdx + queryLen).replace(/\t/g, '  ');
   const raw = lineText.replace(/\t/g, '  ');
   const trimmedLeading = raw.length - raw.trimStart().length;
   const clean = raw.trim();
-  const adjustedIdx = Math.max(0, matchIdx - trimmedLeading);
+  const adjustedIdx = Math.max(0, expandedPrefix.length - trimmedLeading);
+  const adjustedLen = expandedMatch.length;
   const maxLen = 96;
 
   if (clean.length <= maxLen) {
     return {
       snippet: clean,
       matchStart: Math.min(adjustedIdx, clean.length),
-      matchLength: Math.min(queryLen, Math.max(0, clean.length - adjustedIdx)),
+      matchLength: Math.min(adjustedLen, Math.max(0, clean.length - adjustedIdx)),
     };
   }
 
@@ -29,7 +32,7 @@ function buildSnippet(lineText, matchIdx, queryLen) {
   return {
     snippet: `${prefix}${slice}${suffix}`,
     matchStart: prefix.length + Math.max(0, adjustedIdx - start),
-    matchLength: Math.min(queryLen, Math.max(0, slice.length - Math.max(0, adjustedIdx - start))),
+    matchLength: Math.min(adjustedLen, Math.max(0, slice.length - Math.max(0, adjustedIdx - start))),
   };
 }
 

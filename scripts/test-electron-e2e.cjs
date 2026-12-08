@@ -31,13 +31,23 @@ const {
   validateThemeManifest,
 } = require('../electron/themeStore.cjs');
 
+const {
+  decodeFileBuffer,
+  encodeUtf8Buffer,
+  atomicWriteFile,
+} = require('../electron/fileCodec.cjs');
+const {
+  inlineLocalImagesInHtml,
+  inlineExportFontsInHtml,
+} = require('../electron/exportAssets.cjs');
+
 const REPO_DIR = path.join(__dirname, '..');
 const DIST_DIR = path.join(REPO_DIR, 'dist');
 const ICON_PATH = path.join(REPO_DIR, 'build', 'icon.png');
 const MAIN_SRC = fs.readFileSync(path.join(REPO_DIR, 'electron', 'main.cjs'), 'utf8');
 const UPDATE_FIXTURE = {
   version: '1.10.0',
-  releaseUrl: 'https://github.com/amber616314-byte/folio-md/releases/tag/v1.10.0',
+  releaseUrl: 'https://github.com/ZouDongj/folio-md/releases/tag/v1.10.0',
 };
 
 const MIME = {
@@ -73,30 +83,13 @@ function startStaticServer(rootDir) {
 }
 
 function loadMainHelpers() {
-  const decodeMatch = MAIN_SRC.match(/const UTF8_FATAL_DECODER[\s\S]*?async function atomicWriteFile[\s\S]*?\n\}/);
-  const imgMatch = MAIN_SRC.match(/async function inlineLocalImagesInHtml[\s\S]*?\n\}/);
-  const fontFindMatch = MAIN_SRC.match(/function findLocalFontFile[\s\S]*?\n\}/);
-  const fontInlineMatch = MAIN_SRC.match(/async function inlineExportFontsInHtml[\s\S]*?\n\}/);
-  assert.ok(decodeMatch, 'decodeFileBuffer/encodeUtf8Buffer/atomicWriteFile must exist in electron/main.cjs');
-  assert.ok(imgMatch, 'inlineLocalImagesInHtml must exist in electron/main.cjs');
-  assert.ok(fontFindMatch && fontInlineMatch, 'inlineExportFontsInHtml must exist in electron/main.cjs');
-
-  const IMAGE_MIME_TYPES = {
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.webp': 'image/webp',
-    '.svg': 'image/svg+xml',
+  return {
+    decodeFileBuffer,
+    encodeUtf8Buffer,
+    atomicWriteFile,
+    inlineLocalImagesInHtml,
+    inlineExportFontsInHtml,
   };
-
-  return new Function(
-    'fs',
-    'path',
-    'crypto',
-    '__dirname',
-    'IMAGE_MIME_TYPES',
-    `${decodeMatch[0]}\n${imgMatch[0]}\n${fontFindMatch[0]}\n${fontInlineMatch[0]}\nreturn { decodeFileBuffer, encodeUtf8Buffer, atomicWriteFile, inlineLocalImagesInHtml, inlineExportFontsInHtml };`
-  )(fs, path, require('node:crypto'), path.join(REPO_DIR, 'electron'), IMAGE_MIME_TYPES);
 }
 
 async function runTests() {
@@ -195,7 +188,7 @@ async function runTests() {
         state: 'uploaded',
         size: fakeInstallerBytes.length,
         digest: fakeDigest,
-        browser_download_url: 'https://github.com/amber616314-byte/folio-md/releases/download/v1.10.0/Folio-Setup-1.10.0.exe',
+        browser_download_url: 'https://github.com/ZouDongj/folio-md/releases/download/v1.10.0/Folio-Setup-1.10.0.exe',
       },
     ],
   };
@@ -268,9 +261,9 @@ async function runTests() {
   const fallbackUpdate = await checkForUpdate(rateLimitedFallbackFetch, '1.9.0', installedEnv);
   assert.deepEqual(fallbackUpdate, {
     version: '1.10.0',
-    releaseUrl: 'https://github.com/amber616314-byte/folio-md/releases/tag/v1.10.0',
+    releaseUrl: 'https://github.com/ZouDongj/folio-md/releases/tag/v1.10.0',
     assetName: 'Folio-Setup-1.10.0.exe',
-    downloadUrl: 'https://github.com/amber616314-byte/folio-md/releases/download/v1.10.0/Folio-Setup-1.10.0.exe',
+    downloadUrl: 'https://github.com/ZouDongj/folio-md/releases/download/v1.10.0/Folio-Setup-1.10.0.exe',
     assetSize: fakeInstallerBytes.length,
     canInstallInApp: true,
   });
@@ -354,7 +347,7 @@ async function runTests() {
     return {
       ok: true,
       status: 200,
-      url: 'https://evil.example/amber616314-byte/folio-md/releases/tag/v1.10.0',
+      url: 'https://evil.example/ZouDongj/folio-md/releases/tag/v1.10.0',
       headers: { get: () => null },
     };
   };
@@ -2276,6 +2269,7 @@ async function runTests() {
     await require('./test-preview-cases.cjs')({ win, tmpDir, inlineLocalImagesInHtml });
     await require('./test-document-saves.cjs')(url, tmpDir);
     await require('./test-fonts.cjs')();
+    await require('./test-c1-security.cjs')({ url, tmpDir });
     console.log('\nALL REGRESSION TESTS PASSED!');
   } finally {
     if (win && !win.isDestroyed()) win.destroy();

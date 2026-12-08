@@ -3,7 +3,7 @@ import { ArrowUpRight, ChevronDown, ChevronUp, Contrast, Pin, PinOff, X } from '
 import { applyThemeToDocument } from '../lib/customThemes';
 import { getMessages, resolveInitialLanguage } from '../lib/i18n';
 import { cssFontFamily } from '../lib/fonts';
-import { fromBase64 } from '../lib/markdown';
+import { fromBase64, sanitizeRenderedHtml } from '../lib/markdown';
 import { renderMermaidSafe } from '../lib/mermaidRuntime';
 import { ThemeBackground } from './ThemeBackground';
 import type { PinAppearance, PinBoardState } from '../types';
@@ -43,6 +43,9 @@ export default function PinBoardApp() {
 
     api.pinGetState?.().then((initial) => {
       if (initial) setState(initial);
+    });
+    api.pinGetAppearance?.().then((initialAppearance) => {
+      if (initialAppearance) setAppearance((prev) => ({ ...prev, ...initialAppearance }));
     });
 
     const unsubState = api.onPinStateChanged?.((next) => {
@@ -96,7 +99,7 @@ export default function PinBoardApp() {
     const host = bodyRef.current;
     if (!host || !activeItem || collapsed) return;
 
-    host.innerHTML = activeItem.html;
+    host.innerHTML = sanitizeRenderedHtml(activeItem.html);
 
     // Strip preview-only floating buttons so pinned cards stay clean
     host
@@ -108,18 +111,18 @@ export default function PinBoardApp() {
       cb.disabled = true;
     });
 
-    // Render any Mermaid block that was pinned before its SVG finished rendering
-    const unrenderedMermaid = Array.from(
+    // Always re-render Mermaid blocks from source so persisted snapshots stay safe and match active theme
+    const mermaidCanvases = Array.from(
       host.querySelectorAll<HTMLElement>('.mermaid-canvas[data-mermaid-b64]')
-    ).filter((el) => !el.querySelector('svg'));
+    );
 
     let cancelled = false;
-    if (unrenderedMermaid.length > 0) {
+    if (mermaidCanvases.length > 0) {
       const runId = ++pinMermaidCounter;
       (async () => {
-        for (let i = 0; i < unrenderedMermaid.length; i++) {
+        for (let i = 0; i < mermaidCanvases.length; i++) {
           if (cancelled) return;
-          const canvas = unrenderedMermaid[i];
+          const canvas = mermaidCanvases[i];
           const b64 = canvas.getAttribute('data-mermaid-b64') || '';
           try {
             const mermaidTheme = appearance.customTheme
@@ -132,7 +135,7 @@ export default function PinBoardApp() {
               canvas.innerHTML = svg;
             }
           } catch {
-            // keep snapshot fallback
+            // keep sanitized fallback
           }
         }
       })();
@@ -141,7 +144,7 @@ export default function PinBoardApp() {
     return () => {
       cancelled = true;
     };
-  }, [activeItem, collapsed, appearance.theme]);
+  }, [activeItem, collapsed, appearance.theme, appearance.customTheme]);
 
   const handleBodyClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
@@ -169,9 +172,9 @@ export default function PinBoardApp() {
 
     const link = target.closest<HTMLAnchorElement>('a[href]');
     if (link) {
+      e.preventDefault();
       const href = link.getAttribute('href') || '';
-      if (/^https?:\/\//i.test(href)) {
-        e.preventDefault();
+      if (/^(?:https?:\/\/|mailto:)/i.test(href)) {
         window.folioAPI?.openExternal(href);
       }
     }

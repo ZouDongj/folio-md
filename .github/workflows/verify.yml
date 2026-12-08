@@ -5,9 +5,9 @@ on:
     paths:
       - 'docs/THEME-SPEC.md'
       - 'docs/folio-theme.schema.json'
-      - 'electron/themeStore.cjs'
-      - 'electron/starter-themes/**'
+      - 'electron/**'
       - 'scripts/test-theme-schema.cjs'
+      - 'scripts/unit/**'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/verify.yml'
@@ -31,3 +31,4 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run test:theme-schema
+      - run: npm run test:unit

@@ -26,6 +26,12 @@ function clampNumber(val, min, max, fallback) {
   return Math.max(min, Math.min(max, n));
 }
 
+function clampPinOpacity(rawOpacity) {
+  return typeof rawOpacity === 'number' && Number.isFinite(rawOpacity)
+    ? Math.round(Math.max(0.45, Math.min(1, rawOpacity)) * 100) / 100
+    : 1;
+}
+
 /**
  * Ensures the floating desktop reference window always appears within a visible display workArea,
  * safely recovering onto the primary display if an external monitor was disconnected.
@@ -34,8 +40,7 @@ function clampPinBounds(rawBounds, displays = [], primaryDisplay = null) {
   const base = { ...DEFAULT_PIN_BOUNDS, ...(rawBounds || {}) };
   const collapsed = Boolean(base.collapsed);
   const alwaysOnTop = base.alwaysOnTop !== false;
-  const rawOpacity = typeof base.opacity === 'number' && Number.isFinite(base.opacity) ? base.opacity : 1;
-  const opacity = Math.round(Math.max(0.45, Math.min(1, rawOpacity)) * 100) / 100;
+  const opacity = clampPinOpacity(base.opacity);
 
   const list = Array.isArray(displays) && displays.length > 0 ? displays : [];
   const primary = primaryDisplay || list[0] || {
@@ -43,26 +48,31 @@ function clampPinBounds(rawBounds, displays = [], primaryDisplay = null) {
   };
   const primaryArea = primary.workArea || { x: 0, y: 0, width: 1280, height: 800 };
 
-  const width = clampNumber(base.width, 280, Math.min(760, Math.max(320, primaryArea.width - 32)), DEFAULT_PIN_BOUNDS.width);
-  const expandedHeight = clampNumber(
-    base.expandedHeight || base.height,
-    220,
-    Math.min(920, Math.max(260, primaryArea.height - 48)),
-    DEFAULT_PIN_BOUNDS.expandedHeight
-  );
-  const height = collapsed ? PIN_COLLAPSED_HEIGHT : expandedHeight;
+  const rawWidth = clampNumber(base.width, 280, 760, DEFAULT_PIN_BOUNDS.width);
+  const rawExpandedHeight = clampNumber(base.expandedHeight || base.height, 220, 920, DEFAULT_PIN_BOUNDS.expandedHeight);
+  const rawHeight = collapsed ? PIN_COLLAPSED_HEIGHT : rawExpandedHeight;
 
   const hasCoords = typeof base.x === 'number' && Number.isFinite(base.x) && typeof base.y === 'number' && Number.isFinite(base.y);
   let targetDisplay = null;
   if (hasCoords) {
-    const centerX = base.x + width / 2;
-    const headerY = base.y + Math.min(20, height / 2);
+    const centerX = base.x + rawWidth / 2;
+    const headerY = base.y + Math.min(20, rawHeight / 2);
     targetDisplay = list.find((d) => {
       const wa = d && d.workArea;
       if (!wa) return false;
       return centerX >= wa.x && centerX <= wa.x + wa.width && headerY >= wa.y && headerY <= wa.y + wa.height;
     });
   }
+
+  const targetArea = (targetDisplay && targetDisplay.workArea) || primaryArea;
+  const width = clampNumber(base.width, 280, Math.min(760, Math.max(320, targetArea.width - 32)), DEFAULT_PIN_BOUNDS.width);
+  const expandedHeight = clampNumber(
+    base.expandedHeight || base.height,
+    220,
+    Math.min(920, Math.max(260, targetArea.height - 48)),
+    DEFAULT_PIN_BOUNDS.expandedHeight
+  );
+  const height = collapsed ? PIN_COLLAPSED_HEIGHT : expandedHeight;
 
   if (targetDisplay && targetDisplay.workArea) {
     const wa = targetDisplay.workArea;
@@ -185,6 +195,7 @@ function clearPinState(state) {
 module.exports = {
   PIN_COLLAPSED_HEIGHT,
   DEFAULT_PIN_BOUNDS,
+  clampPinOpacity,
   createDefaultPinState,
   clampPinBounds,
   normalizePinState,
