@@ -44,7 +44,7 @@ function escapeHtml(str: string): string {
  * executable schemes such as javascript:, vbscript:, and data:text/html.
  */
 export const SAFE_URI_REGEXP =
-  /^(?:(?:https?|mailto|tel|blob|folio-file|file):|data:image\/|#|(?![\s\u0000-\u0020]*[a-zA-Z][a-zA-Z0-9+.-]*:))/i;
+  /^(?:(?:https?|mailto|tel|blob|folio-file|file):|[a-zA-Z]:(?:[/\\]|%5c)|data:image\/|#|(?![\s\u0000-\u0020]*[a-zA-Z][a-zA-Z0-9+.-]*:))/i;
 
 export function resolveLocalPath(baseDir: string, relPath: string): string {
   // Strip optional query string (?...) only, preserving literal '#' in local filenames like "figure #1.png"
@@ -72,16 +72,54 @@ export function resolveLocalPath(baseDir: string, relPath: string): string {
   return baseParts.join('/');
 }
 
-function resolveDocumentImages(root: ParentNode, dirPath: string): void {
+function resolveDocumentImages(root: ParentNode, dirPath: string | null): void {
   for (const image of root.querySelectorAll('img[src]')) {
     const src = image.getAttribute('src')!.trim();
     if (!src) continue;
     const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(src);
     const hasDrive = /^[a-z]:(?:[/\\]|%5c)/i.test(src);
     if (hasScheme && !hasDrive) continue;
+    if (!hasDrive && !dirPath) continue;
 
-    image.setAttribute('src', `folio-file://local?path=${encodeURIComponent(resolveLocalPath(dirPath, src))}`);
+    const resolved = hasDrive
+      ? resolveLocalPath('', src)
+      : resolveLocalPath(dirPath!, src);
+    image.setAttribute('src', `folio-file://local?path=${encodeURIComponent(resolved)}`);
   }
+}
+
+function isAsciiDigit(c: number): boolean {
+  return c >= 0x30 && c <= 0x39;
+}
+
+function isAsciiLetterOrUnderscore(c: number): boolean {
+  return (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x5f;
+}
+
+function isAsciiAlnum(c: number): boolean {
+  return isAsciiDigit(c) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a);
+}
+
+/**
+ * Finds the end index (exclusive) of a CommonMark backtick code span starting at `openPos`,
+ * requiring an exact-length closing backtick run (not part of a longer run).
+ */
+function findClosingBacktickRun(src: string, openPos: number, max: number): number {
+  let runEnd = openPos;
+  while (runEnd < max && src.charCodeAt(runEnd) === 0x60) runEnd++;
+  const runLen = runEnd - openPos;
+  let pos = runEnd;
+  while (pos < max) {
+    if (src.charCodeAt(pos) === 0x60) {
+      let end = pos;
+      while (end < max && src.charCodeAt(end) === 0x60) end++;
+      if (end - pos === runLen) return end;
+      pos = end;
+      continue;
+    }
+    pos++;
+  }
+  return -1;
 }
 
 /**
@@ -90,6 +128,9 @@ function resolveDocumentImages(root: ParentNode, dirPath: string): void {
  */
 export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
   // Inline math: $...$ and \(...\)
+  // Registered before `escape` so `\(...\)` is matched before backslash-escape consumes `\(`.
+  // Code spans are still respected because markdown-it runs `backticks` when scanning starts at `` ` ``,
+  // and our `$...$` scanner explicitly skips over any nested backtick code spans.
   md.inline.ruler.before('escape', 'math_inline', (state, silent) => {
     const start = state.pos;
     const src = state.src;
@@ -111,7 +152,12 @@ export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
 
     // $ ... $ (not $$)
     if (src.charCodeAt(start) !== 0x24) return false;
-    if (start + 1 < max && src.charCodeAt(start + 1) === 0x24) return false;
+    if (start + 1 >= max || src.charCodeAt(start + 1) === 0x24) return false;
+    // Reject `$` attached directly to a preceding ASCII alphanumeric/dollar token (e.g. `price$5`)
+    if (start > 0) {
+      const beforeOpen = src.charCodeAt(start - 1);
+      if (isAsciiAlnum(beforeOpen) || beforeOpen === 0x24) return false;
+    }
 
     const afterOpen = src.charCodeAt(start + 1);
     if (afterOpen === 0x20 || afterOpen === 0x09 || afterOpen === 0x0a) return false;
@@ -119,19 +165,36 @@ export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
     let pos = start + 1;
     let found = -1;
     while (pos < max) {
-      if (src.charCodeAt(pos) === 0x5c) {
+      const ch = src.charCodeAt(pos);
+      if (ch === 0x5c) {
         pos += 2;
         continue;
       }
-      if (src.charCodeAt(pos) === 0x24) {
+      // Do not match a closing `$` inside an inline backtick code span (e.g. `$5 and \`cost$\``)
+      if (ch === 0x60) {
+        const afterCodeSpan = findClosingBacktickRun(src, pos, max);
+        if (afterCodeSpan !== -1) {
+          pos = afterCodeSpan;
+          continue;
+        }
+        return false;
+      }
+      if (ch === 0x24) {
         const beforeClose = src.charCodeAt(pos - 1);
         const afterClose = pos + 1 < max ? src.charCodeAt(pos + 1) : 0;
-        // Avoid matching currency like "$5 and $10"
+        // Avoid matching shell path/env chains like "$HOME/$USER", "$DIR\$FILE", or "$PATH:$HOME"
+        // without rejecting ordinal inline math such as "$i$th" or "$n$th".
+        const looksLikeShellVar =
+          beforeClose === 0x2f ||
+          beforeClose === 0x5c ||
+          (beforeClose === 0x3a && isAsciiLetterOrUnderscore(afterClose));
+        // Avoid matching currency like "$5 and $10" or shell variables like "$HOME/$USER"
         if (
           beforeClose !== 0x20 &&
           beforeClose !== 0x09 &&
           beforeClose !== 0x0a &&
-          !(afterClose >= 0x30 && afterClose <= 0x39)
+          !isAsciiDigit(afterClose) &&
+          !looksLikeShellVar
         ) {
           found = pos;
           break;
@@ -152,70 +215,80 @@ export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
   });
 
   // Block math: $$...$$ or \[...\]
-  md.block.ruler.after('blockquote', 'math_block', (state, startLine, endLine, silent) => {
-    const startPos = state.bMarks[startLine] + state.tShift[startLine];
-    const maxPos = state.eMarks[startLine];
-    const firstLine = state.src.slice(startPos, maxPos).trim();
+  md.block.ruler.after(
+    'blockquote',
+    'math_block',
+    (state, startLine, endLine, silent) => {
+      const startPos = state.bMarks[startLine] + state.tShift[startLine];
+      const maxPos = state.eMarks[startLine];
+      const firstLine = state.src.slice(startPos, maxPos).trim();
 
-    let openDelim = '';
-    let closeDelim = '';
-    if (firstLine.startsWith('$$')) {
-      openDelim = '$$';
-      closeDelim = '$$';
-    } else if (firstLine.startsWith('\\[')) {
-      openDelim = '\\[';
-      closeDelim = '\\]';
-    } else {
-      return false;
-    }
+      let openDelim = '';
+      let closeDelim = '';
+      if (firstLine.startsWith('$$')) {
+        openDelim = '$$';
+        closeDelim = '$$';
+      } else if (firstLine.startsWith('\\[')) {
+        openDelim = '\\[';
+        closeDelim = '\\]';
+      } else {
+        return false;
+      }
 
-    if (silent) return true;
+      const afterOpen = firstLine.slice(openDelim.length);
+      const isSingleLineClosed =
+        firstLine.length > openDelim.length + closeDelim.length && firstLine.endsWith(closeDelim);
 
-    // Single-line display math: $$ ... $$
-    if (
-      firstLine.length > openDelim.length + closeDelim.length &&
-      firstLine.endsWith(closeDelim)
-    ) {
-      const content = firstLine.slice(openDelim.length, -closeDelim.length).trim();
+      // Single-line `$$expr$$ trailing text` is not a display math block; avoid entering multiline mode.
+      if (!isSingleLineClosed && afterOpen.includes(closeDelim)) {
+        return false;
+      }
+
+      if (isSingleLineClosed) {
+        if (silent) return true;
+        const content = firstLine.slice(openDelim.length, -closeDelim.length).trim();
+        const token = state.push('math_block', 'math', 0);
+        token.block = true;
+        token.content = content;
+        token.markup = state.getLines(startLine, startLine + 1, state.blkIndent, false);
+        token.map = [startLine, startLine + 1];
+        state.line = startLine + 1;
+        return true;
+      }
+
+      let nextLine = startLine;
+      let foundClose = false;
+      const lines: string[] = [];
+      const remainderFirst = afterOpen.trim();
+      if (remainderFirst) lines.push(remainderFirst);
+
+      while (++nextLine < endLine) {
+        const lineStart = state.bMarks[nextLine] + state.tShift[nextLine];
+        const lineMax = state.eMarks[nextLine];
+        const lineText = state.src.slice(lineStart, lineMax);
+        const trimmed = lineText.trim();
+        if (trimmed.endsWith(closeDelim)) {
+          const before = trimmed.slice(0, -closeDelim.length).trim();
+          if (before) lines.push(before);
+          foundClose = true;
+          break;
+        }
+        lines.push(lineText);
+      }
+
+      if (!foundClose) return false;
+      if (silent) return true;
+
       const token = state.push('math_block', 'math', 0);
       token.block = true;
-      token.content = content;
-      token.markup = state.getLines(startLine, startLine + 1, state.blkIndent, false);
-      token.map = [startLine, startLine + 1];
-      state.line = startLine + 1;
+      token.content = lines.join('\n').trim();
+      token.markup = state.getLines(startLine, nextLine + 1, state.blkIndent, false);
+      token.map = [startLine, nextLine + 1];
+      state.line = nextLine + 1;
       return true;
-    }
-
-    let nextLine = startLine;
-    let foundClose = false;
-    const lines: string[] = [];
-    const remainderFirst = firstLine.slice(openDelim.length).trim();
-    if (remainderFirst) lines.push(remainderFirst);
-
-    while (++nextLine < endLine) {
-      const lineStart = state.bMarks[nextLine] + state.tShift[nextLine];
-      const lineMax = state.eMarks[nextLine];
-      const lineText = state.src.slice(lineStart, lineMax);
-      const trimmed = lineText.trim();
-      if (trimmed.endsWith(closeDelim)) {
-        const before = trimmed.slice(0, -closeDelim.length).trim();
-        if (before) lines.push(before);
-        foundClose = true;
-        break;
-      }
-      lines.push(lineText);
-    }
-
-    if (!foundClose) return false;
-
-    const token = state.push('math_block', 'math', 0);
-    token.block = true;
-    token.content = lines.join('\n').trim();
-    token.markup = state.getLines(startLine, nextLine + 1, state.blkIndent, false);
-    token.map = [startLine, nextLine + 1];
-    state.line = nextLine + 1;
-    return true;
-  });
+    },
+    { alt: ['paragraph', 'reference', 'blockquote', 'list'] }
+  );
 
   md.renderer.rules.math_inline = (tokens, idx) => {
     const expr = tokens[idx].content;
@@ -250,24 +323,40 @@ export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
   };
 }
 
-/**
- * GitHub-style Callout Alerts (> [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION])
- */
-function transformAlerts(html: string, language: Language): string {
-  const msg = getMessages(language);
-  const alerts = msg.preview.alerts;
-  const pinBtn = `<button type="button" class="excerpt-pin-btn excerpt-pin-float" data-pin-kind="alert" title="${escapeHtml(msg.preview.pinToDesktopTitle)}">${escapeHtml(msg.preview.pinToDesktop)}</button>`;
-  return html.replace(
-    /<blockquote([^>]*)>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s*<br\s*\/?>|\s*\n|\s*)([\s\S]*?)<\/blockquote>/gi,
-    (_match, bqAttrs: string, rawType: string, rest: string) => {
-      const type = rawType.toLowerCase() as keyof typeof alerts;
-      const label = alerts[type] || alerts.note;
-      const lineMatch = bqAttrs.match(/\sdata-source-line="(\d+)"/i);
-      const lineAttr = lineMatch ? ` data-source-line="${lineMatch[1]}"` : '';
-      const body = rest.trim().startsWith('</p>') ? rest.replace(/^<\/p>/, '') : `<p>${rest}`;
-      return `<div class="folio-alert folio-alert-${type}"${lineAttr}>${pinBtn}<div class="folio-alert-title"><span>${label}</span></div>${body}</div>`;
+const ALERT_MARKER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+|$)/i;
+
+function extractInlinePlainText(
+  inlineToken:
+    | {
+        content: string;
+        children: Array<{
+          type: string;
+          content: string;
+          attrGet?: (name: string) => string | number | null;
+        }> | null;
+      }
+    | undefined
+): string {
+  if (!inlineToken) return '';
+  if (!inlineToken.children || inlineToken.children.length === 0) {
+    return inlineToken.content.trim();
+  }
+  let out = '';
+  for (const child of inlineToken.children) {
+    if (
+      child.type === 'text' ||
+      child.type === 'text_special' ||
+      child.type === 'code_inline' ||
+      child.type === 'math_inline'
+    ) {
+      out += child.content;
+    } else if (child.type === 'image') {
+      out += child.content || String(child.attrGet?.('alt') || '');
+    } else if (child.type === 'softbreak' || child.type === 'hardbreak') {
+      out += ' ';
     }
-  );
+  }
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 function slugifyHeading(text: string): string {
@@ -334,6 +423,79 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
     }
   });
 
+  // Balanced token-level GitHub Callout Alerts (> [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION])
+  // Preserves nested blockquotes cleanly without regex truncation.
+  md.core.ruler.push('github_alerts', (state) => {
+    const tokens = state.tokens;
+    for (let i = 0; i < tokens.length; i++) {
+      const open = tokens[i];
+      if (open.type !== 'blockquote_open') continue;
+      const pOpen = tokens[i + 1];
+      const inline = tokens[i + 2];
+      const pClose = tokens[i + 3];
+      if (!pOpen || pOpen.type !== 'paragraph_open' || !inline || inline.type !== 'inline') {
+        continue;
+      }
+      const children = inline.children;
+      if (!children || children.length === 0 || children[0].type !== 'text') continue;
+      const match = children[0].content.match(ALERT_MARKER_RE);
+      if (!match) continue;
+
+      // Find the matching closing blockquote token by nesting depth
+      let depth = 1;
+      let closeIdx = -1;
+      for (let j = i + 1; j < tokens.length; j++) {
+        if (tokens[j].type === 'blockquote_open') depth++;
+        else if (tokens[j].type === 'blockquote_close') {
+          depth--;
+          if (depth === 0) {
+            closeIdx = j;
+            break;
+          }
+        }
+      }
+      if (closeIdx === -1) continue;
+
+      const alertType = match[1].toLowerCase();
+      const sourceLine = open.attrGet('data-source-line');
+
+      open.type = 'alert_open';
+      open.tag = 'div';
+      open.meta = { alertType, sourceLine };
+
+      tokens[closeIdx].type = 'alert_close';
+      tokens[closeIdx].tag = 'div';
+
+      // Strip the [!TYPE] prefix and any immediately following softbreak/hardbreak
+      children[0].content = children[0].content.slice(match[0].length);
+      if (!children[0].content) {
+        children.shift();
+        const nextToken = children[0] as { type: string } | undefined;
+        if (nextToken && (nextToken.type === 'softbreak' || nextToken.type === 'hardbreak')) {
+          children.shift();
+        }
+      }
+
+      // If the marker stood alone on its own paragraph, drop the now-empty paragraph wrapper
+      if (children.length === 0 && pClose && pClose.type === 'paragraph_close') {
+        tokens.splice(i + 1, 3);
+      }
+    }
+  });
+
+  md.renderer.rules.alert_open = (tokens, idx, _options, env) => {
+    const renderEnv = env as RenderEnv | undefined;
+    const msg = getMessages(renderEnv?.language || 'zh-CN');
+    const alerts = msg.preview.alerts;
+    const meta = (tokens[idx].meta || {}) as { alertType?: string; sourceLine?: string | null };
+    const type = (meta.alertType || 'note') as keyof typeof alerts;
+    const label = alerts[type] || alerts.note;
+    const lineAttr = meta.sourceLine ? ` data-source-line="${escapeHtml(meta.sourceLine)}"` : '';
+    const pinBtn = `<button type="button" class="excerpt-pin-btn excerpt-pin-float" data-pin-kind="alert" title="${escapeHtml(msg.preview.pinToDesktopTitle)}">${escapeHtml(msg.preview.pinToDesktop)}</button>`;
+    return `<div class="folio-alert folio-alert-${escapeHtml(type)}"${lineAttr}>${pinBtn}<div class="folio-alert-title"><span>${escapeHtml(label)}</span></div>`;
+  };
+  md.renderer.rules.alert_close = () => '</div>\n';
+
   // Heading IDs + TOC extraction
   const defaultHeadingOpen =
     md.renderer.rules.heading_open ||
@@ -344,7 +506,7 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
     const token = tokens[idx];
     const level = Number(token.tag.slice(1));
     const inlineToken = tokens[idx + 1];
-    const rawText = inlineToken ? inlineToken.content.replace(/[*_`~[\]()]/g, '').trim() : '';
+    const rawText = extractInlinePlainText(inlineToken);
 
     const baseSlug = slugifyHeading(rawText);
     const slugs = renderEnv.slugCounter;
@@ -521,11 +683,10 @@ export function renderMarkdown(
 
   const rawRendered = mdEngine.render(source, env);
   const toc = env.toc;
-  const withAlerts = transformAlerts(rawRendered, language);
-  let content: string | DocumentFragment = withAlerts;
-  if (dirPath && /<img\b/i.test(withAlerts)) {
+  let content: string | DocumentFragment = rawRendered;
+  if ((dirPath || /[a-z]:(?:[/\\]|%5c)/i.test(rawRendered)) && /<img\b/i.test(rawRendered)) {
     const template = document.createElement('template');
-    template.innerHTML = withAlerts;
+    template.innerHTML = rawRendered;
     resolveDocumentImages(template.content, dirPath);
     content = template.content;
   }

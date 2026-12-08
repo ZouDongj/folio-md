@@ -73,7 +73,7 @@ function applyFindMarks(root: HTMLElement, query: string): HTMLElement[] {
       if (!parent) return NodeFilter.FILTER_REJECT;
       if (
         parent.closest(
-          'svg, math, style, script, .code-block-header, .mermaid-card-header, .katex-mathml, .table-width-btn, .excerpt-pin-btn'
+          'svg, math, style, script, .katex, .code-block-header, .mermaid-card-header, .katex-mathml, .table-width-btn, .excerpt-pin-btn'
         )
       ) {
         return NodeFilter.FILTER_REJECT;
@@ -233,6 +233,7 @@ function extractBlockExcerpt(
   const msg = getMessages(language);
   const clone = blockEl.cloneNode(true) as HTMLElement;
   clone.querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-width-btn').forEach((el) => el.remove());
+  clearFindMarks(clone);
 
   const lineAttr = blockEl.getAttribute('data-source-line');
   const parsedLine = lineAttr !== null ? Number(lineAttr) : NaN;
@@ -321,6 +322,33 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   languageRef.current = language;
   const findQueryRef = useRef(findQuery);
   findQueryRef.current = findQuery;
+  const findIndexRef = useRef(findIndex);
+  findIndexRef.current = findIndex;
+
+  const applyActiveFindHighlight = useCallback(
+    (article: HTMLElement | null, hits: HTMLElement[], activeIdx: number, shouldScroll: boolean) => {
+      if (article) {
+        article.querySelectorAll('mark.folio-find-hit.current').forEach((m) => m.classList.remove('current'));
+      } else {
+        hits.forEach((h) => h.classList.remove('current'));
+      }
+      if (hits.length > 0 && activeIdx >= 0 && activeIdx < hits.length) {
+        const target = hits[activeIdx];
+        const group = target.dataset.matchGroup;
+        if (article && group !== undefined) {
+          article
+            .querySelectorAll(`mark.folio-find-hit[data-match-group="${CSS.escape(group)}"]`)
+            .forEach((m) => m.classList.add('current'));
+        } else {
+          target.classList.add('current');
+        }
+        if (shouldScroll) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }
+    },
+    []
+  );
   const onScrollPositionChangeRef = useRef(onScrollPositionChange);
   onScrollPositionChangeRef.current = onScrollPositionChange;
   const didMountTypographyRef = useRef(false);
@@ -364,6 +392,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (activeQuery.trim()) {
       hitsRef.current = applyFindMarks(article, activeQuery);
       onFindMatchCount(hitsRef.current.length);
+      const clampedIdx = Math.max(0, Math.min(findIndexRef.current, hitsRef.current.length - 1));
+      applyActiveFindHighlight(article, hitsRef.current, clampedIdx, false);
     } else {
       hitsRef.current = [];
       onFindMatchCount(0);
@@ -410,8 +440,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         if (cancelled) return;
         const el = mermaidNodes[i];
         const b64 = el.getAttribute('data-mermaid-b64') || '';
-        const code = fromBase64(b64);
         try {
+          const code = fromBase64(b64);
           const svg = await renderMermaidSafe(`folio-mmd-${runId}-${i}`, code, theme);
           if (!cancelled) {
             el.innerHTML = svg;
@@ -517,26 +547,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
   // Scroll to current match hit (highlighting all <mark> spans sharing the same matchGroup)
   useEffect(() => {
-    const article = articleRef.current;
-    const hits = hitsRef.current;
-    if (article) {
-      article.querySelectorAll('mark.folio-find-hit.current').forEach((m) => m.classList.remove('current'));
-    } else {
-      hits.forEach((h) => h.classList.remove('current'));
-    }
-    if (hits.length > 0 && findIndex >= 0 && findIndex < hits.length) {
-      const target = hits[findIndex];
-      const group = target.dataset.matchGroup;
-      if (article && group !== undefined) {
-        article
-          .querySelectorAll(`mark.folio-find-hit[data-match-group="${CSS.escape(group)}"]`)
-          .forEach((m) => m.classList.add('current'));
-      } else {
-        target.classList.add('current');
-      }
-      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  }, [findIndex, findQuery]);
+    applyActiveFindHighlight(articleRef.current, hitsRef.current, findIndex, true);
+  }, [findIndex, findQuery, applyActiveFindHighlight, articleRef]);
 
   // Scroll-spy for TOC headings & topbar border (zero React re-renders unless active heading or scrolled state changes)
   useEffect(() => {
@@ -814,17 +826,31 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     const copyBtn = target.closest<HTMLButtonElement>('.code-copy-btn[data-copy-b64]');
     if (copyBtn) {
       const b64 = copyBtn.getAttribute('data-copy-b64') || '';
-      const raw = fromBase64(b64);
+      let raw = '';
+      try {
+        raw = fromBase64(b64);
+      } catch {
+        return;
+      }
       const currentMsg = getMessages(languageRef.current);
       navigator.clipboard?.writeText(raw).then(() => {
-        const orig = copyBtn.textContent;
+        if (!copyBtn.dataset.origLabel) {
+          copyBtn.dataset.origLabel = copyBtn.textContent || currentMsg.common.copy;
+        }
+        if (copyBtn.dataset.copyTimer) {
+          window.clearTimeout(Number(copyBtn.dataset.copyTimer));
+        }
         copyBtn.textContent = currentMsg.common.copied;
         copyBtn.classList.add('copied');
-        setTimeout(() => {
-          copyBtn.textContent = orig || currentMsg.common.copy;
-          copyBtn.classList.remove('copied');
+        const timerId = window.setTimeout(() => {
+          if (copyBtn.isConnected) {
+            copyBtn.textContent = copyBtn.dataset.origLabel || currentMsg.common.copy;
+            copyBtn.classList.remove('copied');
+          }
+          delete copyBtn.dataset.copyTimer;
         }, 1500);
-      });
+        copyBtn.dataset.copyTimer = String(timerId);
+      }).catch(() => {});
       return;
     }
 
@@ -869,13 +895,19 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         } else {
           window.open(href, '_blank', 'noopener');
         }
-      } else if (dirPath && onOpenRelativeLink && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href)) {
-        const hashIdx = href.indexOf('#');
-        const pathPart = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
-        const hashPart = hashIdx >= 0 ? href.slice(hashIdx + 1) : undefined;
-        if (pathPart) {
-          const resolved = resolveLocalPath(dirPath, pathPart);
-          onOpenRelativeLink(resolved, hashPart);
+      } else {
+        const isWinDrive = /^[a-zA-Z]:(?:[/\\]|%5c)/i.test(href);
+        const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href);
+        if (onOpenRelativeLink && (isWinDrive || (dirPath && !hasScheme))) {
+          const hashIdx = href.indexOf('#');
+          const pathPart = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
+          const hashPart = hashIdx >= 0 ? href.slice(hashIdx + 1) : undefined;
+          if (pathPart) {
+            const resolved = isWinDrive
+              ? resolveLocalPath('', pathPart)
+              : resolveLocalPath(dirPath!, pathPart);
+            onOpenRelativeLink(resolved, hashPart);
+          }
         }
       }
     }
@@ -916,6 +948,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     const wrapper = document.createElement('div');
     wrapper.appendChild(range.cloneContents());
     wrapper.querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-width-btn').forEach((el) => el.remove());
+    clearFindMarks(wrapper);
 
     const htmlOut = wrapper.innerHTML.trim() || `<p>${plainText}</p>`;
     const firstLine = plainText.split(/\r?\n/)[0] || plainText;

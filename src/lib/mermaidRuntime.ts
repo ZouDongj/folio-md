@@ -1,6 +1,7 @@
 import type { ThemeId } from '../types';
 
 let mermaidModulePromise: Promise<typeof import('mermaid')> | null = null;
+let mermaidRenderQueue: Promise<unknown> = Promise.resolve();
 
 export function loadMermaid() {
   if (!mermaidModulePromise) {
@@ -63,28 +64,36 @@ export function getMermaidConfig(theme: ThemeId) {
  * `suppressErrorRendering: true` and guaranteed cleanup of any temporary/error DOM nodes
  * so syntax errors can NEVER leak onto `document.body` or distort the application layout.
  */
-export async function renderMermaidSafe(
+export function renderMermaidSafe(
   renderId: string,
   code: string,
   theme: ThemeId
 ): Promise<string> {
-  const { default: mermaid } = await loadMermaid();
-  mermaid.initialize(getMermaidConfig(theme));
+  const execute = async (): Promise<string> => {
+    const { default: mermaid } = await loadMermaid();
+    mermaid.initialize(getMermaidConfig(theme));
 
-  const sandbox = document.createElement('div');
-  sandbox.style.cssText =
-    'position:fixed;left:-99999px;top:-99999px;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;';
-  document.body.appendChild(sandbox);
+    const sandbox = document.createElement('div');
+    sandbox.style.cssText =
+      'position:fixed;left:-99999px;top:-99999px;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;';
+    document.body.appendChild(sandbox);
 
-  try {
-    const { svg } = await mermaid.render(renderId, code, sandbox);
-    return svg;
-  } finally {
-    sandbox.remove();
-    // Belt-and-suspenders cleanup in case any Mermaid sub-renderer appended a node directly to body
-    const leaked = document.getElementById(renderId);
-    if (leaked && leaked.parentNode === document.body) leaked.remove();
-    const leakedWrapper = document.getElementById(`d${renderId}`);
-    if (leakedWrapper && leakedWrapper.parentNode === document.body) leakedWrapper.remove();
-  }
+    try {
+      const { svg } = await mermaid.render(renderId, code, sandbox);
+      return svg;
+    } finally {
+      sandbox.remove();
+      // Belt-and-suspenders cleanup in case any Mermaid sub-renderer appended a node directly to body
+      const leaked = document.getElementById(renderId);
+      if (leaked && leaked.parentNode === document.body) leaked.remove();
+      const leakedWrapper = document.getElementById(`d${renderId}`);
+      if (leakedWrapper && leakedWrapper.parentNode === document.body) leakedWrapper.remove();
+    }
+  };
+
+  // Serialize Mermaid initialize + render calls so concurrent Preview, Export, and Pin renders
+  // never overwrite each other's global theme configuration mid-render.
+  const next = mermaidRenderQueue.then(execute, execute);
+  mermaidRenderQueue = next.catch(() => {});
+  return next;
 }

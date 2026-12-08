@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
   Bold,
   CheckSquare,
@@ -33,6 +33,7 @@ interface SourceHistoryState {
   stack: SourceSnapshot[];
   index: number;
   lastPushAt: number;
+  lastDelta: number;
 }
 
 const MAX_SOURCE_HISTORY = 120;
@@ -119,41 +120,64 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   onClearDragOverlay,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pendingSelectionRef = useRef<{ start: number; end: number; focus?: boolean } | null>(null);
   const suppressScrollSyncUntilRef = useRef<number>(0);
   const lastHandledScrollTokenRef = useRef<number>(0);
+  const isComposingRef = useRef<boolean>(false);
+  const activeTabIdRef = useRef<string>(tabId);
+  activeTabIdRef.current = tabId;
+  const mountedRef = useRef<boolean>(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const msg = getMessages(language);
   // Always work on LF-normalized text so textarea selectionStart/selectionEnd never drift on CRLF files
   const normalizedValue = useMemo(() => value.replace(/\r\n/g, '\n'), [value]);
+  const normalizedValueRef = useRef<string>(normalizedValue);
+  normalizedValueRef.current = normalizedValue;
 
   const getOrInitHistory = (currentText: string): SourceHistoryState => {
     let entry = sourceHistoryCache.get(tabId);
     if (!entry) {
       entry = {
-        stack: [{ text: currentText, start: currentText.length, end: currentText.length }],
+        stack: [{ text: currentText, start: 0, end: 0 }],
         index: 0,
         lastPushAt: 0,
+        lastDelta: 0,
       };
       sourceHistoryCache.set(tabId, entry);
     } else if (entry.stack[entry.index]?.text !== currentText) {
       // External reload or edit from WYSIWYG changed content — push new baseline
       const nextStack = entry.stack.slice(0, entry.index + 1);
-      nextStack.push({ text: currentText, start: currentText.length, end: currentText.length });
+      const cursor = Math.min(textareaRef.current?.selectionStart ?? 0, currentText.length);
+      nextStack.push({ text: currentText, start: cursor, end: cursor });
       if (nextStack.length > MAX_SOURCE_HISTORY) nextStack.shift();
       entry.stack = nextStack;
       entry.index = nextStack.length - 1;
       entry.lastPushAt = 0;
+      entry.lastDelta = 0;
     }
     return entry;
   };
 
   const commitChange = (nextText: string, selStart: number, selEnd: number, forceBoundary = false) => {
-    const entry = getOrInitHistory(normalizedValue);
+    const entry = getOrInitHistory(normalizedValueRef.current);
     const now = Date.now();
+    const prevSnap = entry.stack[entry.index];
+    const delta = nextText.length - prevSnap.text.length;
+    const isAdjacentSingleEdit =
+      selStart === selEnd &&
+      prevSnap.start === prevSnap.end &&
+      ((delta === 1 && entry.lastDelta === 1 && selStart === prevSnap.start + 1) ||
+        (delta === -1 && entry.lastDelta === -1 && selStart === prevSnap.start - 1));
     const shouldCoalesce =
       !forceBoundary &&
       entry.index > 0 &&
       now - entry.lastPushAt < 500 &&
-      Math.abs(nextText.length - entry.stack[entry.index].text.length) === 1;
+      isAdjacentSingleEdit;
 
     if (shouldCoalesce) {
       entry.stack[entry.index] = { text: nextText, start: selStart, end: selEnd };
@@ -165,7 +189,32 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       entry.index = nextStack.length - 1;
     }
     entry.lastPushAt = now;
+    entry.lastDelta = forceBoundary ? 0 : delta;
     onChange(nextText);
+  };
+
+  const commitCompositionEnd = (nextText: string, selStart: number, selEnd: number) => {
+    let entry = sourceHistoryCache.get(tabId);
+    if (!entry) {
+      entry = {
+        stack: [{ text: nextText, start: selStart, end: selEnd }],
+        index: 0,
+        lastPushAt: 0,
+        lastDelta: 0,
+      };
+      sourceHistoryCache.set(tabId, entry);
+    } else if (entry.stack[entry.index]?.text !== nextText) {
+      const nextStack = entry.stack.slice(0, entry.index + 1);
+      nextStack.push({ text: nextText, start: selStart, end: selEnd });
+      if (nextStack.length > MAX_SOURCE_HISTORY) nextStack.shift();
+      entry.stack = nextStack;
+      entry.index = nextStack.length - 1;
+      entry.lastPushAt = 0;
+      entry.lastDelta = 0;
+    }
+    if (nextText !== normalizedValue) {
+      onChange(nextText);
+    }
   };
 
   const applyUndoRedo = (direction: -1 | 1): boolean => {
@@ -174,19 +223,29 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     if (nextIdx < 0 || nextIdx >= entry.stack.length) return false;
     entry.index = nextIdx;
     entry.lastPushAt = 0;
+    entry.lastDelta = 0;
     const snap = entry.stack[nextIdx];
+    pendingSelectionRef.current = { start: snap.start, end: snap.end, focus: true };
     onChange(snap.text);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(snap.start, snap.end);
-      }
-    });
     return true;
   };
 
+  useLayoutEffect(() => {
+    const pending = pendingSelectionRef.current;
+    if (!pending) return;
+    pendingSelectionRef.current = null;
+    const el = textareaRef.current;
+    if (!el) return;
+    if (pending.focus) el.focus();
+    el.setSelectionRange(pending.start, pending.end);
+  }, [normalizedValue]);
+
   useEffect(() => {
+    isComposingRef.current = false;
+  }, [tabId]);
+
+  useEffect(() => {
+    if (isComposingRef.current) return;
     getOrInitHistory(normalizedValue);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabId, normalizedValue]);
@@ -206,25 +265,28 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     return hits;
   }, [solo, normalizedValue, findQuery]);
 
+  const findMatchesRef = useRef(findMatches);
+  findMatchesRef.current = findMatches;
+
   useEffect(() => {
     if (!solo || !onFindMatchCount) return;
     onFindMatchCount(findMatches.length);
   }, [solo, findMatches.length, onFindMatchCount]);
 
+  // Only jump selection/scroll when the active query, index, tab, or solo mode changes —
+  // never while the user is actively focused and typing in the textarea (including when findIndex clamps).
   useEffect(() => {
-    if (!solo || findMatches.length === 0) return;
+    const matches = findMatchesRef.current;
+    if (!solo || matches.length === 0 || isComposingRef.current) return;
     const el = textareaRef.current;
-    if (!el) return;
-    const idx = Math.max(0, Math.min(findIndex, findMatches.length - 1));
-    const hit = findMatches[idx];
+    if (!el || document.activeElement === el) return;
+    const idx = Math.max(0, Math.min(findIndex, matches.length - 1));
+    const hit = matches[idx];
     el.setSelectionRange(hit.start, hit.end);
 
-    // Scroll matched line roughly to vertical center without stealing focus from FindBar
-    const lineNum = normalizedValue.slice(0, hit.start).split('\n').length - 1;
-    const lineHeight = parseFloat(window.getComputedStyle(el).lineHeight) || 24;
-    const targetTop = Math.max(0, lineNum * lineHeight - el.clientHeight * 0.4);
-    el.scrollTop = targetTop;
-  }, [solo, findMatches, findIndex, normalizedValue]);
+    const offsetTop = measureTextareaOffsetTop(el, hit.start);
+    el.scrollTop = Math.max(0, offsetTop - el.clientHeight * 0.4);
+  }, [solo, tabId, findQuery, findIndex]);
 
   const wrapSelection = (before: string, after = '', placeholder = '') => {
     const el = textareaRef.current;
@@ -236,41 +298,86 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     const next = current.slice(0, start) + before + selected + after + current.slice(end);
     const selStart = start + before.length;
     const selEnd = selStart + selected.length;
+    pendingSelectionRef.current = { start: selStart, end: selEnd, focus: true };
     commitChange(next, selStart, selEnd, true);
-
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(selStart, selEnd);
-    });
   };
+
+  const lineStartOf = (text: string, offset: number): number =>
+    offset <= 0 ? 0 : text.lastIndexOf('\n', offset - 1) + 1;
 
   const prefixLine = (prefix: string) => {
     const el = textareaRef.current;
     if (!el) return;
     const current = el.value;
     const start = el.selectionStart;
-    const lineStart = current.lastIndexOf('\n', start - 1) + 1;
-    const next = current.slice(0, lineStart) + prefix + current.slice(lineStart);
-    const nextPos = start + prefix.length;
-    commitChange(next, nextPos, nextPos, true);
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(nextPos, nextPos);
-    });
+    const end = el.selectionEnd;
+    const blockStart = lineStartOf(current, start);
+    const effectiveEnd = end > start && current[end - 1] === '\n' ? end - 1 : end;
+    const blockEndRaw = current.indexOf('\n', effectiveEnd);
+    const blockEnd = blockEndRaw === -1 ? current.length : blockEndRaw;
+    const lines = current.slice(blockStart, blockEnd).split('\n');
+    const updated = lines.map((line) => prefix + line).join('\n');
+    const next = current.slice(0, blockStart) + updated + current.slice(blockEnd);
+    const nextStart = start + prefix.length;
+    const nextEnd = end === start ? nextStart : end + prefix.length * lines.length;
+    pendingSelectionRef.current = { start: nextStart, end: nextEnd, focus: true };
+    commitChange(next, nextStart, nextEnd, true);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || isComposingRef.current || e.keyCode === 229) {
+      return;
+    }
     const el = e.currentTarget;
     if (e.key === 'Tab') {
       e.preventDefault();
       const current = el.value;
       const start = el.selectionStart;
       const end = el.selectionEnd;
-      const next = current.slice(0, start) + '  ' + current.slice(end);
-      commitChange(next, start + 2, start + 2, true);
-      requestAnimationFrame(() => {
-        el.setSelectionRange(start + 2, start + 2);
-      });
+      const selected = current.slice(start, end);
+      const lineStart = lineStartOf(current, start);
+      const beforeSelectionOnLine = current.slice(lineStart, start);
+      const isBlockMode =
+        e.shiftKey ||
+        (start !== end && (selected.includes('\n') || /^[ \t]*$/.test(beforeSelectionOnLine)));
+
+      if (!isBlockMode) {
+        const next = current.slice(0, start) + '  ' + current.slice(end);
+        pendingSelectionRef.current = { start: start + 2, end: start + 2 };
+        commitChange(next, start + 2, start + 2, true);
+        return;
+      }
+
+      const effectiveEnd = end > start && current[end - 1] === '\n' ? end - 1 : end;
+      const blockEndRaw = current.indexOf('\n', effectiveEnd);
+      const blockEnd = blockEndRaw === -1 ? current.length : blockEndRaw;
+      const lines = current.slice(lineStart, blockEnd).split('\n');
+
+      if (!e.shiftKey) {
+        const indented = lines.map((line) => '  ' + line).join('\n');
+        const next = current.slice(0, lineStart) + indented + current.slice(blockEnd);
+        const nextStart = start + 2;
+        const nextEnd = end + 2 * lines.length;
+        pendingSelectionRef.current = { start: nextStart, end: nextEnd };
+        commitChange(next, nextStart, nextEnd, true);
+      } else {
+        let removedFirst = 0;
+        let totalRemoved = 0;
+        const outdented = lines.map((line, idx) => {
+          const match = line.match(/^(?:\t| {1,2})/);
+          if (!match) return line;
+          const removed = match[0].length;
+          if (idx === 0) removedFirst = removed;
+          totalRemoved += removed;
+          return line.slice(removed);
+        });
+        if (totalRemoved === 0) return;
+        const next = current.slice(0, lineStart) + outdented.join('\n') + current.slice(blockEnd);
+        const nextStart = Math.max(lineStart, start - removedFirst);
+        const nextEnd = Math.max(nextStart, end - totalRemoved);
+        pendingSelectionRef.current = { start: nextStart, end: nextEnd };
+        commitChange(next, nextStart, nextEnd, true);
+      }
     } else if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       const k = e.key.toLowerCase();
       if (k === 'z' && !e.shiftKey) {
@@ -342,14 +449,8 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     const snippet = images.map((img) => formatMarkdownImage(img.relativePath, img.alt)).join('\n');
     const next = current.slice(0, start) + snippet + current.slice(end);
     const nextPos = start + snippet.length;
+    pendingSelectionRef.current = { start: nextPos, end: nextPos, focus: true };
     commitChange(next, nextPos, nextPos, true);
-    requestAnimationFrame(() => {
-      const ta = textareaRef.current;
-      if (ta) {
-        ta.focus();
-        ta.setSelectionRange(nextPos, nextPos);
-      }
-    });
   };
 
   const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -357,9 +458,11 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     const imageFiles = extractImageFilesFromDataTransfer(e.clipboardData);
     if (imageFiles.length === 0) return;
     e.preventDefault();
+    const originTabId = activeTabIdRef.current;
     const start = e.currentTarget.selectionStart;
     const end = e.currentTarget.selectionEnd;
     const saved = await onSaveImages(imageFiles.map((file) => ({ file })));
+    if (!mountedRef.current || activeTabIdRef.current !== originTabId) return;
     insertMarkdownImages(saved, start, end);
   };
 
@@ -372,19 +475,23 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     e.preventDefault();
     e.stopPropagation();
     onClearDragOverlay?.();
+    const originTabId = activeTabIdRef.current;
     const ta = textareaRef.current;
     const start = ta?.selectionStart;
     const end = ta?.selectionEnd;
     const saved = await onSaveImages(imageFiles.map((file) => ({ file })));
+    if (!mountedRef.current || activeTabIdRef.current !== originTabId) return;
     insertMarkdownImages(saved, start, end);
   };
 
   const handlePickImageClick = async () => {
     if (!onPickImages) return;
+    const originTabId = activeTabIdRef.current;
     const ta = textareaRef.current;
     const start = ta?.selectionStart;
     const end = ta?.selectionEnd;
     const saved = await onPickImages();
+    if (!mountedRef.current || activeTabIdRef.current !== originTabId) return;
     insertMarkdownImages(saved, start, end);
   };
 
@@ -557,7 +664,20 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         className="editor-textarea"
         spellCheck={false}
         value={normalizedValue}
-        onChange={(e) => commitChange(e.target.value, e.target.selectionStart, e.target.selectionEnd)}
+        onCompositionStart={() => {
+          isComposingRef.current = true;
+        }}
+        onCompositionEnd={(e) => {
+          isComposingRef.current = false;
+          commitCompositionEnd(e.currentTarget.value, e.currentTarget.selectionStart, e.currentTarget.selectionEnd);
+        }}
+        onChange={(e) => {
+          if (isComposingRef.current) {
+            onChange(e.target.value);
+            return;
+          }
+          commitChange(e.target.value, e.target.selectionStart, e.target.selectionEnd);
+        }}
         onKeyDown={handleKeyDown}
         onPaste={handlePaste}
         onScroll={handleScroll}

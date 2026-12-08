@@ -317,6 +317,7 @@ export interface Messages {
     themeInstallFailed: string;
     themeRemoved: (name: string) => string;
     aiPromptCopied: string;
+    aiPromptCopyFailed: string;
     imageInserted: (count: number) => string;
     imageInsertFailed: string;
     imageNeedsSave: string;
@@ -643,6 +644,7 @@ const ZH_CN: Messages = {
     themeInstallFailed: '主题包校验或安装失败',
     themeRemoved: (name) => `已卸载主题「${name}」`,
     aiPromptCopied: '已复制 AI 主题制作提示词，发给任意大模型即可生成主题包',
+    aiPromptCopyFailed: '复制到剪贴板失败，请重试',
     imageInserted: (count) => (count === 1 ? '图片已保存至 assets 并插入' : `已保存并插入 ${count} 张图片`),
     imageInsertFailed: '图片保存或插入失败',
     imageNeedsSave: '请先保存当前文档，再插入本地图片',
@@ -969,6 +971,7 @@ const EN: Messages = {
     themeInstallFailed: 'Failed to validate or install theme package',
     themeRemoved: (name) => `Uninstalled theme "${name}"`,
     aiPromptCopied: 'Copied AI theme prompt — paste it into any AI agent to generate a theme',
+    aiPromptCopyFailed: 'Failed to copy to clipboard',
     imageInserted: (count) =>
       count === 1 ? 'Saved image to assets and inserted' : `Saved and inserted ${count} images`,
     imageInsertFailed: 'Failed to save or insert image',

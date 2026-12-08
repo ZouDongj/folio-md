@@ -2270,6 +2270,7 @@ async function runTests() {
     await require('./test-document-saves.cjs')(url, tmpDir);
     await require('./test-fonts.cjs')();
     await require('./test-c1-security.cjs')({ url, tmpDir });
+    await require('./test-c2-regressions.cjs')({ url, tmpDir });
     console.log('\nALL REGRESSION TESTS PASSED!');
   } finally {
     if (win && !win.isDestroyed()) win.destroy();

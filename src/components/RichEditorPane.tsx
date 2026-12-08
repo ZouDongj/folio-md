@@ -48,6 +48,8 @@ import {
   markdownToEditorHtml,
   splitYamlFrontmatter,
 } from '../lib/wysiwygMarkdown';
+import type { Editor } from '@tiptap/core';
+import type { EditorView } from '@tiptap/pm/view';
 import type { EditorMode, Language } from '../types';
 
 interface FindState {
@@ -56,9 +58,38 @@ interface FindState {
 }
 
 interface CachedTabEditorState {
+  editor: Editor;
   state: EditorState;
   markdown: string;
   frontmatter: string;
+  dirPath: string | null;
+}
+
+function insertImagesIntoProseMirror(
+  view: EditorView,
+  insertAt: number,
+  saved: SavedEditorImage[],
+  replaceTo?: number
+): void {
+  if (saved.length === 0 || view.isDestroyed) return;
+  const imageType = view.state.schema.nodes.image;
+  if (!imageType) return;
+  const docSize = view.state.doc.content.size;
+  const from = Math.max(0, Math.min(insertAt, docSize));
+  const to = replaceTo !== undefined ? Math.max(from, Math.min(replaceTo, docSize)) : from;
+  const nodes = saved.map((img) =>
+    imageType.create({
+      src: toFolioFileUrl(img.absolutePath),
+      alt: img.alt,
+      origSrc: img.relativePath,
+    })
+  );
+  const tr =
+    to > from
+      ? view.state.tr.replaceWith(from, to, nodes)
+      : view.state.tr.insert(from, nodes);
+  view.dispatch(tr.scrollIntoView());
+  view.focus();
 }
 
 // Per-tab ProseMirror EditorState cache preserving isolated undo/redo history across tab switches
@@ -79,15 +110,17 @@ const findHighlightKey = new PluginKey<FindState>('folioFindHighlight');
 function normalizeLinkHref(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (/^(?:https?:|mailto:|tel:|#|\/|\.\.?\/)/i.test(trimmed)) return trimmed;
-  if (
-    /\.(?:md|markdown|mdown|mkd|mdx|txt|html?|pdf|png|jpe?g|gif|webp|svg)(?:[?#].*)?$/i.test(
-      trimmed
-    )
-  ) {
-    return trimmed;
+  if (/^(?:https?:|mailto:|tel:|#|\/|\.\.?\/|[a-zA-Z]:[/\\])/i.test(trimmed)) return trimmed;
+  if (/^www\.[a-z0-9-]+/i.test(trimmed)) {
+    return `https://${trimmed}`;
   }
-  if (/^(?:www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?:[/:?#]|$)/i.test(trimmed)) {
+  const firstSegment = trimmed.split(/[/:?#]/)[0];
+  const isLocalFileName =
+    /\.(?:md|markdown|mdown|mkd|mdx|txt|html?|pdf|png|jpe?g|gif|webp|svg)$/i.test(firstSegment);
+  if (
+    !isLocalFileName &&
+    /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(firstSegment)
+  ) {
     return `https://${trimmed}`;
   }
   return trimmed;
@@ -166,6 +199,7 @@ function createFindHighlightExtension() {
               const activeIdx = Math.max(0, Math.min(pluginState.index, matches.length - 1));
               const decos = matches.map((m, i) =>
                 Decoration.inline(m.from, m.to, {
+                  nodeName: 'mark',
                   class: i === activeIdx ? 'folio-find-hit current' : 'folio-find-hit',
                 })
               );
@@ -311,8 +345,10 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
     return { frontmatter, html: markdownToEditorHtml(body, dirPath) };
   });
   const lastTabIdRef = useRef<string>(tabId);
+  const lastDirPathRef = useRef<string | null>(dirPath);
   const frontmatterRef = useRef<string>(initialContent.frontmatter);
   const lastEmittedRef = useRef<string>(value);
+  const lastFindScrollKeyRef = useRef<string>('');
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const onSaveImagesRef = useRef(onSaveImages);
@@ -331,6 +367,7 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
   const linkInputRef = useRef<HTMLInputElement>(null);
 
   const editor = useEditor({
+    shouldRerenderOnTransaction: true,
     extensions: [
       StarterKit.configure({
         heading: { levels: [1, 2, 3, 4, 5, 6] },
@@ -381,25 +418,11 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
         const imageFiles = extractImageFilesFromDataTransfer(event.clipboardData);
         if (imageFiles.length === 0) return false;
         event.preventDefault();
+        const originTabId = lastTabIdRef.current;
         const insertAt = view.state.selection.from;
         void saveFn(imageFiles.map((file) => ({ file }))).then((saved) => {
-          if (saved.length === 0 || view.isDestroyed) return;
-          const imageType = view.state.schema.nodes.image;
-          if (!imageType) return;
-          const pos = Math.max(0, Math.min(insertAt, view.state.doc.content.size));
-          let tr = view.state.tr;
-          let cursor = pos;
-          for (const img of saved) {
-            const node = imageType.create({
-              src: toFolioFileUrl(img.absolutePath),
-              alt: img.alt,
-              origSrc: img.relativePath,
-            });
-            tr = tr.insert(cursor, node);
-            cursor += node.nodeSize;
-          }
-          view.dispatch(tr.scrollIntoView());
-          view.focus();
+          if (lastTabIdRef.current !== originTabId) return;
+          insertImagesIntoProseMirror(view, insertAt, saved);
         });
         return true;
       },
@@ -414,26 +437,12 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
         event.preventDefault();
         event.stopPropagation();
         onClearDragOverlayRef.current?.();
+        const originTabId = lastTabIdRef.current;
         const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
         const insertAt = coords ? coords.pos : view.state.selection.from;
         void saveFn(imageFiles.map((file) => ({ file }))).then((saved) => {
-          if (saved.length === 0 || view.isDestroyed) return;
-          const imageType = view.state.schema.nodes.image;
-          if (!imageType) return;
-          const pos = Math.max(0, Math.min(insertAt, view.state.doc.content.size));
-          let tr = view.state.tr;
-          let cursor = pos;
-          for (const img of saved) {
-            const node = imageType.create({
-              src: toFolioFileUrl(img.absolutePath),
-              alt: img.alt,
-              origSrc: img.relativePath,
-            });
-            tr = tr.insert(cursor, node);
-            cursor += node.nodeSize;
-          }
-          view.dispatch(tr.scrollIntoView());
-          view.focus();
+          if (lastTabIdRef.current !== originTabId) return;
+          insertImagesIntoProseMirror(view, insertAt, saved);
         });
         return true;
       },
@@ -453,9 +462,11 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
         const bodyMd = editorHtmlToMarkdown(ed.getHTML());
         const nextMd = frontmatterRef.current ? `${frontmatterRef.current}${bodyMd}` : bodyMd;
         tabEditorStateCache.set(lastTabIdRef.current, {
+          editor: ed,
           state: ed.state,
           markdown: nextMd,
           frontmatter: frontmatterRef.current,
+          dirPath: lastDirPathRef.current,
         });
         if (nextMd !== lastEmittedRef.current) {
           lastEmittedRef.current = nextMd;
@@ -475,9 +486,11 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
     const bodyMd = editorHtmlToMarkdown(editor.getHTML());
     const nextMd = frontmatterRef.current ? `${frontmatterRef.current}${bodyMd}` : bodyMd;
     tabEditorStateCache.set(lastTabIdRef.current, {
+      editor,
       state: editor.state,
       markdown: nextMd,
       frontmatter: frontmatterRef.current,
+      dirPath: lastDirPathRef.current,
     });
     if (nextMd !== lastEmittedRef.current) {
       lastEmittedRef.current = nextMd;
@@ -485,12 +498,18 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
     }
   }, [editor]);
 
-  // Register synchronous flusher and restore cached per-tab EditorState on mount
+  // Register synchronous flusher and cache live EditorState on unmount
   useEffect(() => {
     if (!editor) return;
     setActiveRichEditorFlusher(flushSyncNow);
     const cached = tabEditorStateCache.get(tabId);
-    if (cached && cached.markdown === value) {
+    if (
+      cached &&
+      cached.editor === editor &&
+      cached.state.schema === editor.schema &&
+      cached.markdown === value &&
+      cached.dirPath === dirPath
+    ) {
       frontmatterRef.current = cached.frontmatter;
       lastEmittedRef.current = cached.markdown;
       editor.view.updateState(cached.state);
@@ -499,41 +518,15 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
     return () => {
       flushSyncNow();
       setActiveRichEditorFlusher(null);
-      if (!editor.isDestroyed) {
-        tabEditorStateCache.set(lastTabIdRef.current, {
-          state: editor.state,
-          markdown: lastEmittedRef.current,
-          frontmatter: frontmatterRef.current,
-        });
+      // Prune entries tied to this unmounting Editor instance so destroyed Editor/Schema objects are not retained.
+      for (const [key, entry] of tabEditorStateCache) {
+        if (entry.editor === editor) {
+          tabEditorStateCache.delete(key);
+        }
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, flushSyncNow]);
-
-  // Refresh find highlights, match count, and smooth-scroll to active hit in WYSIWYG mode
-  useEffect(() => {
-    if (!editor) return;
-    const matches = collectDocMatches(editor.state.doc, findQuery);
-    onFindMatchCount?.(matches.length);
-    editor.view.dispatch(
-      editor.state.tr.setMeta(findHighlightKey, { query: findQuery, index: findIndex })
-    );
-
-    if (matches.length > 0) {
-      const activeIdx = Math.max(0, Math.min(findIndex, matches.length - 1));
-      const hit = matches[activeIdx];
-      requestAnimationFrame(() => {
-        try {
-          const domPos = editor.view.domAtPos(hit.from);
-          const el =
-            domPos.node instanceof HTMLElement ? domPos.node : domPos.node.parentElement;
-          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        } catch {
-          // ignore stale pos
-        }
-      });
-    }
-  }, [editor, findQuery, findIndex, value, tabId, onFindMatchCount]);
 
   // Refresh placeholder decoration if UI language changes while editor is open
   useEffect(() => {
@@ -541,22 +534,28 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
     editor.view.dispatch(editor.state.tr);
   }, [editor, language]);
 
-  // Swap isolated per-tab EditorState on tab switch or rebuild fresh EditorState on external reload
+  // Swap isolated per-tab EditorState on tab switch or rebuild fresh EditorState on external reload/dirPath change
   useEffect(() => {
     if (!editor) return;
     const prevTabId = lastTabIdRef.current;
-    if (tabId === prevTabId && value === lastEmittedRef.current) {
+    const prevDirPath = lastDirPathRef.current;
+    if (tabId === prevTabId && value === lastEmittedRef.current && dirPath === prevDirPath) {
       return;
     }
 
     // Flush any pending debounced edits & save outgoing tab's EditorState (preserving its undo/redo stack)
     if (tabId !== prevTabId) {
+      setLinkOpen(false);
       flushSyncNow();
       tabEditorStateCache.set(prevTabId, {
+        editor,
         state: editor.state,
         markdown: lastEmittedRef.current,
         frontmatter: frontmatterRef.current,
+        dirPath: prevDirPath,
       });
+    } else if (dirPath !== prevDirPath) {
+      flushSyncNow();
     } else if (syncTimerRef.current !== null) {
       window.clearTimeout(syncTimerRef.current);
       syncTimerRef.current = null;
@@ -564,24 +563,35 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
     }
 
     lastTabIdRef.current = tabId;
+    lastDirPathRef.current = dirPath;
 
-    // If incoming tab has a cached state matching current content, restore its exact undo history
+    // If incoming tab has a cached state from the SAME editor instance matching current content & dirPath,
+    // restore its exact undo history. Never inject a state created on a previous schema/editor instance.
     const cached = tabEditorStateCache.get(tabId);
-    if (tabId !== prevTabId && cached && cached.markdown === value) {
+    if (
+      tabId !== prevTabId &&
+      cached &&
+      cached.editor === editor &&
+      cached.state.schema === editor.schema &&
+      cached.markdown === value &&
+      cached.dirPath === dirPath
+    ) {
       frontmatterRef.current = cached.frontmatter;
       lastEmittedRef.current = cached.markdown;
       editor.view.updateState(cached.state);
-      editor.view.dispatch(
-        editor.state.tr.setMeta(findHighlightKey, { query: findQuery, index: findIndex })
-      );
       forceToolbarSync((v) => v + 1);
       return;
     }
 
-    // Otherwise create a brand-new ProseMirror EditorState with an isolated fresh history stack
-    const { frontmatter, body } = splitYamlFrontmatter(value);
+    // Otherwise create a brand-new ProseMirror EditorState with an isolated fresh history stack.
+    // On an in-place dirPath change (e.g. Save As) with just-flushed edits, rebuild from the flushed markdown.
+    const effectiveValue =
+      tabId === prevTabId && dirPath !== prevDirPath && value !== lastEmittedRef.current
+        ? lastEmittedRef.current
+        : value;
+    const { frontmatter, body } = splitYamlFrontmatter(effectiveValue);
     frontmatterRef.current = frontmatter;
-    lastEmittedRef.current = value;
+    lastEmittedRef.current = effectiveValue;
 
     const html = markdownToEditorHtml(body, dirPath);
     const dom = document.createElement('div');
@@ -592,18 +602,45 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       plugins: editor.state.plugins,
     });
     editor.view.updateState(freshState);
-    if (findQuery) {
-      editor.view.dispatch(
-        editor.state.tr.setMeta(findHighlightKey, { query: findQuery, index: findIndex })
-      );
-    }
     tabEditorStateCache.set(tabId, {
+      editor,
       state: freshState,
-      markdown: value,
+      markdown: effectiveValue,
       frontmatter,
+      dirPath,
     });
     forceToolbarSync((v) => v + 1);
   }, [editor, tabId, value, dirPath, flushSyncNow]);
+
+  // Refresh find highlights, match count, and scroll to active hit AFTER any tab-swap has updated editor.state.doc
+  useEffect(() => {
+    if (!editor) return;
+    const matches = collectDocMatches(editor.state.doc, findQuery);
+    onFindMatchCount?.(matches.length);
+    editor.view.dispatch(
+      editor.state.tr.setMeta(findHighlightKey, { query: findQuery, index: findIndex })
+    );
+
+    const scrollKey = findQuery ? `${tabId}\0${findQuery}\0${findIndex}` : '';
+    const shouldScroll = Boolean(scrollKey && scrollKey !== lastFindScrollKeyRef.current);
+    lastFindScrollKeyRef.current = scrollKey;
+
+    if (shouldScroll && matches.length > 0) {
+      const activeIdx = Math.max(0, Math.min(findIndex, matches.length - 1));
+      const hit = matches[activeIdx];
+      requestAnimationFrame(() => {
+        if (editor.isDestroyed) return;
+        try {
+          const domPos = editor.view.domAtPos(hit.from);
+          const el =
+            domPos.node instanceof HTMLElement ? domPos.node : domPos.node.parentElement;
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } catch {
+          // ignore stale pos
+        }
+      });
+    }
+  }, [editor, findQuery, findIndex, value, tabId, dirPath, onFindMatchCount]);
 
   useEffect(() => {
     if (linkOpen) {
@@ -730,17 +767,15 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
               data-action="insert-image"
               onClick={async () => {
                 if (!editor || editor.isDestroyed) return;
+                const originTabId = lastTabIdRef.current;
                 const saved = await onPickImages();
-                if (saved.length === 0 || editor.isDestroyed) return;
-                const nodes = saved.map((img) => ({
-                  type: 'image',
-                  attrs: {
-                    src: toFolioFileUrl(img.absolutePath),
-                    alt: img.alt,
-                    origSrc: img.relativePath,
-                  },
-                }));
-                editor.chain().focus().insertContent(nodes).run();
+                if (saved.length === 0 || editor.isDestroyed || lastTabIdRef.current !== originTabId) return;
+                insertImagesIntoProseMirror(
+                  editor.view,
+                  editor.state.selection.from,
+                  saved,
+                  editor.state.selection.to
+                );
               }}
               title={msg.editor.insertImage}
             >

@@ -353,15 +353,69 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return allItems.slice(0, 32);
+    if (!q) {
+      // Budget slots per group so large workspaces never push Actions or Appearance off the list
+      const groupLimits = new Map<string, number>([
+        [msg.palette.groupOpenTabs, 6],
+        [msg.palette.groupFolderDocs, 8],
+        [msg.palette.groupRecent, 4],
+        [msg.palette.groupActions, 12],
+        [msg.palette.groupAppearance, 12],
+      ]);
+      const groupCounts = new Map<string, number>();
+      const balanced: PaletteItem[] = [];
+      for (const item of allItems) {
+        const limit = groupLimits.get(item.group) ?? 8;
+        const count = groupCounts.get(item.group) || 0;
+        if (count >= limit) continue;
+        groupCounts.set(item.group, count + 1);
+        balanced.push(item);
+      }
+      return balanced;
+    }
+
     const tokens = q.split(/\s+/).filter(Boolean);
-    return allItems
-      .filter((item) => {
-        const hay = `${item.label} ${item.subtitle || ''} ${item.keywords || ''} ${item.group}`.toLowerCase();
-        return tokens.every((tok) => hay.includes(tok));
-      })
-      .slice(0, 32);
-  }, [allItems, query]);
+    const scored: Array<{ item: PaletteItem; score: number; order: number }> = [];
+    for (let i = 0; i < allItems.length; i++) {
+      const item = allItems[i];
+      const labelLower = item.label.toLowerCase();
+      const subtitleLower = (item.subtitle || '').toLowerCase();
+      const keywordsLower = (item.keywords || '').toLowerCase();
+      // Deliberately exclude `item.group` from search haystack so queries like "doc" do not match
+      // every file merely because the group heading is "Folder Documents".
+      const hay = `${labelLower} ${subtitleLower} ${keywordsLower}`;
+      if (!tokens.every((tok) => hay.includes(tok))) continue;
+
+      let score = 0;
+      if (labelLower === q) score += 100;
+      else if (labelLower.startsWith(q)) score += 60;
+      else if (labelLower.includes(q)) score += 35;
+
+      let allInLabel = true;
+      for (const tok of tokens) {
+        if (labelLower.includes(tok)) {
+          score += 18;
+        } else {
+          allInLabel = false;
+          if (keywordsLower.includes(tok)) score += 10;
+          else if (subtitleLower.includes(tok)) score += 4;
+        }
+      }
+      if (allInLabel) score += 20;
+      if (
+        item.id.startsWith('action:') ||
+        item.id.startsWith('theme:') ||
+        item.id.startsWith('mode:')
+      ) {
+        score += 5;
+      }
+
+      scored.push({ item, score, order: i });
+    }
+
+    scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.order - b.order));
+    return scored.slice(0, 32).map((entry) => entry.item);
+  }, [allItems, query, msg]);
 
   useEffect(() => {
     setSelectedIndex((prev) => (filtered.length === 0 ? 0 : Math.min(prev, filtered.length - 1)));
@@ -381,6 +435,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       onClose();

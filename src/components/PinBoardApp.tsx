@@ -155,18 +155,30 @@ export default function PinBoardApp() {
       e.preventDefault();
       e.stopPropagation();
       const b64 = copyBtn.getAttribute('data-copy-b64') || '';
-      const text = fromBase64(b64);
+      let text = '';
+      try {
+        text = fromBase64(b64);
+      } catch {
+        return;
+      }
       navigator.clipboard?.writeText(text).then(() => {
-        const orig = copyBtn.textContent;
+        if (!copyBtn.dataset.origLabel) {
+          copyBtn.dataset.origLabel = copyBtn.textContent || msg.common.copy;
+        }
+        if (copyBtn.dataset.copyTimer) {
+          window.clearTimeout(Number(copyBtn.dataset.copyTimer));
+        }
         copyBtn.textContent = msg.common.copied;
         copyBtn.classList.add('copied');
-        window.setTimeout(() => {
+        const timerId = window.setTimeout(() => {
           if (copyBtn.isConnected) {
-            copyBtn.textContent = orig;
+            copyBtn.textContent = copyBtn.dataset.origLabel || msg.common.copy;
             copyBtn.classList.remove('copied');
           }
+          delete copyBtn.dataset.copyTimer;
         }, 1600);
-      });
+        copyBtn.dataset.copyTimer = String(timerId);
+      }).catch(() => {});
       return;
     }
 

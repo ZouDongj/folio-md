@@ -54,16 +54,19 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       );
     }
 
-    if (updateProgress?.phase === 'downloading') {
+    const activeProgress =
+      updateProgress && updateProgress.version === availableUpdate.version ? updateProgress : null;
+
+    if (activeProgress?.phase === 'downloading') {
       return (
         <span className="status-update status-update-progress" aria-live="polite">
           <Download size={12} aria-hidden="true" />
-          <span>{msg.status.updateDownloading(updateProgress.percent ?? 0)}</span>
+          <span>{msg.status.updateDownloading(activeProgress.percent ?? 0)}</span>
         </span>
       );
     }
 
-    if (updateProgress?.phase === 'verifying') {
+    if (activeProgress?.phase === 'verifying') {
       return (
         <span className="status-update status-update-progress" aria-live="polite">
           <RefreshCw size={11.5} className="spin-icon" aria-hidden="true" />
@@ -72,7 +75,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       );
     }
 
-    if (updateProgress?.phase === 'ready') {
+    if (activeProgress?.phase === 'ready') {
       return (
         <button
           type="button"

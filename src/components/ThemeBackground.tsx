@@ -69,15 +69,15 @@ export const ThemeBackground: React.FC<ThemeBackgroundProps> = ({ theme }) => {
   const objectPosition = bg?.position ? POSITION_MAP[bg.position] : 'center center';
   const assetUrl = getCustomThemeAssetUrl(theme);
 
-  // Pause/resume looping video when window visibility changes to save battery
+  // Pause/resume looping video when window visibility or reduced-motion preference changes
   useEffect(() => {
     if (type !== 'video') return;
     const video = videoRef.current;
     if (!video) return;
 
+    const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     const syncPlayback = () => {
-      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      if (document.hidden || reduced) {
+      if (document.hidden || Boolean(motionQuery?.matches)) {
         video.pause();
       } else {
         video.play().catch(() => {});
@@ -86,8 +86,10 @@ export const ThemeBackground: React.FC<ThemeBackgroundProps> = ({ theme }) => {
 
     syncPlayback();
     document.addEventListener('visibilitychange', syncPlayback);
+    motionQuery?.addEventListener?.('change', syncPlayback);
     return () => {
       document.removeEventListener('visibilitychange', syncPlayback);
+      motionQuery?.removeEventListener?.('change', syncPlayback);
     };
   }, [type, assetUrl]);
 
@@ -99,7 +101,8 @@ export const ThemeBackground: React.FC<ThemeBackgroundProps> = ({ theme }) => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    let reducedMotion = Boolean(motionQuery?.matches);
     const palette =
       bg.colors && bg.colors.length > 0
         ? bg.colors
@@ -112,8 +115,9 @@ export const ThemeBackground: React.FC<ThemeBackgroundProps> = ({ theme }) => {
     let width = window.innerWidth;
     let height = window.innerHeight;
     let rafId = 0;
+    let lastTs = 0;
 
-    const resize = () => {
+    const applyCanvasSize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       width = window.innerWidth;
       height = window.innerHeight;
@@ -121,7 +125,7 @@ export const ThemeBackground: React.FC<ThemeBackgroundProps> = ({ theme }) => {
       canvas.height = Math.max(1, Math.floor(height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
-    resize();
+    applyCanvasSize();
 
     const count =
       type === 'leaves'
@@ -186,24 +190,27 @@ export const ThemeBackground: React.FC<ThemeBackgroundProps> = ({ theme }) => {
     });
 
     const drawFrame = (ts: number) => {
+      // Normalize particle step against 60Hz baseline so 120Hz/240Hz displays animate at consistent speed
+      const dtScale = lastTs > 0 ? Math.min(50, Math.max(0, ts - lastTs)) / 16.667 : 1;
+      lastTs = ts;
       ctx.clearRect(0, 0, width, height);
       for (let i = 0; i < particles.length; i++) {
         const p = particles[i];
         if (!reducedMotion) {
           if (type === 'leaves') {
-            p.x += p.vx + Math.sin(ts * 0.0011 * speed + p.phase) * p.swayAmp;
-            p.y += p.vy + Math.cos(ts * 0.0009 * speed + p.phase) * 0.14;
-            p.rot += p.vrot;
+            p.x += (p.vx + Math.sin(ts * 0.0011 * speed + p.phase) * p.swayAmp) * dtScale;
+            p.y += (p.vy + Math.cos(ts * 0.0009 * speed + p.phase) * 0.14) * dtScale;
+            p.rot += p.vrot * dtScale;
             if (p.y > height + 30 || p.x < -30) {
               Object.assign(p, spawnLeaf(false));
             }
           } else {
-            p.x += p.vx;
-            p.y += p.vy;
-            if (type === 'snow') p.x += Math.sin(ts * 0.001 + p.phase) * 0.25;
+            p.x += p.vx * dtScale;
+            p.y += p.vy * dtScale;
+            if (type === 'snow') p.x += Math.sin(ts * 0.001 + p.phase) * 0.25 * dtScale;
             if (type === 'fireflies') {
-              p.x += Math.sin(ts * 0.0008 + p.phase) * 0.3;
-              p.y += Math.cos(ts * 0.0007 + p.phase) * 0.25;
+              p.x += Math.sin(ts * 0.0008 + p.phase) * 0.3 * dtScale;
+              p.y += Math.cos(ts * 0.0007 + p.phase) * 0.25 * dtScale;
             }
             if (p.y > height + 16) {
               p.y = -12;
@@ -268,19 +275,34 @@ export const ThemeBackground: React.FC<ThemeBackgroundProps> = ({ theme }) => {
         window.cancelAnimationFrame(rafId);
         rafId = 0;
       }
+      lastTs = 0;
       if (!document.hidden) {
         rafId = window.requestAnimationFrame(drawFrame);
       }
     };
 
+    const handleResize = () => {
+      applyCanvasSize();
+      if (reducedMotion && !document.hidden) {
+        drawFrame(performance.now());
+      }
+    };
+
+    const handleMotionChange = (e: MediaQueryListEvent) => {
+      reducedMotion = e.matches;
+      startOrStop();
+    };
+
     startOrStop();
-    window.addEventListener('resize', resize);
+    window.addEventListener('resize', handleResize);
     document.addEventListener('visibilitychange', startOrStop);
+    motionQuery?.addEventListener?.('change', handleMotionChange);
 
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', resize);
+      window.removeEventListener('resize', handleResize);
       document.removeEventListener('visibilitychange', startOrStop);
+      motionQuery?.removeEventListener?.('change', handleMotionChange);
     };
   }, [bg, type, speed, theme?.mode, theme?.colors.accent, theme?.colors.textMuted]);
 

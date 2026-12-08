@@ -1612,13 +1612,13 @@ select.local-font-control::picker(select) {
   font-variant-numeric: tabular-nums;
 }
 
-mark.folio-find-hit {
+.folio-find-hit {
   background: color-mix(in srgb, var(--accent) 26%, transparent);
   color: inherit;
   border-radius: 3px;
   padding: 0 1px;
 }
-mark.folio-find-hit.current {
+.folio-find-hit.current {
   background: var(--accent);
   color: #ffffff;
 }

@@ -93,8 +93,12 @@ function LocalFontPicker({
   const selected = settings.fontStyle === 'custom' ? settings.customFontFamily : '';
 
   useLayoutEffect(() => {
-    if (list.status === 'ready' && list.focusSelect && navigator.userActivation.isActive) {
-      selectRef.current?.showPicker();
+    if (list.status === 'ready' && list.focusSelect && navigator.userActivation?.isActive) {
+      try {
+        selectRef.current?.showPicker?.();
+      } catch {
+        // Ignore NotAllowedError if user activation expired after async local font enumeration
+      }
     }
   }, [list]);
 

@@ -79,7 +79,7 @@ function createEditorMarkdownParser(): InstanceType<typeof MarkdownIt> {
       for (const child of block.children || []) {
         if (child.type === 'html_inline') {
           child.type = 'editor_inline_source';
-        } else if (child.type === 'text_special' && child.info === 'escape') {
+        } else if (child.type === 'text_special' && (child.info === 'escape' || child.info === 'entity')) {
           child.type = 'editor_inline_source';
           child.content = child.markup;
         }
@@ -97,14 +97,21 @@ function createEditorMarkdownParser(): InstanceType<typeof MarkdownIt> {
     const token = tokens[idx];
     const rawSrc = token.attrGet('src');
     const src = rawSrc != null ? String(rawSrc) : null;
-    if (
-      src &&
-      parseEnv?.dirPath &&
-      !/^(https?:|data:|blob:|folio-file:|file:)/i.test(src)
-    ) {
-      token.attrSet('data-orig-src', src);
-      const abs = resolveLocalPath(parseEnv.dirPath, src);
-      token.attrSet('src', `folio-file://local?path=${encodeURIComponent(abs)}`);
+    if (src && !/^(https?:|data:|blob:|folio-file:|file:)/i.test(src)) {
+      const isWinDrive = /^[a-zA-Z]:(?:[/\\]|%5c)/i.test(src);
+      if (isWinDrive || parseEnv?.dirPath) {
+        let origSrc = src;
+        if (isWinDrive) {
+          try {
+            origSrc = decodeURIComponent(src);
+          } catch {
+            origSrc = src.replace(/%5c/gi, '\\');
+          }
+        }
+        token.attrSet('data-orig-src', origSrc);
+        const abs = isWinDrive ? resolveLocalPath('', src) : resolveLocalPath(parseEnv!.dirPath!, src);
+        token.attrSet('src', `folio-file://local?path=${encodeURIComponent(abs)}`);
+      }
     }
     return defaultImage(tokens, idx, options, env, self);
   };
@@ -181,6 +188,25 @@ function listItemPrefix(item: Element): string {
   return String(start + index) + delimiter + ' ';
 }
 
+function serializeFencedCodeBlock(node: Element): string {
+  const codeEl = node.firstChild as HTMLElement;
+  const className = codeEl.getAttribute('class') || '';
+  const langMatch = className.match(/(?:^|\s)language-([^\s]+)/);
+  const lang = langMatch ? langMatch[1] : '';
+  const rawCode = (codeEl.textContent || '').replace(/\n$/, '');
+  // Pick a backtick fence strictly longer than any backtick run inside the code block
+  // (CommonMark spec — safely wraps nested ``` AND ~~~~ markdown examples without splitting)
+  let maxTicks = 0;
+  const tickMatches = rawCode.match(/`+/g);
+  if (tickMatches) {
+    for (const run of tickMatches) {
+      if (run.length > maxTicks) maxTicks = run.length;
+    }
+  }
+  const fence = '`'.repeat(Math.max(3, maxTicks + 1));
+  return rawCode ? `\n\n${fence}${lang}\n${rawCode}\n${fence}\n\n` : `\n\n${fence}${lang}\n${fence}\n\n`;
+}
+
 function createMarkdownSerializer(): TurndownService {
   const td = new TurndownService({
     headingStyle: 'atx',
@@ -192,7 +218,19 @@ function createMarkdownSerializer(): TurndownService {
     strongDelimiter: '**',
     linkStyle: 'inlined',
     preformattedCode: true,
+    blankReplacement: (_content, node) => {
+      const el = node as unknown as Element & { isBlock?: boolean };
+      if (el.nodeName === 'PRE' && el.firstChild && el.firstChild.nodeName === 'CODE') {
+        return serializeFencedCodeBlock(el);
+      }
+      return el.isBlock ? '\n\n' : '';
+    },
   });
+
+  // Escape tag-like `<` sequences in plain text so typed generics/tags (e.g. `Array<string>`, `<div>`)
+  // do not serialize as raw live HTML on the next parse.
+  const baseEscape = td.escape.bind(td);
+  td.escape = (str: string) => baseEscape(str).replace(/<(?=[a-zA-Z!/\?])/g, '\\<');
 
   td.addRule('markdownSource', {
     filter: (node) => node.hasAttribute('data-markdown-source'),
@@ -243,24 +281,7 @@ function createMarkdownSerializer(): TurndownService {
       node.nodeName === 'PRE' &&
       node.firstChild !== null &&
       node.firstChild.nodeName === 'CODE',
-    replacement: (_content, node) => {
-      const codeEl = node.firstChild as HTMLElement;
-      const className = codeEl.getAttribute('class') || '';
-      const langMatch = className.match(/(?:^|\s)language-([^\s]+)/);
-      const lang = langMatch ? langMatch[1] : '';
-      const rawCode = (codeEl.textContent || '').replace(/\n$/, '');
-      // Pick a backtick fence strictly longer than any backtick run inside the code block
-      // (CommonMark spec — safely wraps nested ``` AND ~~~~ markdown examples without splitting)
-      let maxTicks = 0;
-      const tickMatches = rawCode.match(/`+/g);
-      if (tickMatches) {
-        for (const run of tickMatches) {
-          if (run.length > maxTicks) maxTicks = run.length;
-        }
-      }
-      const fence = '`'.repeat(Math.max(3, maxTicks + 1));
-      return `\n\n${fence}${lang}\n${rawCode}\n${fence}\n\n`;
-    },
+    replacement: (_content, node) => serializeFencedCodeBlock(node as Element),
   });
 
   // TipTap TaskList container
@@ -383,12 +404,44 @@ const markdownSerializer = createMarkdownSerializer();
  * the Markdown body and preserves the exact frontmatter bytes untouched on save.
  */
 export function splitYamlFrontmatter(source: string): { frontmatter: string; body: string } {
-  const match = source.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n)*/);
+  const match = source.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)(?:\r?\n)*/);
   if (!match) return { frontmatter: '', body: source };
   const inner = match[1];
-  // Support ASCII, Unicode (e.g. Chinese 标题/标签), and quoted YAML keys while rejecting plain prose HRs
-  const yamlKeyLine = /^[ \t]*(?:"[^"\r\n]+"|'[^'\r\n]+'|[^:\s#][^:\r\n]*?)[ \t]*:(?:[ \t]+.*|[ \t]*)$/m;
-  if (!yamlKeyLine.test(inner)) {
+  const lines = inner.split(/\r?\n/);
+  if (lines.length === 0 || lines[0].trim() === '') {
+    return { frontmatter: '', body: source };
+  }
+
+  // Support ASCII, Unicode (e.g. Chinese keys), dotted/hyphenated, and quoted YAML keys
+  // while rejecting Markdown headings/prose sandwiched between two `---` horizontal rules.
+  const topLevelKeyLine =
+    /^(?:"[^"\r\n]+"|'[^'\r\n]+'|[\p{L}\p{N}_$][\p{L}\p{N}_$.\- ]*?)[ \t]*:([ \t]+.*|[ \t]*)$/u;
+  let hasKey = false;
+  let expectingListOrBlock = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('#')) {
+      // A leading Markdown heading before any YAML key is far more likely prose than a YAML comment
+      if (!hasKey && /^#{1,6}\s+\S/.test(line)) return { frontmatter: '', body: source };
+      continue;
+    }
+    if (/^[ \t]+/.test(line)) {
+      if (!hasKey) return { frontmatter: '', body: source };
+      continue;
+    }
+    if (expectingListOrBlock && /^-[ \t]+/.test(line)) {
+      continue;
+    }
+    const keyMatch = line.match(topLevelKeyLine);
+    if (!keyMatch) {
+      return { frontmatter: '', body: source };
+    }
+    hasKey = true;
+    const rest = (keyMatch[1] || '').trim();
+    expectingListOrBlock = rest === '' || /^[|>][+-]?\d*$/.test(rest);
+  }
+  if (!hasKey) {
     return { frontmatter: '', body: source };
   }
   return {

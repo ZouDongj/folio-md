@@ -36,6 +36,7 @@ interface SidebarProps {
   toc: TocItem[];
   activeHeadingId: string | null;
   searchFocusRequest?: { mode: 'files' | 'content'; token: number } | null;
+  onConsumeSearchFocusRequest?: () => void;
   onOpenFile: () => void;
   onOpenFolder: () => void;
   onNewBlankTab: () => void;
@@ -44,7 +45,7 @@ interface SidebarProps {
   onOpenSearchMatch?: (filePath: string, sourceLine: number) => void;
   onRemoveRecentFile: (filePath: string) => void;
   onClearRecentFiles: () => void;
-  onCreateFileInFolder: (fileName: string) => Promise<void>;
+  onCreateFileInFolder: (fileName: string) => Promise<boolean>;
   onJumpToHeading: (id: string) => void;
   onCollapse: () => void;
 }
@@ -82,6 +83,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   toc,
   activeHeadingId,
   searchFocusRequest = null,
+  onConsumeSearchFocusRequest,
   onOpenFile,
   onOpenFolder,
   onNewBlankTab,
@@ -99,36 +101,57 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [contentSearching, setContentSearching] = useState(false);
   const [contentResults, setContentResults] = useState<FolderSearchFileResult[]>([]);
   const [contentTotalMatches, setContentTotalMatches] = useState(0);
+  const [contentTruncated, setContentTruncated] = useState(false);
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
   const [creatingFile, setCreatingFile] = useState(false);
   const [newFileName, setNewFileName] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchSeqRef = useRef(0);
   const lastFocusTokenRef = useRef(0);
+  const focusTimerRef = useRef<number | null>(null);
+  const creatingSubmitRef = useRef(false);
   const msg = getMessages(language);
+
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!searchFocusRequest || searchFocusRequest.token === lastFocusTokenRef.current) return;
     lastFocusTokenRef.current = searchFocusRequest.token;
     setSearchMode(searchFocusRequest.mode);
-    window.setTimeout(() => {
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+    }
+    focusTimerRef.current = window.setTimeout(() => {
+      focusTimerRef.current = null;
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
     }, 30);
-  }, [searchFocusRequest]);
+    onConsumeSearchFocusRequest?.();
+  }, [searchFocusRequest, onConsumeSearchFocusRequest]);
 
   useEffect(() => {
     if (searchMode !== 'content' || !folderPath) {
+      searchSeqRef.current += 1;
       setContentSearching(false);
       setContentResults([]);
       setContentTotalMatches(0);
+      setContentTruncated(false);
       return;
     }
     const q = filterText.trim();
     if (!q) {
+      searchSeqRef.current += 1;
       setContentSearching(false);
       setContentResults([]);
       setContentTotalMatches(0);
+      setContentTruncated(false);
       return;
     }
     const seq = ++searchSeqRef.current;
@@ -140,9 +163,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         if (res && res.ok) {
           setContentResults(res.files);
           setContentTotalMatches(res.totalMatches);
+          setContentTruncated(Boolean(res.truncated));
         } else {
           setContentResults([]);
           setContentTotalMatches(0);
+          setContentTruncated(false);
         }
       } finally {
         if (seq === searchSeqRef.current) {
@@ -152,6 +177,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }, 200);
 
     return () => {
+      searchSeqRef.current += 1;
       window.clearTimeout(timer);
     };
   }, [searchMode, folderPath, filterText]);
@@ -187,13 +213,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newFileName.trim()) {
+    if (creatingSubmitRef.current) return;
+    const trimmed = newFileName.trim();
+    if (!trimmed) {
       setCreatingFile(false);
       return;
     }
-    await onCreateFileInFolder(newFileName.trim());
-    setNewFileName('');
-    setCreatingFile(false);
+    creatingSubmitRef.current = true;
+    try {
+      const ok = await onCreateFileInFolder(trimmed);
+      if (ok) {
+        setNewFileName('');
+        setCreatingFile(false);
+      }
+    } finally {
+      creatingSubmitRef.current = false;
+    }
   };
 
   const renderNodes = (nodes: FileTreeNode[], depth = 0): React.ReactNode => {
@@ -340,6 +375,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     value={newFileName}
                     onChange={(e) => setNewFileName(e.target.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === 'Escape') {
                         setCreatingFile(false);
                         setNewFileName('');
@@ -413,6 +449,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="sidebar-content-results">
                     <div className="sidebar-content-summary">
                       {msg.sidebar.contentMatchSummary(contentResults.length, contentTotalMatches)}
+                      {contentTruncated ? '+' : ''}
                     </div>
                     {contentResults.map((fileRes) => (
                       <div key={fileRes.filePath} className="sidebar-match-group">

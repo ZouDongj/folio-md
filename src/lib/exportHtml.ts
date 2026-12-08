@@ -99,25 +99,92 @@ let exportMermaidCounter = 0;
  * Render any Mermaid diagram blocks that have not yet been rendered to SVG
  * (e.g., when exporting directly from pure Edit mode where PreviewPane is unmounted).
  */
-async function ensureMermaidRendered(root: HTMLElement, exportTheme: ThemeId): Promise<void> {
-  const unrendered = Array.from(
+async function ensureMermaidRendered(
+  root: HTMLElement,
+  exportTheme: ThemeId,
+  forceRerender = false
+): Promise<void> {
+  const candidates = Array.from(
     root.querySelectorAll<HTMLElement>('.mermaid-canvas[data-mermaid-b64]')
-  ).filter((el) => !el.querySelector('svg'));
+  );
+  const targets = forceRerender ? candidates : candidates.filter((el) => !el.querySelector('svg'));
 
-  if (unrendered.length === 0) return;
+  if (targets.length === 0) return;
 
   const runId = ++exportMermaidCounter;
-  for (let i = 0; i < unrendered.length; i++) {
-    const el = unrendered[i];
+  for (let i = 0; i < targets.length; i++) {
+    const el = targets[i];
     const b64 = el.getAttribute('data-mermaid-b64') || '';
-    const code = fromBase64(b64);
+    let code = '';
     try {
+      code = fromBase64(b64);
       const svg = await renderMermaidSafe(`folio-export-mmd-${runId}-${i}`, code, exportTheme);
       el.innerHTML = svg;
-    } catch {
-      // Leave graceful fallback if user's diagram syntax is invalid
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      el.innerHTML = `<div class="mermaid-error">${escapeHtml(errMsg || code || 'Mermaid render error')}</div>`;
     }
   }
+}
+
+async function prepareExportRoot(
+  previewElement: HTMLElement | null,
+  fallbackHtml: string,
+  exportTheme: ThemeId,
+  options: { forceRerenderMermaid: boolean; rewriteImagesToFileUrl: boolean }
+): Promise<HTMLElement> {
+  let workingRoot: HTMLElement;
+  if (previewElement) {
+    workingRoot = previewElement.cloneNode(true) as HTMLElement;
+  } else {
+    workingRoot = document.createElement('article');
+    workingRoot.innerHTML = fallbackHtml;
+  }
+
+  // Ensure task-list checkboxes carry clean checked attributes for static HTML / PDF / PNG rendering
+  workingRoot.querySelectorAll<HTMLInputElement>('input.task-list-item-checkbox').forEach((cb) => {
+    const isChecked =
+      cb.checked || cb.getAttribute('data-checked') === 'true' || cb.hasAttribute('checked');
+    cb.type = 'checkbox';
+    if (isChecked) {
+      cb.setAttribute('checked', 'checked');
+      cb.classList.add('is-checked');
+    } else {
+      cb.removeAttribute('checked');
+      cb.classList.remove('is-checked');
+    }
+  });
+
+  await ensureMermaidRendered(workingRoot, exportTheme, options.forceRerenderMermaid);
+
+  // Strip interactive copy/zoom/width/pin controls for clean publication export
+  workingRoot
+    .querySelectorAll('.code-copy-btn, .mermaid-zoom-btn, .table-width-btn, .excerpt-pin-btn')
+    .forEach((el) => el.remove());
+
+  // Strip find highlights if any
+  workingRoot.querySelectorAll('.folio-find-hit').forEach((mark) => {
+    const parent = mark.parentNode;
+    if (parent) {
+      parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
+    }
+  });
+
+  if (options.rewriteImagesToFileUrl) {
+    workingRoot.querySelectorAll('img').forEach((img) => {
+      const src = img.getAttribute('src') || '';
+      if (src.startsWith('folio-file://local?path=')) {
+        try {
+          const decoded = decodeURIComponent(src.slice('folio-file://local?path='.length));
+          img.setAttribute('src', localPathToFileUrl(decoded));
+        } catch {
+          // Leave malformed image URL unchanged rather than aborting export
+        }
+      }
+    });
+  }
+
+  return workingRoot;
 }
 
 /**
@@ -152,57 +219,15 @@ export async function buildStandaloneHtml(
   const customThemeAttr =
     useCustom && customTheme ? ` data-custom-theme="${escapeHtml(customTheme.id)}"` : '';
 
-  let workingRoot: HTMLElement;
-  if (previewElement) {
-    workingRoot = previewElement.cloneNode(true) as HTMLElement;
-  } else {
-    workingRoot = document.createElement('article');
-    workingRoot.innerHTML = fallbackHtml;
-  }
-
-  // Ensure task-list checkboxes carry clean checked attributes for static HTML / PDF rendering
-  workingRoot.querySelectorAll<HTMLInputElement>('input.task-list-item-checkbox').forEach((cb) => {
-    const isChecked = cb.checked || cb.getAttribute('data-checked') === 'true' || cb.hasAttribute('checked');
-    cb.type = 'checkbox';
-    if (isChecked) {
-      cb.setAttribute('checked', 'checked');
-      cb.classList.add('is-checked');
-    } else {
-      cb.removeAttribute('checked');
-      cb.classList.remove('is-checked');
-    }
+  const workingRoot = await prepareExportRoot(previewElement, fallbackHtml, exportTheme, {
+    forceRerenderMermaid: forPdf && isDarkActive,
+    rewriteImagesToFileUrl: forPdf,
   });
 
-  // Render Mermaid diagrams if PreviewPane was unmounted (Edit mode) or still rendering
-  await ensureMermaidRendered(workingRoot, exportTheme);
-
-  // Strip interactive copy/zoom/width/pin controls for clean publication export
-  workingRoot
-    .querySelectorAll('.code-copy-btn, .mermaid-zoom-btn, .table-width-btn, .excerpt-pin-btn')
-    .forEach((el) => el.remove());
-
-  // Strip find highlights if any
-  workingRoot.querySelectorAll('mark.folio-find-hit').forEach((mark) => {
-    const parent = mark.parentNode;
-    if (parent) {
-      parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
-    }
-  });
-
-  // Rewrite folio-file:// URLs to properly percent-encoded file:/// URLs for PDF printing;
-  // for standalone HTML, Electron main process replaces both folio-file:// and file:/// with embedded Base64 data URIs.
+  // Prepare tables for print: strip interactive scroll/sticky state and measure max columns
+  // so wide tables (7+ cols) fit cleanly on paper with zero clipped columns and zero scrollbars.
   let maxTableCols = 0;
   if (forPdf) {
-    workingRoot.querySelectorAll('img').forEach((img) => {
-      const src = img.getAttribute('src') || '';
-      if (src.startsWith('folio-file://local?path=')) {
-        const decoded = decodeURIComponent(src.slice('folio-file://local?path='.length));
-        img.setAttribute('src', localPathToFileUrl(decoded));
-      }
-    });
-
-    // Prepare tables for print: strip interactive scroll/sticky state and measure max columns
-    // so wide tables (7+ cols) fit cleanly on paper with zero clipped columns and zero scrollbars.
     workingRoot.querySelectorAll<HTMLElement>('.table-scroll').forEach((wrap) => {
       wrap.classList.remove('has-hscroll', 'is-wide-table', 'is-compact-override', 'is-many-cols');
       const table = wrap.querySelector('table');
@@ -227,6 +252,12 @@ export async function buildStandaloneHtml(
 
   const pdfTableCss = forPdf
     ? `
+    .md-body pre,
+    .md-body pre code {
+      white-space: pre-wrap !important;
+      word-break: break-word !important;
+      overflow-wrap: anywhere !important;
+    }
     .md-body .table-scroll {
       overflow: visible !important;
       max-width: 100% !important;
@@ -362,45 +393,9 @@ export async function buildPngExportHtml(
   const customThemeCss = customTheme ? buildCustomThemeExportCss(customTheme) : '';
   const customThemeAttr = customTheme ? ` data-custom-theme="${escapeHtml(customTheme.id)}"` : '';
 
-  let workingRoot: HTMLElement;
-  if (previewElement) {
-    workingRoot = previewElement.cloneNode(true) as HTMLElement;
-  } else {
-    workingRoot = document.createElement('article');
-    workingRoot.innerHTML = fallbackHtml;
-  }
-
-  workingRoot.querySelectorAll<HTMLInputElement>('input.task-list-item-checkbox').forEach((cb) => {
-    const isChecked = cb.checked || cb.getAttribute('data-checked') === 'true' || cb.hasAttribute('checked');
-    cb.type = 'checkbox';
-    if (isChecked) {
-      cb.setAttribute('checked', 'checked');
-      cb.classList.add('is-checked');
-    } else {
-      cb.removeAttribute('checked');
-      cb.classList.remove('is-checked');
-    }
-  });
-
-  await ensureMermaidRendered(workingRoot, exportTheme);
-
-  workingRoot
-    .querySelectorAll('.code-copy-btn, .mermaid-zoom-btn, .table-width-btn, .excerpt-pin-btn')
-    .forEach((el) => el.remove());
-
-  workingRoot.querySelectorAll('mark.folio-find-hit').forEach((mark) => {
-    const parent = mark.parentNode;
-    if (parent) {
-      parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
-    }
-  });
-
-  workingRoot.querySelectorAll('img').forEach((img) => {
-    const src = img.getAttribute('src') || '';
-    if (src.startsWith('folio-file://local?path=')) {
-      const decoded = decodeURIComponent(src.slice('folio-file://local?path='.length));
-      img.setAttribute('src', localPathToFileUrl(decoded));
-    }
+  const workingRoot = await prepareExportRoot(previewElement, fallbackHtml, exportTheme, {
+    forceRerenderMermaid: false,
+    rewriteImagesToFileUrl: true,
   });
 
   // Fit tables cleanly inside 760px long-image canvas with zero scrollbars
@@ -445,6 +440,12 @@ export async function buildPngExportHtml(
     }
     .md-body > :first-child { margin-top: 0 !important; }
     .md-body > :last-child { margin-bottom: 0 !important; }
+    .md-body pre,
+    .md-body pre code {
+      white-space: pre-wrap !important;
+      word-break: break-word !important;
+      overflow-wrap: anywhere !important;
+    }
     .md-body .table-scroll {
       overflow: visible !important;
       width: 100% !important;

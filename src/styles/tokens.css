@@ -62,6 +62,7 @@
 
   /* Hairline ink rings */
   --border-subtle: rgba(20, 20, 19, 0.075);
+  --border-default: rgba(20, 20, 19, 0.11);
   --border-strong: rgba(20, 20, 19, 0.145);
   --ring-popover: 0 0 0 1px rgba(20, 20, 19, 0.075), 0 18px 42px -10px rgba(20, 20, 19, 0.14),
     0 4px 12px -2px rgba(20, 20, 19, 0.05);
@@ -119,6 +120,7 @@
   --check-mark: #1b1a18;
 
   --border-subtle: rgba(250, 249, 245, 0.075);
+  --border-default: rgba(250, 249, 245, 0.11);
   --border-strong: rgba(250, 249, 245, 0.15);
   --ring-popover: 0 0 0 1px rgba(250, 249, 245, 0.09), 0 22px 48px -8px rgba(0, 0, 0, 0.56),
     0 4px 12px rgba(0, 0, 0, 0.3);
@@ -174,6 +176,7 @@
   --check-mark: #f5efe1;
 
   --border-subtle: rgba(48, 38, 28, 0.085);
+  --border-default: rgba(48, 38, 28, 0.125);
   --border-strong: rgba(48, 38, 28, 0.165);
   --ring-popover: 0 0 0 1px rgba(48, 38, 28, 0.09), 0 18px 42px -10px rgba(48, 38, 28, 0.16);
   --shadow-subtle: 0 1px 2px rgba(48, 38, 28, 0.07), 0 0 0 1px rgba(48, 38, 28, 0.06);
@@ -228,6 +231,7 @@
   --check-mark: #10100f;
 
   --border-subtle: rgba(250, 249, 245, 0.072);
+  --border-default: rgba(250, 249, 245, 0.11);
   --border-strong: rgba(250, 249, 245, 0.145);
   --ring-popover: 0 0 0 1px rgba(250, 249, 245, 0.09), 0 22px 48px -8px rgba(0, 0, 0, 0.65);
   --shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(250, 249, 245, 0.07);

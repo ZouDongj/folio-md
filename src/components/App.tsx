@@ -253,6 +253,20 @@ export const App: React.FC = () => {
   const sessionRestoredRef = useRef(false);
   const suppressNextScrollRestoreRef = useRef(false);
   const sessionSaveTimerRef = useRef<number | null>(null);
+  const activeTabIdRef = useRef<string>(activeTabId);
+  activeTabIdRef.current = activeTabId;
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
+  const inFlightOpenPathsRef = useRef<Map<string, Promise<boolean>>>(new Map());
+  const installingUpdateRef = useRef(false);
+
+  useEffect(() => {
+    setUpdateProgress((prev) => {
+      if (!prev) return prev;
+      if (!availableUpdate || prev.version !== availableUpdate.version) return null;
+      return prev;
+    });
+  }, [availableUpdate?.version]);
 
   useEffect(() => {
     const api = window.folioAPI;
@@ -541,7 +555,12 @@ export const App: React.FC = () => {
         current.savedContent !== activeTab.savedContent || current.mtimeMs !== activeTab.mtimeMs ||
         current.sourceEncoding !== activeTab.sourceEncoding || current.externalConflict !== activeTab.externalConflict
       ) return;
-      if (res.content === current.savedContent && (!res.encoding || res.encoding === current.sourceEncoding)) return;
+      const resEncodingChanged = Boolean(res.encoding && res.encoding !== current.sourceEncoding);
+      const resMetaChanged =
+        (res.mtimeMs !== undefined && res.mtimeMs !== current.mtimeMs) ||
+        (res.lineEnding !== undefined && res.lineEnding !== current.lineEnding) ||
+        (res.hasBom !== undefined && res.hasBom !== current.hasBom);
+      if (res.content === current.savedContent && !resEncodingChanged && !resMetaChanged) return;
       flushActiveRichEditor();
       setTabs((prev) =>
         prev.map((tab) => {
@@ -552,7 +571,7 @@ export const App: React.FC = () => {
           const encodingChanged = Boolean(res.encoding && res.encoding !== tab.sourceEncoding);
           const contentChanged = res.content !== tab.savedContent;
           const tabDirty = tab.content !== tab.savedContent;
-          if (!tabDirty) {
+          if (!tabDirty || res.content === tab.content) {
             return {
               ...tab,
               content: res.content!,
@@ -660,7 +679,7 @@ export const App: React.FC = () => {
       await navigator.clipboard.writeText(prompt);
       pushToast(msg.toasts.aiPromptCopied);
     } catch {
-      pushToast(msg.toasts.aiPromptCopied);
+      pushToast(msg.toasts.aiPromptCopyFailed, true);
     }
   }, [settings.language, pushToast, msg]);
 
@@ -687,47 +706,75 @@ export const App: React.FC = () => {
   );
 
   const openFilePath = useCallback(
-    async (filePath: string) => {
+    async (filePath: string): Promise<boolean> => {
       const targetKey = normalizePathKey(filePath);
       const existing = tabsRef.current.find(
         (t) => t.filePath && normalizePathKey(t.filePath) === targetKey
       );
       if (existing) {
         setActiveTabId(existing.id);
-        return;
+        return true;
       }
 
-      if (!window.folioAPI) return;
-      const res = await window.folioAPI.readFile(filePath);
-      if (!res.ok || res.content === undefined || !res.filePath) {
-        pushToast(res.error || msg.toasts.cannotOpenFile, true);
-        return;
-      }
+      const inFlight = inFlightOpenPathsRef.current.get(targetKey);
+      if (inFlight) return inFlight;
 
-      const newTab: DocTab = {
-        id: makeId(),
-        title: res.name || msg.common.untitledMd,
-        filePath: res.filePath,
-        dirPath: res.dir || null,
-        content: res.content,
-        savedContent: res.content,
-        mtimeMs: res.mtimeMs,
-        sourceEncoding: res.encoding || 'utf-8',
-        lineEnding: res.lineEnding || '\n',
-        hasBom: Boolean(res.hasBom),
-      };
+      if (!window.folioAPI) return false;
 
-      setTabs((prev) => {
-        if (prev.length === 1 && prev[0].isWelcome && prev[0].content === prev[0].savedContent) {
-          return [newTab];
+      const task = (async (): Promise<boolean> => {
+        const res = await window.folioAPI!.readFile(filePath);
+        if (!res.ok || res.content === undefined || !res.filePath) {
+          pushToast(res.error || msg.toasts.cannotOpenFile, true);
+          return false;
         }
-        return [...prev, newTab];
-      });
-      setActiveTabId(newTab.id);
-      setIsScrolled(false);
-      recordRecentFile(res.filePath, newTab.title);
+
+        const resolvedKey = normalizePathKey(res.filePath);
+        let activatedId = '';
+        let resolvedTitle = res.name || msg.common.untitledMd;
+        const newTab: DocTab = {
+          id: makeId(),
+          title: resolvedTitle,
+          filePath: res.filePath,
+          dirPath: res.dir || null,
+          content: res.content,
+          savedContent: res.content,
+          mtimeMs: res.mtimeMs,
+          sourceEncoding: res.encoding || 'utf-8',
+          lineEnding: res.lineEnding || '\n',
+          hasBom: Boolean(res.hasBom),
+        };
+
+        let openedExisting = false;
+        setTabs((prev) => {
+          const alreadyOpen = prev.find(
+            (t) => t.filePath && normalizePathKey(t.filePath) === resolvedKey
+          );
+          if (alreadyOpen) {
+            openedExisting = true;
+            activatedId = alreadyOpen.id;
+            resolvedTitle = alreadyOpen.title;
+            return prev;
+          }
+          activatedId = newTab.id;
+          if (prev.length === 1 && prev[0].isWelcome && prev[0].content === prev[0].savedContent) {
+            return [newTab];
+          }
+          return [...prev, newTab];
+        });
+        setActiveTabId(activatedId || newTab.id);
+        if (!openedExisting) setIsScrolled(false);
+        recordRecentFile(res.filePath, resolvedTitle);
+        return true;
+      })();
+
+      inFlightOpenPathsRef.current.set(targetKey, task);
+      try {
+        return await task;
+      } finally {
+        inFlightOpenPathsRef.current.delete(targetKey);
+      }
     },
-    [tabs, recordRecentFile, pushToast, msg]
+    [setTabs, recordRecentFile, pushToast, msg]
   );
 
   useEffect(() => {
@@ -748,8 +795,10 @@ export const App: React.FC = () => {
           if (isThemePackageFileName(initPath)) {
             await handleInstallCustomThemePath(initPath);
           } else {
-            explicitFileKey = normalizePathKey(initPath);
-            await openFilePath(initPath);
+            const opened = await openFilePath(initPath);
+            if (opened) {
+              explicitFileKey = normalizePathKey(initPath);
+            }
           }
         }
       }
@@ -790,18 +839,37 @@ export const App: React.FC = () => {
         }
 
         if (mounted && loadedTabs.length > 0) {
-          if (explicitFileKey) {
-            // Keep the double-clicked file active and append previous session tabs quietly
-            setTabs((prev) => [...prev, ...loadedTabs]);
-          } else {
-            const targetActiveKey = normalizePathKey(savedSession.activeFilePath);
-            const activeMatch =
-              loadedTabs.find((t) => normalizePathKey(t.filePath) === targetActiveKey) ||
-              loadedTabs[loadedTabs.length - 1];
-            setTabs(() => loadedTabs);
-            setActiveTabId(activeMatch.id);
-            const savedPos = activeMatch.filePath
-              ? scrollPositionsRef.current.get(normalizePathKey(activeMatch.filePath))
+          let activeToRestore: DocTab | null = null;
+          setTabs((prev) => {
+            const existingKeys = new Set(
+              prev.filter((t) => t.filePath).map((t) => normalizePathKey(t.filePath))
+            );
+            const dedupedLoaded = loadedTabs.filter(
+              (t) => !existingKeys.has(normalizePathKey(t.filePath))
+            );
+            if (dedupedLoaded.length === 0) return prev;
+
+            const isUntouchedWelcomePlaceholder =
+              !explicitFileKey &&
+              prev.length === 1 &&
+              prev[0].isWelcome &&
+              prev[0].content === prev[0].savedContent;
+            if (isUntouchedWelcomePlaceholder) {
+              const targetActiveKey = normalizePathKey(savedSession.activeFilePath);
+              activeToRestore =
+                dedupedLoaded.find((t) => normalizePathKey(t.filePath) === targetActiveKey) ||
+                dedupedLoaded[dedupedLoaded.length - 1];
+              return dedupedLoaded;
+            }
+            // Preserve any file/draft tab opened while async session restore was running
+            return [...prev, ...dedupedLoaded];
+          });
+
+          if (activeToRestore) {
+            const targetTab = activeToRestore as DocTab;
+            setActiveTabId(targetTab.id);
+            const savedPos = targetTab.filePath
+              ? scrollPositionsRef.current.get(normalizePathKey(targetTab.filePath))
               : undefined;
             if (savedPos && (savedPos.scrollTop > 0 || savedPos.scrollRatio > 0)) {
               setRestoreScrollRequest({
@@ -871,9 +939,19 @@ export const App: React.FC = () => {
             const nextLineEnding = lineEnding ?? tab.lineEnding;
             const nextHasBom = hasBom ?? tab.hasBom;
             const encodingChanged = Boolean(encoding && encoding !== tab.sourceEncoding);
-            if (tab.content === content && !encodingChanged) return tab;
+            if (
+              tab.content === content &&
+              tab.savedContent === content &&
+              tab.mtimeMs === mtimeMs &&
+              !encodingChanged &&
+              tab.lineEnding === nextLineEnding &&
+              tab.hasBom === nextHasBom &&
+              tab.externalConflict == null
+            ) {
+              return tab;
+            }
             const tabDirty = tab.content !== tab.savedContent;
-            if (!tabDirty) {
+            if (!tabDirty || tab.content === content) {
               return {
                 ...tab,
                 content,
@@ -921,11 +999,25 @@ export const App: React.FC = () => {
     });
 
     const unsubJump = window.folioAPI.onJumpToSource?.(async ({ filePath, sourceLine }) => {
-      suppressNextScrollRestoreRef.current = true;
+      const hasLine = typeof sourceLine === 'number' && Number.isFinite(sourceLine);
       if (filePath) {
-        await openFilePath(filePath);
+        const currentTab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+        const switchingTab =
+          !currentTab?.filePath ||
+          normalizePathKey(currentTab.filePath) !== normalizePathKey(filePath);
+        if (switchingTab && hasLine) {
+          suppressNextScrollRestoreRef.current = true;
+        }
+        const opened = await openFilePath(filePath);
+        if (!opened) {
+          suppressNextScrollRestoreRef.current = false;
+          return;
+        }
       }
-      if (typeof sourceLine === 'number' && Number.isFinite(sourceLine)) {
+      if (hasLine) {
+        if (settingsRef.current.viewMode === 'edit' && settingsRef.current.editorMode === 'wysiwyg') {
+          updateSettings({ viewMode: 'split' });
+        }
         const token = Date.now() + Math.random();
         setSourceJumpRequest({ line: sourceLine, token });
         setEditorScrollRequest({ line: sourceLine, token });
@@ -938,13 +1030,13 @@ export const App: React.FC = () => {
       unsubOS();
       unsubJump?.();
     };
-  }, [loadFolder, openFilePath, handleInstallCustomThemePath]);
+  }, [loadFolder, openFilePath, handleInstallCustomThemePath, updateSettings]);
 
   const persistSessionNow = useCallback(() => {
     if (!sessionRestoredRef.current) return;
     const currentTabs = tabsRef.current;
     const fileTabs = currentTabs.filter((t) => Boolean(t.filePath)).slice(0, MAX_SESSION_TABS);
-    const active = currentTabs.find((t) => t.id === activeTabId);
+    const active = currentTabs.find((t) => t.id === activeTabIdRef.current);
     const session: ReadingSession = {
       tabs: fileTabs.map((t) => {
         const pos = scrollPositionsRef.current.get(normalizePathKey(t.filePath));
@@ -962,29 +1054,44 @@ export const App: React.FC = () => {
     } catch {
       // ignore storage quota errors
     }
-  }, [activeTabId]);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (sessionSaveTimerRef.current !== null) {
+        window.clearTimeout(sessionSaveTimerRef.current);
+        sessionSaveTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!sessionRestoredRef.current) return;
     persistSessionNow();
   }, [tabs, activeTabId, persistSessionNow]);
 
-  // Restore saved scroll position when switching between already-open session tabs
+  // Restore saved scroll position when switching tabs (keyed strictly on activeTab.id so in-place Save As
+  // never snaps the preview viewport back to top), or reset to top for fresh/unsaved tabs.
   useEffect(() => {
     if (suppressNextScrollRestoreRef.current) {
       suppressNextScrollRestoreRef.current = false;
       return;
     }
-    if (!activeTab.filePath) return;
-    const saved = scrollPositionsRef.current.get(normalizePathKey(activeTab.filePath));
+    const current = tabsRef.current.find((t) => t.id === activeTab.id);
+    const saved = current?.filePath
+      ? scrollPositionsRef.current.get(normalizePathKey(current.filePath))
+      : undefined;
     if (saved && (saved.scrollTop > 0 || saved.scrollRatio > 0)) {
       setRestoreScrollRequest({
         scrollTop: saved.scrollTop,
         scrollRatio: saved.scrollRatio,
         token: Date.now() + Math.random(),
       });
+    } else if (previewScrollRef.current) {
+      previewScrollRef.current.scrollTo({ top: 0, behavior: 'instant' });
+      setIsScrolled(false);
     }
-  }, [activeTab.id, activeTab.filePath]);
+  }, [activeTab.id]);
 
   const handlePreviewScrollPosition = useCallback(
     (scrollTop: number, scrollRatio: number) => {
@@ -1032,17 +1139,18 @@ export const App: React.FC = () => {
   }, [folderPath, loadFolder, pushToast, msg]);
 
   const handleCreateFileInFolder = useCallback(
-    async (fileName: string) => {
-      if (!folderPath || !window.folioAPI) return;
+    async (fileName: string): Promise<boolean> => {
+      if (!folderPath || !window.folioAPI) return false;
       const res = await window.folioAPI.createFileInFolder(folderPath, fileName);
       if (!res.ok || !res.filePath) {
         pushToast(res.error || msg.toasts.createFailed, true);
-        return;
+        return false;
       }
       await loadFolder(folderPath);
       await openFilePath(res.filePath);
       updateSettings({ viewMode: 'split' });
       pushToast(msg.toasts.createdFile(res.name || fileName));
+      return true;
     },
     [folderPath, loadFolder, openFilePath, updateSettings, pushToast, msg]
   );
@@ -1127,7 +1235,7 @@ export const App: React.FC = () => {
   const saveTabAs = useCallback(
     async (targetTab: DocTab): Promise<boolean> => {
       if (!window.folioAPI) return false;
-      const defaultName = targetTab.title.endsWith('.md')
+      const defaultName = /\.(?:md|markdown|mdown|mkd|mdx|txt)$/i.test(targetTab.title)
         ? targetTab.title
         : `${targetTab.title}.md`;
       const res = await window.folioAPI.saveAsDialog(defaultName);
@@ -1523,17 +1631,29 @@ export const App: React.FC = () => {
     };
   }, [getDirtyTabs, confirmEditsBeforeExit, persistSessionNow]);
 
+  const getLiveExportInput = useCallback(() => {
+    flushActiveRichEditor();
+    const liveTab = tabsRef.current.find((t) => t.id === activeTabIdRef.current) || activeTab;
+    const baseName = liveTab.title.replace(/\.(md|markdown|mdown|mkd|mdx|txt)$/i, '');
+    const canReusePreview =
+      Boolean(previewArticleRef.current) &&
+      liveTab.id === activeTab.id &&
+      liveTab.content === deferredContent;
+    const previewEl = canReusePreview ? previewArticleRef.current : null;
+    const freshHtml = canReusePreview
+      ? rendered.html
+      : renderMarkdown(liveTab.content, liveTab.dirPath, settings.language).html;
+    return { baseName, previewEl, freshHtml };
+  }, [activeTab, deferredContent, rendered.html, settings.language]);
+
   const handleExportPdf = useCallback(async () => {
     if (!window.folioAPI || isExporting) return;
     setIsExporting(true);
     try {
       const { buildStandaloneHtml } = await import('../lib/exportHtml');
-      const baseName = activeTab.title.replace(/\.(md|markdown|mdx|txt)$/i, '');
-      const freshHtml = previewArticleRef.current
-        ? rendered.html
-        : renderMarkdown(activeTab.content, activeTab.dirPath, settings.language).html;
+      const { baseName, previewEl, freshHtml } = getLiveExportInput();
       const html = await buildStandaloneHtml(
-        previewArticleRef.current,
+        previewEl,
         freshHtml,
         baseName,
         settings,
@@ -1544,22 +1664,21 @@ export const App: React.FC = () => {
       if (res.canceled) return;
       if (res.ok) pushToast(msg.toasts.pdfExported);
       else pushToast(res.error || msg.toasts.pdfExportFailed, true);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : msg.toasts.pdfExportFailed, true);
     } finally {
       setIsExporting(false);
     }
-  }, [activeTab.title, activeTab.content, activeTab.dirPath, rendered.html, settings, activeCustomTheme, isExporting, pushToast, msg]);
+  }, [getLiveExportInput, settings, activeCustomTheme, isExporting, pushToast, msg]);
 
   const handleExportHtml = useCallback(async () => {
     if (!window.folioAPI || isExporting) return;
     setIsExporting(true);
     try {
       const { buildStandaloneHtml } = await import('../lib/exportHtml');
-      const baseName = activeTab.title.replace(/\.(md|markdown|mdx|txt)$/i, '');
-      const freshHtml = previewArticleRef.current
-        ? rendered.html
-        : renderMarkdown(activeTab.content, activeTab.dirPath, settings.language).html;
+      const { baseName, previewEl, freshHtml } = getLiveExportInput();
       const html = await buildStandaloneHtml(
-        previewArticleRef.current,
+        previewEl,
         freshHtml,
         baseName,
         settings,
@@ -1570,22 +1689,21 @@ export const App: React.FC = () => {
       if (res.canceled) return;
       if (res.ok) pushToast(msg.toasts.htmlExported);
       else pushToast(res.error || msg.toasts.htmlExportFailed, true);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : msg.toasts.htmlExportFailed, true);
     } finally {
       setIsExporting(false);
     }
-  }, [activeTab.title, activeTab.content, activeTab.dirPath, rendered.html, settings, activeCustomTheme, isExporting, pushToast, msg]);
+  }, [getLiveExportInput, settings, activeCustomTheme, isExporting, pushToast, msg]);
 
   const handleExportPng = useCallback(async () => {
     if (!window.folioAPI?.exportPng || isExporting) return;
     setIsExporting(true);
     try {
       const { buildPngExportHtml } = await import('../lib/exportHtml');
-      const baseName = activeTab.title.replace(/\.(md|markdown|mdx|txt)$/i, '');
-      const freshHtml = previewArticleRef.current
-        ? rendered.html
-        : renderMarkdown(activeTab.content, activeTab.dirPath, settings.language).html;
+      const { baseName, previewEl, freshHtml } = getLiveExportInput();
       const html = await buildPngExportHtml(
-        previewArticleRef.current,
+        previewEl,
         freshHtml,
         baseName,
         settings,
@@ -1598,10 +1716,12 @@ export const App: React.FC = () => {
       } else {
         pushToast(res.error || msg.toasts.pngExportFailed, true);
       }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : msg.toasts.pngExportFailed, true);
     } finally {
       setIsExporting(false);
     }
-  }, [activeTab.title, activeTab.content, activeTab.dirPath, rendered.html, settings, activeCustomTheme, isExporting, pushToast, msg]);
+  }, [getLiveExportInput, settings, activeCustomTheme, isExporting, pushToast, msg]);
 
   const handlePinExcerpt = useCallback(
     async (payload: PinExcerptPayload) => {
@@ -1620,13 +1740,26 @@ export const App: React.FC = () => {
 
   const handleOpenSearchMatch = useCallback(
     async (filePath: string, sourceLine: number) => {
-      suppressNextScrollRestoreRef.current = true;
-      await openFilePath(filePath);
+      const currentTab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+      const switchingTab =
+        !currentTab?.filePath ||
+        normalizePathKey(currentTab.filePath) !== normalizePathKey(filePath);
+      if (switchingTab) {
+        suppressNextScrollRestoreRef.current = true;
+      }
+      const opened = await openFilePath(filePath);
+      if (!opened) {
+        suppressNextScrollRestoreRef.current = false;
+        return;
+      }
+      if (settingsRef.current.viewMode === 'edit' && settingsRef.current.editorMode === 'wysiwyg') {
+        updateSettings({ viewMode: 'split' });
+      }
       const token = Date.now() + Math.random();
       setSourceJumpRequest({ line: sourceLine, token });
       setEditorScrollRequest({ line: sourceLine, token });
     },
-    [openFilePath]
+    [openFilePath, updateSettings]
   );
 
   const handleFocusFolderContentSearch = useCallback(() => {
@@ -1637,6 +1770,10 @@ export const App: React.FC = () => {
     });
     setSidebarSearchFocusRequest({ mode: 'content', token: Date.now() + Math.random() });
   }, [updateSettings]);
+
+  const handleConsumeSearchFocusRequest = useCallback(() => {
+    setSidebarSearchFocusRequest(null);
+  }, []);
 
   const handleTogglePinWindow = useCallback(() => {
     if (pinBoard?.visible) {
@@ -1664,18 +1801,24 @@ export const App: React.FC = () => {
         res.error ? `${msg.status.updateDownloadFailed}: ${res.error}` : msg.status.updateDownloadFailed,
         true
       );
+      window.folioAPI.openExternal(availableUpdate.releaseUrl);
     }
   }, [availableUpdate, pushToast, msg]);
 
   const handleInstallUpdate = useCallback(async () => {
-    if (!window.folioAPI?.installUpdate) return;
-    if (!await confirmEditsBeforeExit()) return;
+    if (!window.folioAPI?.installUpdate || installingUpdateRef.current) return;
+    installingUpdateRef.current = true;
+    try {
+      if (!await confirmEditsBeforeExit()) return;
 
-    const res = await window.folioAPI.installUpdate();
-    if (!res.ok && availableUpdate) {
-      setUpdateProgress(null);
-      pushToast(res.error || msg.status.updateDownloadFailed, true);
-      window.folioAPI.openExternal(availableUpdate.releaseUrl);
+      const res = await window.folioAPI.installUpdate();
+      if (!res.ok && availableUpdate) {
+        setUpdateProgress(null);
+        pushToast(res.error || msg.status.updateDownloadFailed, true);
+        window.folioAPI.openExternal(availableUpdate.releaseUrl);
+      }
+    } finally {
+      installingUpdateRef.current = false;
     }
   }, [confirmEditsBeforeExit, availableUpdate, pushToast, msg]);
 
@@ -1771,6 +1914,7 @@ export const App: React.FC = () => {
   // Global Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape' && paletteOpen) {
         e.preventDefault();
         setPaletteOpen(false);
@@ -1872,15 +2016,24 @@ export const App: React.FC = () => {
     updateSettings,
   ]);
 
+  useEffect(() => {
+    window.addEventListener('dragend', clearDragOverlay);
+    window.addEventListener('blur', clearDragOverlay);
+    return () => {
+      window.removeEventListener('dragend', clearDragOverlay);
+      window.removeEventListener('blur', clearDragOverlay);
+    };
+  }, [clearDragOverlay]);
+
   const handleDragEnter = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
     e.preventDefault();
     dragCounterRef.current += 1;
-    if (e.dataTransfer.types.includes('Files')) {
-      setIsDraggingOver(true);
-    }
+    setIsDraggingOver(true);
   };
 
   const handleDragLeave = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
     e.preventDefault();
     dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
     if (dragCounterRef.current === 0) {
@@ -1889,10 +2042,12 @@ export const App: React.FC = () => {
   };
 
   const handleDragOver = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
     e.preventDefault();
   };
 
   const handleDrop = async (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
     e.preventDefault();
     dragCounterRef.current = 0;
     setIsDraggingOver(false);
@@ -1905,10 +2060,11 @@ export const App: React.FC = () => {
     );
     if (allImages) {
       if (settings.viewMode === 'split' || settings.viewMode === 'edit') {
+        const originTabId = activeTabIdRef.current;
         const saved = await saveImagesForActiveTab(files.map((file) => ({ file })));
-        if (saved.length > 0) {
+        if (saved.length > 0 && activeTabIdRef.current === originTabId) {
           flushActiveRichEditor();
-          const current = tabsRef.current.find((t) => t.id === activeTabId);
+          const current = tabsRef.current.find((t) => t.id === originTabId);
           if (current) {
             const snippet = saved
               .map((img) => formatMarkdownImage(img.relativePath, img.alt))
@@ -1923,6 +2079,7 @@ export const App: React.FC = () => {
       return;
     }
 
+    let skippedUnsupported = false;
     for (const f of files) {
       const filePath = window.folioAPI.getPathForFile(f);
       if (!filePath) continue;
@@ -1934,8 +2091,16 @@ export const App: React.FC = () => {
       if (st.ok && st.isDirectory) {
         await loadFolder(filePath);
       } else if (st.ok && st.isFile) {
-        await openFilePath(filePath);
+        const ext = (st.ext || '').toLowerCase();
+        if (TEXT_DOC_EXTENSIONS.has(ext)) {
+          await openFilePath(filePath);
+        } else {
+          skippedUnsupported = true;
+        }
       }
+    }
+    if (skippedUnsupported) {
+      pushToast(msg.toasts.cannotOpenFile, true);
     }
   };
 
@@ -1975,6 +2140,7 @@ export const App: React.FC = () => {
           toc={rendered.toc}
           activeHeadingId={activeHeadingId}
           searchFocusRequest={sidebarSearchFocusRequest}
+          onConsumeSearchFocusRequest={handleConsumeSearchFocusRequest}
           onOpenFile={handleOpenFileDialog}
           onOpenFolder={handleOpenFolderDialog}
           onNewBlankTab={handleNewBlankTab}
