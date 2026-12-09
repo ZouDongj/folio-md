@@ -77,6 +77,9 @@ module.exports = async function testFonts() {
       };
       await checkFamily(surfaces);
       await click('[data-view-mode="edit"]');
+      await waitFor("Boolean(document.querySelector('.live-editor-cm .cm-editor'))");
+      await checkFamily(['.live-editor-cm .cm-editor']);
+      await click('[data-editor-mode="wysiwyg"]');
       await waitFor("Boolean(document.querySelector('.rich-editor-prosemirror h1'))");
       await checkFamily(['.rich-editor-prosemirror h1', '.rich-editor-prosemirror p']);
       await win.loadFile(entry, { query: { lang: 'en' } });

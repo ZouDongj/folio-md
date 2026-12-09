@@ -668,6 +668,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                     <div className="choice-row">
                       <button
                         type="button"
+                        data-editor-mode="live"
+                        className={`choice-btn ${settings.editorMode === 'live' ? 'active' : ''}`}
+                        onClick={() => onUpdateSettings({ editorMode: 'live' })}
+                      >
+                        {msg.appearance.editorLive}
+                      </button>
+                      <button
+                        type="button"
                         data-editor-mode="wysiwyg"
                         className={`choice-btn ${settings.editorMode === 'wysiwyg' ? 'active' : ''}`}
                         onClick={() => onUpdateSettings({ editorMode: 'wysiwyg' })}

@@ -1032,6 +1032,15 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
         <div className="editor-mode-switch" role="tablist" aria-label={msg.modes.editorModeAria}>
           <button
             type="button"
+            data-editor-mode="live"
+            className={`editor-mode-btn ${editorMode === 'live' ? 'active' : ''}`}
+            onClick={() => onChangeEditorMode('live')}
+            title={msg.modes.liveTitle}
+          >
+            {msg.modes.live}
+          </button>
+          <button
+            type="button"
             data-editor-mode="wysiwyg"
             className={`editor-mode-btn ${editorMode === 'wysiwyg' ? 'active' : ''}`}
             onClick={() => onChangeEditorMode('wysiwyg')}

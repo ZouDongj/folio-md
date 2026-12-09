@@ -762,9 +762,11 @@ contextBridge.exposeInMainWorld('folioAPI', {
       ta.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await until(win, `document.querySelector('.preview-pane')?.textContent?.includes('Paragraph line 80')`);
-    const scrollBeforeSaveAs = await evalJS(`(() => {
+    const scrollBeforeSaveAs = await evalJS(`(async () => {
       const pane = document.querySelector('.preview-pane');
       pane.scrollTo({ top: 320, behavior: 'instant' });
+      // Allow Chromium compositor to flush any pending scroll commit before sampling baseline
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       return pane.scrollTop;
     })()`);
     assert.ok(scrollBeforeSaveAs >= 280, `Expected scrollable preview before Save As, got scrollTop=${scrollBeforeSaveAs}`);

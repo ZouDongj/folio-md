@@ -140,6 +140,7 @@ contextBridge.exposeInMainWorld('folioAPI', {
           editorMode: saved.editorMode,
           hasPreview: Boolean(document.querySelector('.preview-pane')),
           hasSource: Boolean(document.querySelector('.editor-textarea')),
+          hasLive: Boolean(document.querySelector('.live-editor-cm')),
           hasRich: Boolean(document.querySelector('.rich-editor-prosemirror')),
           shortcuts: saved.shortcuts || {},
         };
@@ -151,14 +152,14 @@ contextBridge.exposeInMainWorld('folioAPI', {
     let st = await getViewState();
     assert.equal(st.viewMode, 'read', 'Initial mode should be read');
 
-    // Ctrl+E: Read -> Live Preview (edit + wysiwyg), NOT split
+    // Ctrl+E: Read -> Obsidian Live Preview (edit + live), NOT split
     await evalJS(
       `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', code: 'KeyE', ctrlKey: true, bubbles: true, cancelable: true }))`
     );
-    await until(win, `Boolean(document.querySelector('.rich-editor-prosemirror'))`);
+    await until(win, `Boolean(document.querySelector('.live-editor-cm'))`);
     st = await getViewState();
     assert.equal(st.viewMode, 'edit', 'Ctrl+E from read must enter edit mode');
-    assert.equal(st.editorMode, 'wysiwyg', 'Ctrl+E from read must select wysiwyg live preview');
+    assert.equal(st.editorMode, 'live', 'Ctrl+E from read must select live preview mode');
     assert.equal(st.hasSource, false, 'Ctrl+E must not open split source textarea');
 
     // Ctrl+Shift+E from Live Preview -> Split Source+Preview
@@ -172,17 +173,19 @@ contextBridge.exposeInMainWorld('folioAPI', {
     st = await getViewState();
     assert.equal(st.viewMode, 'split', 'Ctrl+Shift+E must enter split mode');
 
-    // Ctrl+Shift+E again -> restores prior non-split mode (Live Preview edit+wysiwyg)
+    // Ctrl+Shift+E again -> restores prior non-split mode (Live Preview edit+live)
     await evalJS(
       `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'E', code: 'KeyE', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))`
     );
-    await until(win, `Boolean(document.querySelector('.rich-editor-prosemirror'))`);
+    await until(win, `Boolean(document.querySelector('.live-editor-cm'))`);
     st = await getViewState();
     assert.equal(st.viewMode, 'edit', 'Ctrl+Shift+E exit must restore prior edit viewMode');
-    assert.equal(st.editorMode, 'wysiwyg', 'Ctrl+Shift+E exit must restore prior wysiwyg editorMode');
+    assert.equal(st.editorMode, 'live', 'Ctrl+Shift+E exit must restore prior live editorMode');
 
-    // Focus inside ProseMirror (.rich-editor-prosemirror) and press Ctrl+E:
+    // Also switch to WYSIWYG Rich Text, focus inside ProseMirror (.rich-editor-prosemirror), and press Ctrl+E:
     // App capture handler must win over TipTap's Mod-e (toggleCode) and return cleanly to Read without mutating text!
+    await evalJS(`document.querySelector('[data-editor-mode="wysiwyg"]')?.click()`);
+    await until(win, `Boolean(document.querySelector('.rich-editor-prosemirror'))`);
     await evalJS(`(() => {
       const pm = document.querySelector('.rich-editor-prosemirror');
       pm.focus();

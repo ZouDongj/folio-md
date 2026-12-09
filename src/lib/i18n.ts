@@ -57,6 +57,8 @@ export interface Messages {
     edit: string;
     editTitle: string;
     viewModeAria: string;
+    live: string;
+    liveTitle: string;
     visual: string;
     visualTitle: string;
     source: string;
@@ -110,6 +112,7 @@ export interface Messages {
     langZh: string;
     langEn: string;
     editorMode: string;
+    editorLive: string;
     editorVisual: string;
     editorSource: string;
     shortcutsTitle: string;
@@ -173,9 +176,13 @@ export interface Messages {
   };
   editor: {
     sourceAria: string;
+    liveAria: string;
     richAria: string;
+    editBlockSource: string;
+    frontmatterLabel: string;
     sourcePlaceholder: string;
     richPlaceholder: string;
+    loadingLiveEditor: string;
     loadingRichEditor: string;
     undo: string;
     redo: string;
@@ -368,7 +375,9 @@ const ZH_CN: Messages = {
     edit: '编辑',
     editTitle: '排版与源码编辑',
     viewModeAria: '视图模式',
-    visual: '排版',
+    live: '实时预览',
+    liveTitle: 'Obsidian 风格实时预览（光标处源码，其余实时渲染）',
+    visual: '富文本',
     visualTitle: '所见即所得排版编辑',
     source: '源码',
     sourceTitle: '原始 Markdown 源码编辑',
@@ -437,8 +446,9 @@ const ZH_CN: Messages = {
     langZh: '简体中文',
     langEn: 'English',
     editorMode: '默认编辑方式',
-    editorVisual: '所见即所得',
-    editorSource: 'Markdown 源码',
+    editorLive: '实时预览',
+    editorVisual: '富文本',
+    editorSource: '源码',
     shortcutsTitle: '常用快捷键',
     shortcutPalette: '命令面板',
     shortcutPin: '桌面参考窗',
@@ -500,9 +510,13 @@ const ZH_CN: Messages = {
   },
   editor: {
     sourceAria: 'Markdown 编辑器',
+    liveAria: 'Obsidian 风格实时预览编辑器',
     richAria: 'Markdown 排版编辑器',
+    editBlockSource: '编辑源码',
+    frontmatterLabel: '文档属性 (YAML)',
     sourcePlaceholder: '开始用 Markdown 写作…',
     richPlaceholder: '以阅读排版直接写作，支持 # 标题、**加粗**、- 列表、``` 代码块…',
+    loadingLiveEditor: '正在加载实时预览编辑器…',
     loadingRichEditor: '正在加载排版编辑器…',
     undo: '撤销 (Ctrl+Z)',
     redo: '重做 (Ctrl+Y)',
@@ -739,7 +753,9 @@ const EN: Messages = {
     edit: 'Edit',
     editTitle: 'Visual & source editing',
     viewModeAria: 'View mode',
-    visual: 'Visual',
+    live: 'Live',
+    liveTitle: 'Obsidian-style live preview (source at cursor, rendered elsewhere)',
+    visual: 'Rich',
     visualTitle: 'WYSIWYG visual editing',
     source: 'Source',
     sourceTitle: 'Raw Markdown source',
@@ -808,8 +824,9 @@ const EN: Messages = {
     langZh: '简体中文',
     langEn: 'English',
     editorMode: 'Default Editor Mode',
-    editorVisual: 'Visual (WYSIWYG)',
-    editorSource: 'Markdown Source',
+    editorLive: 'Live Preview',
+    editorVisual: 'Rich Text',
+    editorSource: 'Source',
     shortcutsTitle: 'Shortcuts',
     shortcutPalette: 'Command Palette',
     shortcutPin: 'Desktop Reference',
@@ -871,9 +888,13 @@ const EN: Messages = {
   },
   editor: {
     sourceAria: 'Markdown editor',
+    liveAria: 'Obsidian-style live preview editor',
     richAria: 'Markdown visual editor',
+    editBlockSource: 'Edit source',
+    frontmatterLabel: 'Frontmatter (YAML)',
     sourcePlaceholder: 'Start writing in Markdown…',
     richPlaceholder: 'Write directly in editorial layout — supports # headings, **bold**, - lists, ``` code…',
+    loadingLiveEditor: 'Loading live preview editor…',
     loadingRichEditor: 'Loading visual editor…',
     undo: 'Undo (Ctrl+Z)',
     redo: 'Redo (Ctrl+Y)',

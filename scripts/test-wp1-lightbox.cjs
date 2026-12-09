@@ -374,8 +374,10 @@ contextBridge.exposeInMainWorld('folioAPI', {
     await until(win, `!document.querySelector('.app-shell')?.classList.contains('focus-mode')`);
     console.log('PASS [WP1 2/3] LIFO Escape stack across Lightbox, Settings, FindBar, and Focus Mode verified');
 
-    // 7. WYSIWYG Live Preview: single-click does NOT open lightbox; double-click and Ctrl+Click DO open lightbox
+    // 7. WYSIWYG Rich Text mode: single-click does NOT open lightbox; double-click and Ctrl+Click DO open lightbox
     await evalJS(`document.querySelector('[data-view-mode="edit"]').click()`);
+    await until(win, `Boolean(document.querySelector('[data-editor-mode="wysiwyg"]'))`);
+    await evalJS(`document.querySelector('[data-editor-mode="wysiwyg"]').click()`);
     await until(win, `Boolean(document.querySelector('.rich-editor-prosemirror img[alt="Architecture Diagram"]'))`);
 
     await evalJS(`document.querySelector('.rich-editor-prosemirror img[alt="Architecture Diagram"]').click()`);

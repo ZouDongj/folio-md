@@ -1,0 +1,409 @@
+/* ==========================================================================
+   Obsidian-Style Live Preview Editor (CodeMirror 6)
+   Inherits Folio paper palette, typography, and reading width tokens.
+   ========================================================================== */
+
+.live-preview-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  background: var(--bg-canvas);
+}
+
+.live-preview-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 28px 28px 120px;
+  cursor: text;
+}
+
+.live-preview-container {
+  max-width: var(--reading-width, 760px);
+  margin: 0 auto;
+}
+
+.live-editor-cm .cm-editor {
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--reading-font, var(--font-sans));
+  font-size: var(--reading-size, 16px);
+  line-height: 1.78;
+  outline: none;
+}
+
+.live-editor-cm .cm-editor.cm-focused {
+  outline: none;
+}
+
+.live-editor-cm .cm-scroller {
+  font-family: inherit;
+  line-height: inherit;
+  overflow: visible;
+}
+
+.live-editor-cm .cm-content {
+  padding: 0;
+  caret-color: var(--accent);
+}
+
+.live-editor-cm .cm-line {
+  padding: 1px 0;
+}
+
+.live-editor-cm .cm-cursor,
+.live-editor-cm .cm-dropCursor {
+  border-left-color: var(--accent);
+  border-left-width: 1.75px;
+}
+
+.live-editor-cm .cm-selectionBackground,
+.live-editor-cm .cm-content ::selection {
+  background: var(--bg-selection, var(--accent-soft)) !important;
+}
+
+/* ---------- Inline Typography & Active-Line Syntax Reveal ---------- */
+.live-editor-cm .cm-lp-syntax {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  color: var(--text-muted);
+  opacity: 0.78;
+}
+
+.live-editor-cm .cm-lp-heading {
+  font-family: var(--heading-font, var(--font-serif));
+  color: var(--text-heading);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.32;
+}
+
+.live-editor-cm .cm-lp-h1 {
+  font-size: 1.85em;
+  padding-top: 10px;
+  padding-bottom: 6px;
+}
+
+.live-editor-cm .cm-lp-h2 {
+  font-size: 1.44em;
+  padding-top: 12px;
+  padding-bottom: 4px;
+}
+
+.live-editor-cm .cm-lp-h3 {
+  font-size: 1.2em;
+  padding-top: 8px;
+  padding-bottom: 3px;
+}
+
+.live-editor-cm .cm-lp-h4 {
+  font-size: 1.08em;
+  padding-top: 6px;
+}
+
+.live-editor-cm .cm-lp-h5,
+.live-editor-cm .cm-lp-h6 {
+  font-size: 1em;
+  color: var(--text-secondary);
+}
+
+.live-editor-cm .cm-lp-bold {
+  font-weight: 680;
+  color: var(--text-heading);
+}
+
+.live-editor-cm .cm-lp-italic {
+  font-style: italic;
+}
+
+.live-editor-cm .cm-lp-strike {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.live-editor-cm .cm-lp-inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.87em;
+  background: var(--bg-inline-code, var(--bg-code));
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 0.08em 0.36em;
+  color: var(--code-inline-text, var(--text-heading));
+}
+
+.live-editor-cm .cm-lp-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2.5px;
+  text-decoration-color: var(--accent-border, var(--accent));
+  cursor: pointer;
+}
+
+.live-editor-cm .cm-lp-blockquote-line {
+  border-left: 3px solid var(--accent-border, var(--border-strong));
+  padding-left: 14px !important;
+  color: var(--text-secondary);
+}
+
+/* ---------- Lists & Interactive Task Checkboxes ---------- */
+.live-editor-cm .cm-lp-list-line,
+.live-editor-cm .cm-lp-task-line {
+  padding-left: 4px;
+}
+
+.live-editor-cm .cm-lp-task-line.is-checked {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--border-strong);
+}
+
+.live-editor-cm .cm-lp-task-box-wrap {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-right: 7px;
+  transform: translateY(-1px);
+  cursor: pointer;
+}
+
+.live-editor-cm .cm-lp-task-checkbox {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
+}
+
+.live-editor-cm .cm-lp-bullet-dot {
+  display: inline-block;
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  vertical-align: middle;
+  margin: 0 7px 1px 4px;
+}
+
+.live-editor-cm .cm-lp-ordered-marker {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+/* ---------- Unfolded Active Multi-Line Source Block ---------- */
+.live-editor-cm .cm-lp-active-block-line {
+  background: var(--bg-code);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  line-height: 1.62;
+  padding-left: 12px !important;
+  padding-right: 12px !important;
+  border-left: 2px solid var(--accent-border, var(--border-strong));
+}
+
+.live-editor-cm .cm-lp-active-block-line.is-first {
+  padding-top: 6px;
+  border-top-left-radius: 6px;
+  border-top-right-radius: 6px;
+}
+
+.live-editor-cm .cm-lp-active-block-line.is-last {
+  padding-bottom: 6px;
+  border-bottom-left-radius: 6px;
+  border-bottom-right-radius: 6px;
+}
+
+/* ---------- Rendered Preview Block Widgets ---------- */
+.live-editor-cm .cm-lp-block-widget {
+  position: relative;
+  margin: 8px 0;
+  border-radius: 8px;
+  transition: background var(--transition-fast), box-shadow var(--transition-fast);
+  cursor: pointer;
+}
+
+.live-editor-cm .cm-lp-block-widget:hover {
+  box-shadow: 0 0 0 1px var(--border-default);
+}
+
+.live-editor-cm .cm-lp-rendered-body {
+  font-size: var(--reading-size, 16px);
+  line-height: 1.7;
+}
+
+.live-editor-cm .cm-lp-rendered-body > :first-child {
+  margin-top: 0 !important;
+}
+
+.live-editor-cm .cm-lp-rendered-body > :last-child {
+  margin-bottom: 0 !important;
+}
+
+.live-editor-cm .cm-lp-edit-chip,
+.live-editor-cm .cm-lp-media-actions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 4;
+  opacity: 0;
+  transition: opacity var(--transition-fast);
+}
+
+.live-editor-cm .cm-lp-block-widget:hover .cm-lp-edit-chip,
+.live-editor-cm .cm-lp-block-widget:hover .cm-lp-media-actions,
+.live-editor-cm .cm-lp-block-widget:focus-within .cm-lp-edit-chip,
+.live-editor-cm .cm-lp-block-widget:focus-within .cm-lp-media-actions {
+  opacity: 1;
+}
+
+.live-editor-cm .cm-lp-edit-chip,
+.live-editor-cm .cm-lp-media-btn {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-subtle);
+}
+
+.live-editor-cm .cm-lp-edit-chip:hover,
+.live-editor-cm .cm-lp-media-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.live-editor-cm .cm-lp-media-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* Keep Copy button visible inside rendered code blocks without colliding with edit chip */
+.live-editor-cm .cm-lp-kind-codeblock .cm-lp-edit-chip {
+  top: 7px;
+  right: 74px;
+}
+
+/* ---------- Frontmatter & Horizontal Rule Widgets ---------- */
+.live-editor-cm .cm-lp-frontmatter-card {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.live-editor-cm .cm-lp-frontmatter-title {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.live-editor-cm .cm-lp-frontmatter-keys {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.live-editor-cm .cm-lp-kind-hr {
+  padding: 10px 0;
+}
+
+.live-editor-cm .cm-lp-hr {
+  border: none;
+  border-top: 1px solid var(--border-default);
+  margin: 0;
+}
+
+/* ---------- Mermaid & Image Widgets ---------- */
+.live-editor-cm .cm-lp-kind-mermaid {
+  padding: 14px 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.live-editor-cm .cm-lp-mermaid-canvas {
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+  cursor: zoom-in;
+}
+
+.live-editor-cm .cm-lp-mermaid-canvas svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.live-editor-cm .cm-lp-kind-image {
+  display: flex;
+  justify-content: center;
+  padding: 6px;
+}
+
+.live-editor-cm .cm-lp-image-edit-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 4;
+  opacity: 0;
+  transition: opacity var(--transition-fast);
+}
+
+.live-editor-cm .cm-lp-kind-image:hover .cm-lp-image-edit-btn,
+.live-editor-cm .cm-lp-kind-image:focus-within .cm-lp-image-edit-btn {
+  opacity: 1;
+}
+
+.live-editor-cm .cm-lp-block-img {
+  max-width: 100%;
+  max-height: 520px;
+  border-radius: 7px;
+  cursor: zoom-in;
+  display: block;
+}
+
+.live-editor-cm .cm-lp-broken-image {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--text-muted);
+  padding: 8px 12px;
+  border: 1px dashed var(--border-default);
+  border-radius: 6px;
+}
+
+.live-editor-cm .cm-lp-inline-img-wrap {
+  display: inline-flex;
+  vertical-align: middle;
+}
+
+.live-editor-cm .cm-lp-inline-img {
+  max-height: 1.6em;
+  max-width: 240px;
+  border-radius: 3px;
+  cursor: zoom-in;
+  vertical-align: middle;
+}
+
+.live-editor-cm .cm-lp-inline-math {
+  display: inline-block;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+/* Find highlights inherit Folio's theme-calibrated .folio-find-hit / .folio-find-hit.current rules from app.css */

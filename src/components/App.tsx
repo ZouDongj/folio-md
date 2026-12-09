@@ -52,6 +52,7 @@ import type {
 } from '../types';
 
 const RichEditorPane = lazy(() => import('./RichEditorPane'));
+const LivePreviewPane = lazy(() => import('./LivePreviewPane'));
 
 const SETTINGS_KEY = 'folio-md-settings-v2';
 const SESSION_KEY = 'folio-md-session-v1';
@@ -70,7 +71,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   showRightOutline: true,
   leftSidebarTab: 'files',
   viewMode: 'read',
-  editorMode: 'wysiwyg',
+  editorMode: 'live',
   focusMode: false,
   lastFolderPath: null,
   recentFiles: [],
@@ -91,9 +92,14 @@ function loadSettings(): AppSettings {
       return { ...DEFAULT_SETTINGS, language: resolveInitialLanguage() };
     }
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const validEditorMode =
+      parsed.editorMode === 'live' || parsed.editorMode === 'wysiwyg' || parsed.editorMode === 'source'
+        ? parsed.editorMode
+        : DEFAULT_SETTINGS.editorMode;
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      editorMode: validEditorMode,
       language: resolveInitialLanguage(parsed.language),
       shortcuts: sanitizeShortcutOverrides(parsed.shortcuts),
     };
@@ -255,7 +261,11 @@ export const App: React.FC = () => {
   const [pinBoard, setPinBoard] = useState<PinBoardState | null>(null);
   const [customThemes, setCustomThemes] = useState<InstalledCustomTheme[]>([]);
   const [customThemesLoaded, setCustomThemesLoaded] = useState(false);
-  const [editorScrollRequest, setEditorScrollRequest] = useState<{ line: number; token: number } | null>(null);
+  const [editorScrollRequest, setEditorScrollRequest] = useState<{
+    tabId?: string;
+    line: number;
+    token: number;
+  } | null>(null);
   const [previewScrollRequest, setPreviewScrollRequest] = useState<{ id: string; token: number; instant?: boolean } | null>(null);
   const [sourceJumpRequest, setSourceJumpRequest] = useState<{ line: number; token: number } | null>(null);
   const [restoreScrollRequest, setRestoreScrollRequest] = useState<{
@@ -1040,7 +1050,9 @@ export const App: React.FC = () => {
         }
         const token = Date.now() + Math.random();
         setSourceJumpRequest({ line: sourceLine, token });
-        setEditorScrollRequest({ line: sourceLine, token });
+        if (settingsRef.current.viewMode !== 'read') {
+          setEditorScrollRequest({ line: sourceLine, token });
+        }
       }
     });
 
@@ -1777,7 +1789,9 @@ export const App: React.FC = () => {
       }
       const token = Date.now() + Math.random();
       setSourceJumpRequest({ line: sourceLine, token });
-      setEditorScrollRequest({ line: sourceLine, token });
+      if (settingsRef.current.viewMode !== 'read') {
+        setEditorScrollRequest({ line: sourceLine, token });
+      }
     },
     [openFilePath, updateSettings]
   );
@@ -1842,6 +1856,14 @@ export const App: React.FC = () => {
     }
   }, [confirmEditsBeforeExit, availableUpdate, pushToast, msg]);
 
+  const handleConsumeEditorScrollRequest = useCallback((token: number) => {
+    setEditorScrollRequest((curr) => (curr && curr.token === token ? null : curr));
+  }, []);
+
+  useEffect(() => {
+    setEditorScrollRequest((curr) => (curr && curr.tabId && curr.tabId !== activeTab.id ? null : curr));
+  }, [activeTab.id]);
+
   const handleJumpToHeading = useCallback(
     (id: string) => {
       const tocItem = rendered.toc.find((t) => t.id === id);
@@ -1849,14 +1871,20 @@ export const App: React.FC = () => {
       const token = Date.now() + Math.random();
 
       if (settings.viewMode === 'edit') {
-        updateSettings({ viewMode: 'split' });
-        if (typeof targetLine === 'number') {
-          setEditorScrollRequest({ line: targetLine, token });
+        if (settings.editorMode === 'live') {
+          if (typeof targetLine === 'number') {
+            setEditorScrollRequest({ tabId: activeTab.id, line: targetLine, token });
+          }
+        } else {
+          updateSettings({ viewMode: 'split' });
+          if (typeof targetLine === 'number') {
+            setEditorScrollRequest({ tabId: activeTab.id, line: targetLine, token });
+          }
+          setPreviewScrollRequest({ id, token, instant: true });
         }
-        setPreviewScrollRequest({ id, token, instant: true });
       } else if (settings.viewMode === 'split') {
         if (typeof targetLine === 'number') {
-          setEditorScrollRequest({ line: targetLine, token });
+          setEditorScrollRequest({ tabId: activeTab.id, line: targetLine, token });
         }
         setPreviewScrollRequest({ id, token, instant: false });
       } else {
@@ -1864,7 +1892,7 @@ export const App: React.FC = () => {
       }
       setActiveHeadingId(id);
     },
-    [rendered.toc, settings.viewMode, updateSettings]
+    [activeTab.id, rendered.toc, settings.viewMode, settings.editorMode, updateSettings]
   );
 
   const handleFindMatchCount = useCallback((c: number) => {
@@ -1948,11 +1976,13 @@ export const App: React.FC = () => {
   }, []);
 
   const toggleReadLiveMode = useCallback(() => {
-    const isLivePreview = settings.viewMode === 'edit' && settings.editorMode === 'wysiwyg';
-    if (isLivePreview) {
+    const isVisualOrLive =
+      settings.viewMode === 'edit' &&
+      (settings.editorMode === 'live' || settings.editorMode === 'wysiwyg');
+    if (isVisualOrLive) {
       updateSettings({ viewMode: 'read' });
     } else {
-      updateSettings({ viewMode: 'edit', editorMode: 'wysiwyg' });
+      updateSettings({ viewMode: 'edit', editorMode: 'live' });
     }
   }, [settings.viewMode, settings.editorMode, updateSettings]);
 
@@ -2385,7 +2415,38 @@ export const App: React.FC = () => {
 
           <div className={`panes ${settings.viewMode}`}>
             {showEditor &&
-              (settings.viewMode === 'edit' && settings.editorMode === 'wysiwyg' ? (
+              (settings.viewMode === 'edit' && settings.editorMode === 'live' ? (
+                <Suspense
+                  fallback={
+                    <div className="rich-editor-loading">{msg.editor.loadingLiveEditor}</div>
+                  }
+                >
+                  <LivePreviewPane
+                    language={settings.language}
+                    isMac={isMac}
+                    shortcuts={resolvedShortcuts}
+                    tabId={activeTab.id}
+                    value={activeTab.content}
+                    dirPath={activeTab.dirPath}
+                    theme={effectiveMermaidTheme}
+                    fontSize={settings.fontSize}
+                    contentWidth={settings.contentWidth}
+                    editorMode={settings.editorMode}
+                    findQuery={findQuery}
+                    findIndex={findIndex}
+                    scrollToLineRequest={editorScrollRequest}
+                    onConsumeScrollToLine={handleConsumeEditorScrollRequest}
+                    onFindMatchCount={handleFindMatchCount}
+                    onChangeEditorMode={(mode) => updateSettings({ editorMode: mode })}
+                    onChange={changeTabContent}
+                    onSaveImages={saveImagesForActiveTab}
+                    onPickImages={handlePickAndSaveImages}
+                    onOpenLightbox={setLightboxItem}
+                    onOpenRelativeLink={handleOpenRelativeLink}
+                    onClearDragOverlay={clearDragOverlay}
+                  />
+                </Suspense>
+              ) : settings.viewMode === 'edit' && settings.editorMode === 'wysiwyg' ? (
                 <Suspense
                   fallback={
                     <div className="rich-editor-loading">{msg.editor.loadingRichEditor}</div>
@@ -2424,6 +2485,7 @@ export const App: React.FC = () => {
                   findQuery={settings.viewMode === 'edit' ? findQuery : ''}
                   findIndex={findIndex}
                   scrollToLineRequest={editorScrollRequest}
+                  onConsumeScrollToLine={handleConsumeEditorScrollRequest}
                   onFindMatchCount={settings.viewMode === 'edit' ? handleFindMatchCount : undefined}
                   onChangeEditorMode={(mode) => updateSettings({ editorMode: mode })}
                   onChange={handleContentChange}

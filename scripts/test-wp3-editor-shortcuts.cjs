@@ -248,7 +248,7 @@ contextBridge.exposeInMainWorld('folioAPI', {
     // -------------------------------------------------------------------------
     // WP3-2: WYSIWYG Live Preview quick-insert shortcuts + Callout round-trip
     // -------------------------------------------------------------------------
-    // Start from a clean document in WYSIWYG Live Preview (Ctrl+N -> Ctrl+E)
+    // Start from a clean document in WYSIWYG Rich Text mode (Ctrl+N -> Ctrl+E -> switch to wysiwyg)
     await evalJS(
       `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', ctrlKey: true, bubbles: true, cancelable: true }))`
     );
@@ -256,6 +256,8 @@ contextBridge.exposeInMainWorld('folioAPI', {
     await evalJS(
       `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', code: 'KeyE', ctrlKey: true, bubbles: true, cancelable: true }))`
     );
+    await until(win, `Boolean(document.querySelector('[data-editor-mode="wysiwyg"]'))`);
+    await evalJS(`document.querySelector('[data-editor-mode="wysiwyg"]').click()`);
     await until(win, `Boolean(document.querySelector('.rich-editor-prosemirror'))`);
 
     const pressInRich = async (opts) => {

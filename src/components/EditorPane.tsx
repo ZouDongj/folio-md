@@ -64,7 +64,8 @@ interface EditorPaneProps {
   editorMode?: EditorMode;
   findQuery?: string;
   findIndex?: number;
-  scrollToLineRequest?: { line: number; token: number } | null;
+  scrollToLineRequest?: { tabId?: string; line: number; token: number } | null;
+  onConsumeScrollToLine?: (token: number) => void;
   onFindMatchCount?: (count: number) => void;
   onChangeEditorMode?: (mode: EditorMode) => void;
   onChange: (next: string) => void;
@@ -126,6 +127,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   findQuery = '',
   findIndex = 0,
   scrollToLineRequest = null,
+  onConsumeScrollToLine,
   onFindMatchCount,
   onChangeEditorMode,
   onChange,
@@ -473,6 +475,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   // Jump & scroll smoothly to an exact Markdown source line when clicking an outline heading
   useEffect(() => {
     if (!scrollToLineRequest) return;
+    if (scrollToLineRequest.tabId && scrollToLineRequest.tabId !== tabId) return;
     if (scrollToLineRequest.token === lastHandledScrollTokenRef.current) return;
     const el = textareaRef.current;
     if (!el) return;
@@ -497,9 +500,12 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     };
 
     applyJump();
-    const rafId = requestAnimationFrame(applyJump);
+    const rafId = requestAnimationFrame(() => {
+      applyJump();
+      onConsumeScrollToLine?.(scrollToLineRequest.token);
+    });
     return () => cancelAnimationFrame(rafId);
-  }, [scrollToLineRequest, normalizedValue]);
+  }, [scrollToLineRequest, normalizedValue, tabId, onConsumeScrollToLine]);
 
   const insertMarkdownImages = (
     images: SavedEditorImage[],
@@ -711,6 +717,15 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
 
         {solo && onChangeEditorMode && (
           <div className="editor-mode-switch" role="tablist" aria-label={msg.modes.editorModeAria}>
+            <button
+              type="button"
+              data-editor-mode="live"
+              className={`editor-mode-btn ${editorMode === 'live' ? 'active' : ''}`}
+              onClick={() => onChangeEditorMode('live')}
+              title={msg.modes.liveTitle}
+            >
+              {msg.modes.live}
+            </button>
             <button
               type="button"
               data-editor-mode="wysiwyg"

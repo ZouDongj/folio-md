@@ -93,6 +93,8 @@ module.exports = async function testDocumentSaves(url, tmpDir) {
     await js(key('o'));
     await until("document.title.includes('B.md')");
     await js("document.querySelector('[data-view-mode=edit]').click()");
+    await until("Boolean(document.querySelector('[data-editor-mode=wysiwyg]'))");
+    await js("document.querySelector('[data-editor-mode=wysiwyg]').click()");
     await headingIs('Original B');
     await editHeading('Draft B');
     await js(selectTab('A'));
