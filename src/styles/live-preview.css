@@ -154,26 +154,54 @@
 }
 
 .live-editor-cm .cm-lp-task-line.is-checked {
-  color: var(--text-muted);
-  text-decoration: line-through;
-  text-decoration-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .live-editor-cm .cm-lp-task-box-wrap {
   display: inline-flex;
   align-items: center;
   vertical-align: middle;
-  margin-right: 7px;
+  margin-right: 8px;
   transform: translateY(-1px);
   cursor: pointer;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 
 .live-editor-cm .cm-lp-task-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
   width: 15px;
   height: 15px;
-  accent-color: var(--accent);
-  cursor: pointer;
   margin: 0;
+  border-radius: 4px;
+  border: 1.25px solid var(--border-strong);
+  background: transparent;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.live-editor-cm .cm-lp-task-checkbox:hover {
+  border-color: var(--text-secondary);
+}
+
+.live-editor-cm .cm-lp-task-checkbox:checked {
+  background: var(--check-fill);
+  border-color: var(--check-fill);
+}
+
+.live-editor-cm .cm-lp-task-checkbox:checked::after {
+  content: '';
+  position: absolute;
+  left: 4.2px;
+  top: 1.4px;
+  width: 4px;
+  height: 7.5px;
+  border: solid var(--check-mark);
+  border-width: 0 1.6px 1.6px 0;
+  transform: rotate(45deg);
 }
 
 .live-editor-cm .cm-lp-bullet-dot {
@@ -216,12 +244,17 @@
 }
 
 /* ---------- Rendered Preview Block Widgets ---------- */
+/* Reset CodeMirror .cm-lineWrapping inherited white-space: break-spaces / overflow-wrap: anywhere
+   so pretty-printed HTML from renderMarkdown renders identically to Read mode without stray blank lines. */
 .live-editor-cm .cm-lp-block-widget {
   position: relative;
-  margin: 8px 0;
-  border-radius: 8px;
+  margin: 10px 0;
+  border-radius: var(--radius-md, 8px);
   transition: background var(--transition-fast), box-shadow var(--transition-fast);
   cursor: pointer;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 
 .live-editor-cm .cm-lp-block-widget:hover {
@@ -230,7 +263,22 @@
 
 .live-editor-cm .cm-lp-rendered-body {
   font-size: var(--reading-size, 16px);
-  line-height: 1.7;
+  line-height: 1.75;
+}
+
+.live-editor-cm .cm-lp-rendered-body pre {
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.live-editor-cm .cm-lp-rendered-body pre code {
+  white-space: inherit;
+}
+
+.live-editor-cm .cm-lp-rendered-body table {
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .live-editor-cm .cm-lp-rendered-body > :first-child {
@@ -289,10 +337,31 @@
   gap: 5px;
 }
 
-/* Keep Copy button visible inside rendered code blocks without colliding with edit chip */
-.live-editor-cm .cm-lp-kind-codeblock .cm-lp-edit-chip {
-  top: 7px;
-  right: 74px;
+/* Code block header inline edit chip aligns cleanly alongside the Copy button */
+.live-editor-cm .cm-lp-code-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 2.5px 7px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--transition-fast), background var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.live-editor-cm .code-block-card:hover .cm-lp-code-edit-btn,
+.live-editor-cm .cm-lp-code-edit-btn:focus-visible {
+  opacity: 1;
+}
+
+.live-editor-cm .cm-lp-code-edit-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 /* ---------- Frontmatter & Horizontal Rule Widgets ---------- */
@@ -390,6 +459,9 @@
 .live-editor-cm .cm-lp-inline-img-wrap {
   display: inline-flex;
   vertical-align: middle;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 
 .live-editor-cm .cm-lp-inline-img {
@@ -404,6 +476,9 @@
   display: inline-block;
   padding: 0 2px;
   cursor: pointer;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 
 /* Find highlights inherit Folio's theme-calibrated .folio-find-hit / .folio-find-hit.current rules from app.css */

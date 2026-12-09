@@ -257,14 +257,21 @@ export class RenderedBlockWidget extends WidgetType {
       wrap.appendChild(body);
     }
 
-    // Floating hover badge hinting click-to-edit
+    // Floating hover badge hinting click-to-edit (code blocks mount it cleanly inside .card-header-actions)
     const editBtn = document.createElement('button');
     editBtn.type = 'button';
-    editBtn.className = 'cm-lp-edit-chip';
     editBtn.setAttribute('data-lp-edit-source', 'true');
     editBtn.title = msg.editor.editBlockSource;
     editBtn.textContent = '</>';
-    wrap.appendChild(editBtn);
+    const codeHeaderActions =
+      this.kind === 'codeblock' ? wrap.querySelector<HTMLElement>('.card-header-actions') : null;
+    if (codeHeaderActions) {
+      editBtn.className = 'cm-lp-code-edit-btn';
+      codeHeaderActions.prepend(editBtn);
+    } else {
+      editBtn.className = 'cm-lp-edit-chip';
+      wrap.appendChild(editBtn);
+    }
 
     wrap.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;

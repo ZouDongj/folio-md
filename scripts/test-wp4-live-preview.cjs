@@ -226,6 +226,25 @@ contextBridge.exposeInMainWorld('folioAPI', {
     assert.equal(renderedWidgets.hasInlineMath, true, 'Inactive inline $...$ must render KaTeX');
     assert.equal(renderedWidgets.headingHasSyntax, true, 'Active heading line at cursor must reveal # syntax marker');
 
+    // Verify rendered preview widgets reset CM6 .cm-lineWrapping white-space so code cards stay compact
+    const codeCardGeometry = await evalJS(`(() => {
+      const widget = document.querySelector('.cm-lp-kind-codeblock');
+      const header = widget?.querySelector('.code-block-header');
+      const pre = widget?.querySelector('pre');
+      return {
+        widgetWhiteSpace: widget ? getComputedStyle(widget).whiteSpace : '',
+        preWhiteSpace: pre ? getComputedStyle(pre).whiteSpace : '',
+        headerHeight: header ? Math.round(header.getBoundingClientRect().height) : 999,
+        cardHeight: widget ? Math.round(widget.getBoundingClientRect().height) : 999,
+        hasInlineEditChip: Boolean(header?.querySelector('[data-lp-edit-source="true"]')),
+      };
+    })()`);
+    assert.equal(codeCardGeometry.widgetWhiteSpace, 'normal', 'Block widget must reset CM6 white-space: break-spaces');
+    assert.equal(codeCardGeometry.preWhiteSpace, 'pre', 'Rendered code <pre> must preserve white-space: pre');
+    assert.ok(codeCardGeometry.headerHeight <= 44, `Code block header must stay compact (got ${codeCardGeometry.headerHeight}px)`);
+    assert.ok(codeCardGeometry.cardHeight <= 120, `1-line code block card must stay compact without phantom newlines (got ${codeCardGeometry.cardHeight}px)`);
+    assert.equal(codeCardGeometry.hasInlineEditChip, true, 'Code block </> edit button must sit cleanly inside .code-block-header');
+
     // Click CodeBlock Copy button -> must NOT unfold the code block and must copy raw code
     const copiedCode = await evalJS(`(async () => {
       let written = '';
