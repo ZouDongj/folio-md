@@ -14,6 +14,11 @@ import {
   X,
 } from 'lucide-react';
 import { getMessages } from '../lib/i18n';
+import {
+  formatShortcutForDisplay,
+  resolveShortcutBindings,
+  type ResolvedShortcutBindings,
+} from '../lib/shortcuts';
 import type {
   FileTreeNode,
   FolderSearchFileResult,
@@ -26,6 +31,7 @@ import type {
 interface SidebarProps {
   language: Language;
   isMac?: boolean;
+  shortcuts?: ResolvedShortcutBindings;
   activeTab: SidebarTab;
   onSelectTab: (tab: SidebarTab) => void;
   folderPath: string | null;
@@ -73,6 +79,7 @@ function filterTree(nodes: FileTreeNode[], query: string): FileTreeNode[] {
 export const Sidebar: React.FC<SidebarProps> = ({
   language,
   isMac = false,
+  shortcuts,
   activeTab,
   onSelectTab,
   folderPath,
@@ -111,6 +118,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const focusTimerRef = useRef<number | null>(null);
   const creatingSubmitRef = useRef(false);
   const msg = getMessages(language);
+  const resolvedShortcuts = shortcuts || resolveShortcutBindings();
+  const sidebarShortcut = formatShortcutForDisplay(resolvedShortcuts['view.toggleSidebar'], isMac);
+  const openFileShortcut = formatShortcutForDisplay(resolvedShortcuts['file.open'], isMac);
+  const openFolderShortcut = formatShortcutForDisplay(resolvedShortcuts['file.openFolder'], isMac);
+  const newTabShortcut = formatShortcutForDisplay(resolvedShortcuts['file.newTab'], isMac);
 
   useEffect(() => {
     return () => {
@@ -302,7 +314,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             data-action="collapse-sidebar"
             style={{ height: 26, minWidth: 26, padding: 0 }}
             onClick={onCollapse}
-            title={msg.topbar.collapseSidebar}
+            title={`${msg.topbar.collapseSidebar} (${sidebarShortcut})`}
           >
             <PanelLeftClose size={14.5} strokeWidth={1.6} />
           </button>
@@ -513,12 +525,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <button type="button" className="sidebar-action-btn" onClick={onOpenFolder}>
                     <FolderOpen size={13.5} strokeWidth={1.6} />
                     <span>{msg.sidebar.openFolder}</span>
-                    <span className="shortcut-hint">{isMac ? '⌘⇧O' : 'Ctrl+Shift+O'}</span>
+                    <span className="shortcut-hint">{openFolderShortcut}</span>
                   </button>
                   <button type="button" className="sidebar-action-btn" onClick={onOpenFile}>
                     <FileText size={13.5} strokeWidth={1.6} />
                     <span>{msg.sidebar.openDocument}</span>
-                    <span className="shortcut-hint">{isMac ? '⌘O' : 'Ctrl+O'}</span>
+                    <span className="shortcut-hint">{openFileShortcut}</span>
                   </button>
                 </div>
               </div>
@@ -604,7 +616,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           className="sidebar-footer-btn"
           onClick={onOpenFile}
-          title={msg.sidebar.openFileTitle}
+          title={`${msg.sidebar.openFileTitle} (${openFileShortcut})`}
         >
           <FileText size={13} strokeWidth={1.6} />
           <span>{msg.sidebar.open}</span>
@@ -613,7 +625,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           className="sidebar-footer-btn"
           onClick={onNewBlankTab}
-          title={msg.sidebar.newDocTitle}
+          title={`${msg.sidebar.newDocTitle} (${newTabShortcut})`}
         >
           <Plus size={13.5} strokeWidth={1.6} />
           <span>{msg.sidebar.newBtn}</span>

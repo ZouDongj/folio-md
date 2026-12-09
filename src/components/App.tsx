@@ -19,6 +19,14 @@ import {
 } from '../lib/editorImages';
 import { renderMarkdown } from '../lib/markdown';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../lib/escapeStack';
+import {
+  formatShortcutForDisplay,
+  isEditableTargetElement,
+  isShortcutCaptureActive,
+  matchShortcutEvent,
+  resolveShortcutBindings,
+  sanitizeShortcutOverrides,
+} from '../lib/shortcuts';
 import { getWelcomeMarkdown } from '../lib/welcomeDoc';
 import { TitleBar, type SettingsTabId } from './TitleBar';
 import { Sidebar } from './Sidebar';
@@ -66,6 +74,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   focusMode: false,
   lastFolderPath: null,
   recentFiles: [],
+  shortcuts: {},
 };
 
 const THEME_OVERLAY_COLORS: Record<BuiltInThemeId, { color: string; symbol: string }> = {
@@ -86,6 +95,7 @@ function loadSettings(): AppSettings {
       ...DEFAULT_SETTINGS,
       ...parsed,
       language: resolveInitialLanguage(parsed.language),
+      shortcuts: sanitizeShortcutOverrides(parsed.shortcuts),
     };
   } catch {
     return { ...DEFAULT_SETTINGS, language: resolveInitialLanguage() };
@@ -223,6 +233,7 @@ export const App: React.FC = () => {
   const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
   const [isScrolled, setIsScrolled] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
+  const [findFocusToken, setFindFocusToken] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [lightboxItem, setLightboxItem] = useState<MediaLightboxItem | null>(null);
   const [settingsOpenRequest, setSettingsOpenRequest] = useState<{
@@ -370,7 +381,13 @@ export const App: React.FC = () => {
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => {
-      const next = { ...prev, ...patch };
+      const next = {
+        ...prev,
+        ...patch,
+        ...(patch.shortcuts !== undefined
+          ? { shortcuts: sanitizeShortcutOverrides(patch.shortcuts) }
+          : {}),
+      };
       try {
         localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
       } catch {}
@@ -1910,6 +1927,44 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const lastNonSplitViewModeRef = useRef<'read' | 'edit'>(
+    settings.viewMode === 'edit' ? 'edit' : 'read'
+  );
+
+  useEffect(() => {
+    if (settings.viewMode !== 'split') {
+      lastNonSplitViewModeRef.current = settings.viewMode;
+    }
+  }, [settings.viewMode]);
+
+  const resolvedShortcuts = useMemo(
+    () => resolveShortcutBindings(settings.shortcuts),
+    [settings.shortcuts]
+  );
+
+  const openOrFocusFind = useCallback(() => {
+    setFindOpen(true);
+    setFindFocusToken((n) => n + 1);
+  }, []);
+
+  const toggleReadLiveMode = useCallback(() => {
+    const isLivePreview = settings.viewMode === 'edit' && settings.editorMode === 'wysiwyg';
+    if (isLivePreview) {
+      updateSettings({ viewMode: 'read' });
+    } else {
+      updateSettings({ viewMode: 'edit', editorMode: 'wysiwyg' });
+    }
+  }, [settings.viewMode, settings.editorMode, updateSettings]);
+
+  const toggleSplitMode = useCallback(() => {
+    if (settings.viewMode === 'split') {
+      updateSettings({ viewMode: lastNonSplitViewModeRef.current });
+    } else {
+      lastNonSplitViewModeRef.current = settings.viewMode;
+      updateSettings({ viewMode: 'split' });
+    }
+  }, [settings.viewMode, updateSettings]);
+
   const toggleFocusMode = useCallback(() => {
     updateSettings({ focusMode: !settings.focusMode });
   }, [settings.focusMode, updateSettings]);
@@ -1927,84 +1982,76 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      const mod = e.ctrlKey || e.metaKey;
-      if (!mod) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || isShortcutCaptureActive()) return;
+      const actionId = matchShortcutEvent(
+        e,
+        resolvedShortcuts,
+        isMac,
+        isEditableTargetElement(e.target)
+      );
+      if (!actionId) return;
 
-      const key = e.key.toLowerCase();
-      if (key === 'p' && e.shiftKey) {
-        e.preventDefault();
-        setPaletteOpen((v) => !v);
-        return;
-      }
-      if (key === 'k' && !e.shiftKey) {
-        const targetEl = e.target as HTMLElement | null;
-        const inEditable = Boolean(
-          targetEl &&
-            (targetEl.tagName === 'INPUT' ||
-              targetEl.tagName === 'TEXTAREA' ||
-              targetEl.isContentEditable ||
-              targetEl.closest('.ProseMirror'))
-        );
-        if (!inEditable) {
-          e.preventDefault();
+      e.preventDefault();
+      e.stopPropagation();
+      switch (actionId) {
+        case 'nav.commandPalette':
           setPaletteOpen((v) => !v);
-          return;
-        }
-      }
-      if (key === ',') {
-        e.preventDefault();
-        setSettingsOpenRequest({ token: Date.now() + Math.random() });
-      } else if (key === 'o' && e.shiftKey) {
-        e.preventDefault();
-        handleOpenFolderDialog();
-      } else if (key === 'o') {
-        e.preventDefault();
-        handleOpenFileDialog();
-      } else if (key === 's' && e.shiftKey) {
-        e.preventDefault();
-        handleSaveAs();
-      } else if (key === 's') {
-        e.preventDefault();
-        handleSave();
-      } else if (key === 'n') {
-        e.preventDefault();
-        handleNewBlankTab();
-      } else if (key === 'w') {
-        e.preventDefault();
-        handleCloseTab(activeTab.id);
-      } else if (key === 'e') {
-        e.preventDefault();
-        const cycle =
-          settings.viewMode === 'read' ? 'split' : settings.viewMode === 'split' ? 'edit' : 'read';
-        updateSettings({ viewMode: cycle });
-      } else if (key === '\\') {
-        e.preventDefault();
-        if (settings.focusMode) {
-          updateSettings({ focusMode: false, showLeftSidebar: true });
-        } else {
-          updateSettings({ showLeftSidebar: !settings.showLeftSidebar });
-        }
-      } else if (key === 'f' && e.shiftKey) {
-        e.preventDefault();
-        toggleFocusMode();
-      } else if (key === 'f') {
-        e.preventDefault();
-        setFindOpen(true);
-      } else if (key === '=' || key === '+') {
-        e.preventDefault();
-        updateSettings({ fontSize: Math.min(23, settings.fontSize + 1) });
-      } else if (key === '-') {
-        e.preventDefault();
-        updateSettings({ fontSize: Math.max(13, settings.fontSize - 1) });
+          break;
+        case 'nav.settings':
+          setSettingsOpenRequest({ token: Date.now() + Math.random() });
+          break;
+        case 'nav.find':
+          openOrFocusFind();
+          break;
+        case 'file.openFolder':
+          handleOpenFolderDialog();
+          break;
+        case 'file.open':
+          handleOpenFileDialog();
+          break;
+        case 'file.saveAs':
+          handleSaveAs();
+          break;
+        case 'file.save':
+          handleSave();
+          break;
+        case 'file.newTab':
+          handleNewBlankTab();
+          break;
+        case 'file.closeTab':
+          handleCloseTab(activeTab.id);
+          break;
+        case 'view.toggleReadLive':
+          toggleReadLiveMode();
+          break;
+        case 'view.toggleSplit':
+          toggleSplitMode();
+          break;
+        case 'view.toggleSidebar':
+          if (settings.focusMode) {
+            updateSettings({ focusMode: false, showLeftSidebar: true });
+          } else {
+            updateSettings({ showLeftSidebar: !settings.showLeftSidebar });
+          }
+          break;
+        case 'view.toggleFocus':
+          toggleFocusMode();
+          break;
+        case 'view.zoomIn':
+          updateSettings({ fontSize: Math.min(23, settings.fontSize + 1) });
+          break;
+        case 'view.zoomOut':
+          updateSettings({ fontSize: Math.max(13, settings.fontSize - 1) });
+          break;
       }
     };
 
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [
     activeTab.id,
-    settings.viewMode,
+    isMac,
+    resolvedShortcuts,
     settings.showLeftSidebar,
     settings.focusMode,
     settings.fontSize,
@@ -2014,6 +2061,9 @@ export const App: React.FC = () => {
     handleSaveAs,
     handleNewBlankTab,
     handleCloseTab,
+    openOrFocusFind,
+    toggleReadLiveMode,
+    toggleSplitMode,
     toggleFocusMode,
     updateSettings,
   ]);
@@ -2132,6 +2182,7 @@ export const App: React.FC = () => {
         <Sidebar
           language={settings.language}
           isMac={isMac}
+          shortcuts={resolvedShortcuts}
           activeTab={settings.leftSidebarTab}
           onSelectTab={(tab) => updateSettings({ leftSidebarTab: tab })}
           folderPath={folderPath}
@@ -2161,6 +2212,7 @@ export const App: React.FC = () => {
         <TitleBar
           settings={settings}
           isMac={isMac}
+          shortcuts={resolvedShortcuts}
           customThemes={customThemes}
           settingsOpenRequest={settingsOpenRequest}
           docTitle={activeTab.title}
@@ -2203,7 +2255,7 @@ export const App: React.FC = () => {
                     type="button"
                     className="tab-close"
                     onClick={(e) => handleCloseTab(tab.id, e)}
-                    title={msg.common.closeTabTitle}
+                    title={`${msg.common.close} (${formatShortcutForDisplay(resolvedShortcuts['file.closeTab'], isMac)})`}
                   >
                     <X size={11.5} />
                   </button>
@@ -2214,7 +2266,7 @@ export const App: React.FC = () => {
               type="button"
               className="tab-add-btn"
               onClick={handleNewBlankTab}
-              title={msg.sidebar.newDocTitle}
+              title={`${msg.shortcuts.actions['file.newTab']} (${formatShortcutForDisplay(resolvedShortcuts['file.newTab'], isMac)})`}
             >
               <Plus size={13.5} />
             </button>
@@ -2310,6 +2362,7 @@ export const App: React.FC = () => {
               query={findQuery}
               matchCount={findMatchCount}
               currentIndex={findIndex}
+              focusToken={findFocusToken}
               onChangeQuery={(q) => {
                 setFindQuery(q);
                 setFindIndex(0);
@@ -2464,6 +2517,7 @@ export const App: React.FC = () => {
         open={paletteOpen}
         isMac={isMac}
         settings={settings}
+        shortcuts={resolvedShortcuts}
         customThemes={customThemes}
         tabs={tabs}
         activeTabId={activeTab.id}
@@ -2479,6 +2533,8 @@ export const App: React.FC = () => {
         onFocusFolderContentSearch={handleFocusFolderContentSearch}
         onTogglePinWindow={handleTogglePinWindow}
         onToggleFocusMode={toggleFocusMode}
+        onToggleReadLiveMode={toggleReadLiveMode}
+        onToggleSplitMode={toggleSplitMode}
         onOpenSettings={() =>
           setSettingsOpenRequest({ tab: 'appearance', token: Date.now() + Math.random() })
         }

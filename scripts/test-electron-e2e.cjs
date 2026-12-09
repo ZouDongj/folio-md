@@ -2272,6 +2272,7 @@ async function runTests() {
     await require('./test-c1-security.cjs')({ url, tmpDir });
     await require('./test-c2-regressions.cjs')({ url, tmpDir });
     await require('./test-wp1-lightbox.cjs')({ url, tmpDir });
+    await require('./test-wp2-shortcuts.cjs')({ url, tmpDir });
     console.log('\nALL REGRESSION TESTS PASSED!');
   } finally {
     if (win && !win.isDestroyed()) win.destroy();

@@ -257,6 +257,7 @@ export interface AppSettings {
   focusMode: boolean;
   lastFolderPath: string | null;
   recentFiles: RecentFile[];
+  shortcuts?: Record<string, string>;
 }
 
 export interface FolioAPI {

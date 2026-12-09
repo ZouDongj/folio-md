@@ -23,6 +23,12 @@ import {
 import { getCustomThemeDisplayName } from '../lib/customThemes';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../lib/escapeStack';
 import { getMessages } from '../lib/i18n';
+import {
+  formatShortcutForDisplay,
+  resolveShortcutBindings,
+  type ResolvedShortcutBindings,
+} from '../lib/shortcuts';
+import { ShortcutSettingsPanel } from './ShortcutSettingsPanel';
 import type {
   AppSettings,
   BuiltInThemeId,
@@ -38,6 +44,7 @@ export type SettingsTabId = 'appearance' | 'typography' | 'general';
 interface TitleBarProps {
   settings: AppSettings;
   isMac?: boolean;
+  shortcuts?: ResolvedShortcutBindings;
   customThemes: InstalledCustomTheme[];
   settingsOpenRequest?: { tab?: SettingsTabId; token: number } | null;
   docTitle: string;
@@ -175,6 +182,7 @@ function LocalFontPicker({
 export const TitleBar: React.FC<TitleBarProps> = ({
   settings,
   isMac = false,
+  shortcuts,
   customThemes,
   settingsOpenRequest,
   docTitle,
@@ -200,7 +208,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const menuRef = useRef<HTMLDivElement>(null);
   const appearanceButton = useRef<HTMLButtonElement>(null);
   const msg = getMessages(settings.language);
-  const mod = isMac ? '⌘' : 'Ctrl+';
+  const resolvedShortcuts = shortcuts || resolveShortcutBindings(settings.shortcuts);
+  const readLiveShortcut = formatShortcutForDisplay(resolvedShortcuts['view.toggleReadLive'], isMac);
+  const splitShortcut = formatShortcutForDisplay(resolvedShortcuts['view.toggleSplit'], isMac);
+  const sidebarShortcut = formatShortcutForDisplay(resolvedShortcuts['view.toggleSidebar'], isMac);
+  const findShortcut = formatShortcutForDisplay(resolvedShortcuts['nav.find'], isMac);
+  const saveShortcut = formatShortcutForDisplay(resolvedShortcuts['file.save'], isMac);
+  const settingsShortcut = formatShortcutForDisplay(resolvedShortcuts['nav.settings'], isMac);
+  const focusShortcut = formatShortcutForDisplay(resolvedShortcuts['view.toggleFocus'], isMac);
 
   useEffect(() => {
     if (!settingsOpenRequest) return;
@@ -254,7 +269,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 ? onToggleFocus()
                 : onUpdateSettings({ showLeftSidebar: true })
             }
-            title={msg.topbar.expandSidebar}
+            title={`${msg.topbar.expandSidebar} (${sidebarShortcut})`}
           >
             <PanelLeft size={15} strokeWidth={1.65} />
           </button>
@@ -279,7 +294,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             data-view-mode="read"
             className={`mode-pill-btn ${settings.viewMode === 'read' ? 'active' : ''}`}
             onClick={() => setMode('read')}
-            title={msg.modes.readTitle}
+            title={`${msg.modes.read} (${readLiveShortcut})`}
           >
             {msg.modes.read}
           </button>
@@ -288,7 +303,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             data-view-mode="split"
             className={`mode-pill-btn ${settings.viewMode === 'split' ? 'active' : ''}`}
             onClick={() => setMode('split')}
-            title={msg.modes.splitTitle}
+            title={`${msg.modes.split} (${splitShortcut})`}
           >
             {msg.modes.split}
           </button>
@@ -297,7 +312,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             data-view-mode="edit"
             className={`mode-pill-btn ${settings.viewMode === 'edit' ? 'active' : ''}`}
             onClick={() => setMode('edit')}
-            title={msg.modes.editTitle}
+            title={`${msg.modes.edit} (${readLiveShortcut})`}
           >
             {msg.modes.edit}
           </button>
@@ -311,7 +326,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             type="button"
             className="icon-btn primary"
             onClick={onSave}
-            title={msg.topbar.saveCurrentTitle}
+            title={`${msg.common.save} (${saveShortcut})`}
           >
             <Save size={13.5} strokeWidth={1.8} />
             <span>{msg.common.save}</span>
@@ -323,7 +338,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           className="icon-btn"
           data-action="find"
           onClick={onToggleFind}
-          title={msg.topbar.findTitle}
+          title={`${msg.shortcuts.actions['nav.find']} (${findShortcut})`}
         >
           <Search size={14.5} strokeWidth={1.65} />
         </button>
@@ -403,10 +418,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             data-action-settings="true"
             ref={appearanceButton}
             aria-expanded={openMenu === 'appearance'}
-            aria-label={msg.topbar.appearanceTitle}
+            aria-label={`${msg.appearance.settingsTitle} (${settingsShortcut})`}
             className={`icon-btn ${openMenu === 'appearance' ? 'active' : ''}`}
             onClick={() => setOpenMenu(openMenu === 'appearance' ? null : 'appearance')}
-            title={msg.topbar.appearanceTitle}
+            title={`${msg.appearance.settingsTitle} (${settingsShortcut})`}
           >
             <Settings size={14.5} strokeWidth={1.65} />
           </button>
@@ -670,27 +685,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                     </div>
                   </div>
 
-                  <div className="popover-section">
-                    <div className="popover-label">{msg.appearance.shortcutsTitle}</div>
-                    <div className="settings-shortcuts">
-                      <div className="settings-shortcut-row">
-                        <span>{msg.appearance.shortcutPalette}</span>
-                        <kbd>{mod}K</kbd>
-                      </div>
-                      <div className="settings-shortcut-row">
-                        <span>{msg.appearance.shortcutPin}</span>
-                        <kbd>Alt+Shift+P</kbd>
-                      </div>
-                      <div className="settings-shortcut-row">
-                        <span>{msg.appearance.shortcutFocus}</span>
-                        <kbd>{mod}Shift+F</kbd>
-                      </div>
-                      <div className="settings-shortcut-row">
-                        <span>{msg.appearance.shortcutSettings}</span>
-                        <kbd>{mod},</kbd>
-                      </div>
-                    </div>
-                  </div>
+                  <ShortcutSettingsPanel
+                    language={settings.language}
+                    isMac={isMac}
+                    overrides={settings.shortcuts}
+                    onChangeOverrides={(nextShortcuts) =>
+                      onUpdateSettings({ shortcuts: nextShortcuts })
+                    }
+                  />
                 </div>
               )}
             </div>
@@ -702,7 +704,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           data-action="focus-mode"
           className={`icon-btn ${settings.focusMode ? 'active' : ''}`}
           onClick={onToggleFocus}
-          title={settings.focusMode ? msg.topbar.exitFocus : msg.topbar.enterFocus}
+          title={`${settings.focusMode ? msg.topbar.exitFocus : msg.shortcuts.actions['view.toggleFocus']} (${focusShortcut})`}
         >
           {settings.focusMode ? (
             <Minimize2 size={14} strokeWidth={1.65} />

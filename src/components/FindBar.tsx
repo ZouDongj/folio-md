@@ -9,6 +9,7 @@ interface FindBarProps {
   query: string;
   matchCount: number;
   currentIndex: number;
+  focusToken?: number;
   onChangeQuery: (q: string) => void;
   onNext: () => void;
   onPrev: () => void;
@@ -20,6 +21,7 @@ export const FindBar: React.FC<FindBarProps> = ({
   query,
   matchCount,
   currentIndex,
+  focusToken = 0,
   onChangeQuery,
   onNext,
   onPrev,
@@ -33,7 +35,7 @@ export const FindBar: React.FC<FindBarProps> = ({
   useEffect(() => {
     inputRef.current?.focus();
     inputRef.current?.select();
-  }, []);
+  }, [focusToken]);
 
   return (
     <div className="find-bar" role="search">

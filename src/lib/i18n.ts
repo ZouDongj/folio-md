@@ -1,4 +1,5 @@
 import type { BuiltInThemeId, ContentWidth, FontStyle, Language } from '../types';
+import type { ShortcutActionId, ShortcutCategory } from './shortcuts';
 
 export function isValidLanguage(value: unknown): value is Language {
   return value === 'zh-CN' || value === 'en';
@@ -325,6 +326,18 @@ export interface Messages {
     imageSaveBeforeInsertConfirm: string;
     imageDropRequiresEdit: string;
   };
+  shortcuts: {
+    categories: Record<ShortcutCategory, string>;
+    actions: Record<ShortcutActionId, string>;
+    recordingHint: string;
+    clickToRebind: string;
+    resetSingle: string;
+    resetAll: string;
+    errorNeedsModifier: string;
+    errorReserved: string;
+    errorUnsupported: string;
+    errorConflict: (otherAction: string, combo: string) => string;
+  };
 }
 
 const ZH_CN: Messages = {
@@ -360,8 +373,8 @@ const ZH_CN: Messages = {
     editorModeAria: '编辑方式',
   },
   topbar: {
-    expandSidebar: '展开侧边栏 (Ctrl+\\)',
-    collapseSidebar: '收起侧边栏 (Ctrl+\\)',
+    expandSidebar: '展开侧边栏',
+    collapseSidebar: '收起侧边栏',
     findTitle: '查找 (Ctrl+F)',
     exportTitle: '导出文档',
     exportPdf: '导出为 PDF',
@@ -370,7 +383,7 @@ const ZH_CN: Messages = {
     saveAsMd: '另存为 Markdown',
     appearanceTitle: '设置 (Ctrl+,)',
     enterFocus: '专注阅读模式 (Ctrl+Shift+F)',
-    exitFocus: '退出专注模式 (Ctrl+Shift+F)',
+    exitFocus: '退出专注模式',
     outlineTitle: '目录大纲',
     saveCurrentTitle: '保存当前文档 (Ctrl+S)',
     unsavedChanges: '有未保存更改',
@@ -454,9 +467,9 @@ const ZH_CN: Messages = {
     removeRecentTitle: '从最近列表中移除',
     noOutline: '无标题大纲',
     open: '打开',
-    openFileTitle: '打开文件 (Ctrl+O)',
+    openFileTitle: '打开文件',
     newBtn: '新建',
-    newDocTitle: '新建文档 (Ctrl+N)',
+    newDocTitle: '新建文档',
   },
   outline: {
     title: '目录',
@@ -653,6 +666,39 @@ const ZH_CN: Messages = {
     imageSaveBeforeInsertConfirm: '插入本地图片前需要先保存当前文档，现在保存吗？',
     imageDropRequiresEdit: '切换到「分屏」或「编辑」模式后，拖入图片可直接插入文档',
   },
+  shortcuts: {
+    categories: {
+      view: '视图与缩放',
+      navigation: '导航与工具',
+      file: '文件与标签页',
+      editor: '编辑快捷插入',
+    },
+    actions: {
+      'view.toggleReadLive': '切换只读 / 实时预览',
+      'view.toggleSplit': '切换分栏源码模式',
+      'view.toggleSidebar': '切换左侧边栏',
+      'view.toggleFocus': '专注阅读模式',
+      'view.zoomIn': '增大阅读字号',
+      'view.zoomOut': '减小阅读字号',
+      'nav.commandPalette': '命令面板',
+      'nav.find': '文档内查找',
+      'nav.settings': '打开设置',
+      'file.open': '打开文件',
+      'file.openFolder': '打开文件夹',
+      'file.newTab': '新建空白文档',
+      'file.save': '保存文档',
+      'file.saveAs': '另存为',
+      'file.closeTab': '关闭当前标签页',
+    },
+    recordingHint: '按下组合键… (Esc)',
+    clickToRebind: '点击修改快捷键',
+    resetSingle: '恢复默认',
+    resetAll: '全部重置',
+    errorNeedsModifier: '请包含 Ctrl / Cmd / Alt（或使用 F1–F12 功能键）',
+    errorReserved: '该组合键为系统/编辑保留快捷键，无法占用',
+    errorUnsupported: '暂不支持该按键作为快捷键',
+    errorConflict: (otherAction, combo) => `${combo} 已被「${otherAction}」占用`,
+  },
 };
 
 const EN: Messages = {
@@ -688,8 +734,8 @@ const EN: Messages = {
     editorModeAria: 'Editor mode',
   },
   topbar: {
-    expandSidebar: 'Show sidebar (Ctrl+\\)',
-    collapseSidebar: 'Hide sidebar (Ctrl+\\)',
+    expandSidebar: 'Show sidebar',
+    collapseSidebar: 'Hide sidebar',
     findTitle: 'Find in document (Ctrl+F)',
     exportTitle: 'Export document',
     exportPdf: 'Export as PDF',
@@ -698,7 +744,7 @@ const EN: Messages = {
     saveAsMd: 'Save as Markdown',
     appearanceTitle: 'Settings (Ctrl+,)',
     enterFocus: 'Focus reading mode (Ctrl+Shift+F)',
-    exitFocus: 'Exit focus mode (Ctrl+Shift+F)',
+    exitFocus: 'Exit focus mode',
     outlineTitle: 'Outline',
     saveCurrentTitle: 'Save current file (Ctrl+S)',
     unsavedChanges: 'Unsaved changes',
@@ -782,9 +828,9 @@ const EN: Messages = {
     removeRecentTitle: 'Remove from recent',
     noOutline: 'No headings found',
     open: 'Open',
-    openFileTitle: 'Open file (Ctrl+O)',
+    openFileTitle: 'Open file',
     newBtn: 'New',
-    newDocTitle: 'New document (Ctrl+N)',
+    newDocTitle: 'New document',
   },
   outline: {
     title: 'Outline',
@@ -981,6 +1027,39 @@ const EN: Messages = {
     imageNeedsSave: 'Save this document first before inserting local images',
     imageSaveBeforeInsertConfirm: 'Please save this document before inserting local images. Save now?',
     imageDropRequiresEdit: 'Switch to Split or Edit mode to drop images into the document',
+  },
+  shortcuts: {
+    categories: {
+      view: 'View & Zoom',
+      navigation: 'Navigation & Tools',
+      file: 'Files & Tabs',
+      editor: 'Quick Insert',
+    },
+    actions: {
+      'view.toggleReadLive': 'Toggle Read / Live Preview',
+      'view.toggleSplit': 'Toggle Split Source Mode',
+      'view.toggleSidebar': 'Toggle Sidebar',
+      'view.toggleFocus': 'Toggle Focus Mode',
+      'view.zoomIn': 'Increase Font Size',
+      'view.zoomOut': 'Decrease Font Size',
+      'nav.commandPalette': 'Command Palette',
+      'nav.find': 'Find in Document',
+      'nav.settings': 'Open Settings',
+      'file.open': 'Open File',
+      'file.openFolder': 'Open Folder',
+      'file.newTab': 'New Blank Document',
+      'file.save': 'Save Document',
+      'file.saveAs': 'Save As',
+      'file.closeTab': 'Close Current Tab',
+    },
+    recordingHint: 'Press keys… (Esc)',
+    clickToRebind: 'Click to change shortcut',
+    resetSingle: 'Reset to default',
+    resetAll: 'Reset All',
+    errorNeedsModifier: 'Include Ctrl / Cmd / Alt (or use F1–F12)',
+    errorReserved: 'This shortcut is reserved for system or clipboard editing',
+    errorUnsupported: 'This key cannot be bound as a shortcut',
+    errorConflict: (otherAction, combo) => `${combo} is already bound to "${otherAction}"`,
   },
 };
 

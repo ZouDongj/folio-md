@@ -19,6 +19,11 @@ import {
 import { getCustomThemeDisplayName } from '../lib/customThemes';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../lib/escapeStack';
 import { getMessages } from '../lib/i18n';
+import {
+  formatShortcutForDisplay,
+  resolveShortcutBindings,
+  type ResolvedShortcutBindings,
+} from '../lib/shortcuts';
 import type {
   AppSettings,
   BuiltInThemeId,
@@ -44,6 +49,7 @@ interface CommandPaletteProps {
   open: boolean;
   isMac?: boolean;
   settings: AppSettings;
+  shortcuts?: ResolvedShortcutBindings;
   customThemes: InstalledCustomTheme[];
   tabs: DocTab[];
   activeTabId: string;
@@ -59,6 +65,8 @@ interface CommandPaletteProps {
   onFocusFolderContentSearch: () => void;
   onTogglePinWindow: () => void;
   onToggleFocusMode: () => void;
+  onToggleReadLiveMode?: () => void;
+  onToggleSplitMode?: () => void;
   onOpenSettings: () => void;
   onExportPdf: () => void;
   onExportHtml: () => void;
@@ -85,6 +93,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   isMac = false,
   settings,
+  shortcuts,
   customThemes,
   tabs,
   activeTabId,
@@ -100,6 +109,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onFocusFolderContentSearch,
   onTogglePinWindow,
   onToggleFocusMode,
+  onToggleReadLiveMode,
+  onToggleSplitMode,
   onOpenSettings,
   onExportPdf,
   onExportHtml,
@@ -111,7 +122,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const msg = getMessages(settings.language);
-  const mod = isMac ? '⌘' : 'Ctrl+';
+  const resolvedShortcuts = useMemo(
+    () => shortcuts || resolveShortcutBindings(settings.shortcuts),
+    [shortcuts, settings.shortcuts]
+  );
+  const fmtShortcut = (id: keyof ResolvedShortcutBindings) =>
+    formatShortcutForDisplay(resolvedShortcuts[id], isMac);
 
   useEscapeLayer(open, onClose, ESCAPE_PRIORITY.MODAL);
 
@@ -195,7 +211,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'action:toggle-pin',
         group: msg.palette.groupActions,
         label: msg.palette.togglePinWindow,
-        shortcut: 'Alt+Shift+P',
+        shortcut: formatShortcutForDisplay('Alt+Shift+P', isMac),
         keywords: 'pin desktop reference excerpt float 桌面 摘录 置顶 参考窗',
         icon: <Pin size={14} strokeWidth={1.65} />,
         onSelect: onTogglePinWindow,
@@ -228,7 +244,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'action:open-file',
         group: msg.palette.groupActions,
         label: msg.palette.openFile,
-        shortcut: `${mod}O`,
+        shortcut: fmtShortcut('file.open'),
         keywords: 'open file document 打开 文件 文档',
         icon: <Download size={14} strokeWidth={1.65} />,
         onSelect: onOpenFileDialog,
@@ -237,7 +253,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'action:open-folder',
         group: msg.palette.groupActions,
         label: msg.palette.openFolder,
-        shortcut: `${mod}Shift+O`,
+        shortcut: fmtShortcut('file.openFolder'),
         keywords: 'open folder workspace directory 打开 文件夹 目录',
         icon: <FolderOpen size={14} strokeWidth={1.65} />,
         onSelect: onOpenFolderDialog,
@@ -246,7 +262,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'action:new-doc',
         group: msg.palette.groupActions,
         label: msg.palette.newDoc,
-        shortcut: `${mod}N`,
+        shortcut: fmtShortcut('file.newTab'),
         keywords: 'new blank file create 新建 空白 文档',
         icon: <FilePlus2 size={14} strokeWidth={1.65} />,
         onSelect: onNewBlankTab,
@@ -255,7 +271,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'action:toggle-focus',
         group: msg.palette.groupActions,
         label: msg.palette.toggleFocusMode,
-        shortcut: `${mod}Shift+F`,
+        shortcut: fmtShortcut('view.toggleFocus'),
         keywords: 'focus zen reading mode 专注 阅读',
         icon: <Maximize2 size={14} strokeWidth={1.65} />,
         onSelect: onToggleFocusMode,
@@ -264,12 +280,35 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'action:open-settings',
         group: msg.palette.groupActions,
         label: msg.palette.openSettings,
-        shortcut: `${mod},`,
-        keywords: 'settings preferences theme font language 设置 外观 排版 通用',
+        shortcut: fmtShortcut('nav.settings'),
+        keywords: 'settings preferences theme font language shortcuts keybindings 设置 外观 排版 通用 快捷键',
         icon: <Settings size={14} strokeWidth={1.65} />,
         onSelect: onOpenSettings,
       }
     );
+
+    if (onToggleReadLiveMode) {
+      items.push({
+        id: 'action:toggle-read-live',
+        group: msg.palette.groupAppearance,
+        label: msg.shortcuts.actions['view.toggleReadLive'],
+        shortcut: fmtShortcut('view.toggleReadLive'),
+        keywords: 'read live preview wysiwyg edit toggle 只读 实时预览 编辑 切换',
+        icon: <Layout size={14} strokeWidth={1.65} />,
+        onSelect: onToggleReadLiveMode,
+      });
+    }
+    if (onToggleSplitMode) {
+      items.push({
+        id: 'action:toggle-split',
+        group: msg.palette.groupAppearance,
+        label: msg.shortcuts.actions['view.toggleSplit'],
+        shortcut: fmtShortcut('view.toggleSplit'),
+        keywords: 'split source preview side by side toggle 分栏 源码 分屏 切换',
+        icon: <Layout size={14} strokeWidth={1.65} />,
+        onSelect: onToggleSplitMode,
+      });
+    }
 
     // 5. Themes & View modes & Language
     const themes: BuiltInThemeId[] = ['claude-light', 'claude-dark', 'sepia', 'midnight'];
@@ -338,7 +377,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     settings.viewMode,
     settings.language,
     msg,
-    mod,
+    isMac,
+    resolvedShortcuts,
     onActivateTab,
     onOpenFilePath,
     onOpenFileDialog,
@@ -347,6 +387,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onFocusFolderContentSearch,
     onTogglePinWindow,
     onToggleFocusMode,
+    onToggleReadLiveMode,
+    onToggleSplitMode,
     onOpenSettings,
     onExportPdf,
     onExportHtml,
