@@ -21,7 +21,7 @@ interface ShortcutSettingsPanelProps {
   onChangeOverrides: (next: Record<string, string>) => void;
 }
 
-const CATEGORY_ORDER: readonly ShortcutCategory[] = ['view', 'navigation', 'file'];
+const CATEGORY_ORDER: readonly ShortcutCategory[] = ['view', 'navigation', 'file', 'editor'];
 
 export const ShortcutSettingsPanel: React.FC<ShortcutSettingsPanelProps> = ({
   language,

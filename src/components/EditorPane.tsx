@@ -8,12 +8,14 @@ import {
   Heading1,
   Heading2,
   ImagePlus,
+  Info,
   Italic,
   Link2,
   Quote,
   Sigma,
   Table,
 } from 'lucide-react';
+import { applySourceInsertCommand, type EditorInsertLabels } from '../lib/editorCommands';
 import {
   extractImageFilesFromDataTransfer,
   formatMarkdownImage,
@@ -21,6 +23,15 @@ import {
   type SavedEditorImage,
 } from '../lib/editorImages';
 import { getMessages } from '../lib/i18n';
+import {
+  formatShortcutForDisplay,
+  isEditorShortcutAction,
+  isShortcutCaptureActive,
+  matchShortcutEvent,
+  resolveShortcutBindings,
+  type EditorShortcutActionId,
+  type ResolvedShortcutBindings,
+} from '../lib/shortcuts';
 import type { EditorMode, Language } from '../types';
 
 interface SourceSnapshot {
@@ -45,6 +56,8 @@ export function clearSourceEditorTabState(tabId: string): void {
 
 interface EditorPaneProps {
   language: Language;
+  isMac?: boolean;
+  shortcuts?: ResolvedShortcutBindings;
   tabId: string;
   value: string;
   solo: boolean;
@@ -104,6 +117,8 @@ function measureTextareaOffsetTop(el: HTMLTextAreaElement, charOffset: number): 
 
 export const EditorPane: React.FC<EditorPaneProps> = ({
   language,
+  isMac = false,
+  shortcuts,
   tabId,
   value,
   solo,
@@ -324,12 +339,65 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     commitChange(next, nextStart, nextEnd, true);
   };
 
+  const resolvedShortcuts = useMemo(
+    () => shortcuts || resolveShortcutBindings(),
+    [shortcuts]
+  );
+
+  const insertLabels = useMemo<EditorInsertLabels>(
+    () => ({
+      codePlaceholder: msg.editor.codePlaceholder,
+      calloutPlaceholder: msg.editor.calloutPlaceholder,
+      tableCol1: msg.editor.tableCol1,
+      tableCol2: msg.editor.tableCol2,
+      tableCol3: msg.editor.tableCol3,
+      tableCell: msg.editor.tableCell,
+    }),
+    [msg]
+  );
+
+  const fmtShortcut = (id: EditorShortcutActionId) =>
+    formatShortcutForDisplay(resolvedShortcuts[id], isMac);
+
+  const runInsertCommand = (commandId: EditorShortcutActionId) => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const result = applySourceInsertCommand(
+      el.value,
+      el.selectionStart,
+      el.selectionEnd,
+      commandId,
+      insertLabels
+    );
+    pendingSelectionRef.current = {
+      start: result.selectionStart,
+      end: result.selectionEnd,
+      focus: true,
+    };
+    commitChange(result.text, result.selectionStart, result.selectionEnd, true);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing || isComposingRef.current || e.keyCode === 229) {
+    if (
+      e.defaultPrevented ||
+      e.nativeEvent.isComposing ||
+      isComposingRef.current ||
+      e.keyCode === 229 ||
+      isShortcutCaptureActive()
+    ) {
       return;
     }
+
+    const editorAction = matchShortcutEvent(e.nativeEvent, resolvedShortcuts, isMac, true, 'editor');
+    if (editorAction && isEditorShortcutAction(editorAction)) {
+      e.preventDefault();
+      e.stopPropagation();
+      runInsertCommand(editorAction);
+      return;
+    }
+
     const el = e.currentTarget;
-    if (e.key === 'Tab') {
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       const current = el.value;
       const start = el.selectionStart;
@@ -378,7 +446,10 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         pendingSelectionRef.current = { start: nextStart, end: nextEnd };
         commitChange(next, nextStart, nextEnd, true);
       }
-    } else if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       const k = e.key.toLowerCase();
       if (k === 'z' && !e.shiftKey) {
         e.preventDefault();
@@ -577,38 +648,41 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           <button
             type="button"
             className="editor-tool-btn"
-            onClick={() => prefixLine('> ')}
-            title={msg.editor.blockquote}
+            onClick={() => runInsertCommand('editor.insertBlockquote')}
+            title={`${msg.editor.blockquote} (${fmtShortcut('editor.insertBlockquote')})`}
           >
             <Quote size={14} />
           </button>
           <button
             type="button"
             className="editor-tool-btn"
-            onClick={() => prefixLine('- [ ] ')}
-            title={msg.editor.taskList}
+            data-action="insert-callout"
+            onClick={() => runInsertCommand('editor.insertCallout')}
+            title={`${msg.editor.callout} (${fmtShortcut('editor.insertCallout')})`}
+          >
+            <Info size={14} />
+          </button>
+          <button
+            type="button"
+            className="editor-tool-btn"
+            onClick={() => runInsertCommand('editor.insertTaskList')}
+            title={`${msg.editor.taskList} (${fmtShortcut('editor.insertTaskList')})`}
           >
             <CheckSquare size={14} />
           </button>
           <button
             type="button"
             className="editor-tool-btn"
-            onClick={() => wrapSelection('\n```typescript\n', '\n```\n', msg.editor.codePlaceholder)}
-            title={msg.editor.codeBlock}
+            onClick={() => runInsertCommand('editor.insertCodeBlock')}
+            title={`${msg.editor.codeBlock} (${fmtShortcut('editor.insertCodeBlock')})`}
           >
             <FileCode size={14} />
           </button>
           <button
             type="button"
             className="editor-tool-btn"
-            onClick={() =>
-              wrapSelection(
-                `\n| ${msg.editor.tableCol1} | ${msg.editor.tableCol2} | ${msg.editor.tableCol3} |\n| :--- | :--- | :--- |\n| `,
-                ` | ${msg.editor.tableCell} | ${msg.editor.tableCell} |\n`,
-                msg.editor.tableCell
-              )
-            }
-            title={msg.editor.insertTable}
+            onClick={() => runInsertCommand('editor.insertTable')}
+            title={`${msg.editor.insertTable} (${fmtShortcut('editor.insertTable')})`}
           >
             <Table size={14} />
           </button>

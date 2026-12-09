@@ -1,5 +1,15 @@
 export type ShortcutCategory = 'view' | 'navigation' | 'file' | 'editor';
 
+export type EditorShortcutActionId =
+  | 'editor.insertTaskList'
+  | 'editor.insertCodeBlock'
+  | 'editor.insertCallout'
+  | 'editor.insertBulletList'
+  | 'editor.insertOrderedList'
+  | 'editor.insertBlockquote'
+  | 'editor.insertTable'
+  | 'editor.insertDivider';
+
 export type ShortcutActionId =
   | 'view.toggleReadLive'
   | 'view.toggleSplit'
@@ -15,7 +25,10 @@ export type ShortcutActionId =
   | 'file.newTab'
   | 'file.save'
   | 'file.saveAs'
-  | 'file.closeTab';
+  | 'file.closeTab'
+  | EditorShortcutActionId;
+
+export type ShortcutMatchScope = 'all' | 'global' | 'editor';
 
 export interface ShortcutActionDef {
   id: ShortcutActionId;
@@ -105,11 +118,55 @@ export const SHORTCUT_ACTIONS: readonly ShortcutActionDef[] = [
     category: 'file',
     defaultAccel: 'Mod+W',
   },
+  {
+    id: 'editor.insertTaskList',
+    category: 'editor',
+    defaultAccel: 'Mod+Shift+9',
+  },
+  {
+    id: 'editor.insertCodeBlock',
+    category: 'editor',
+    defaultAccel: 'Mod+Shift+C',
+  },
+  {
+    id: 'editor.insertCallout',
+    category: 'editor',
+    defaultAccel: 'Mod+Shift+A',
+  },
+  {
+    id: 'editor.insertBulletList',
+    category: 'editor',
+    defaultAccel: 'Mod+Shift+8',
+  },
+  {
+    id: 'editor.insertOrderedList',
+    category: 'editor',
+    defaultAccel: 'Mod+Shift+7',
+  },
+  {
+    id: 'editor.insertBlockquote',
+    category: 'editor',
+    defaultAccel: 'Mod+Shift+B',
+  },
+  {
+    id: 'editor.insertTable',
+    category: 'editor',
+    defaultAccel: 'Mod+Shift+T',
+  },
+  {
+    id: 'editor.insertDivider',
+    category: 'editor',
+    defaultAccel: 'Mod+Shift+H',
+  },
 ];
 
 export const SHORTCUT_ACTION_MAP: ReadonlyMap<ShortcutActionId, ShortcutActionDef> = new Map(
   SHORTCUT_ACTIONS.map((def) => [def.id, def])
 );
+
+export function isEditorShortcutAction(id: ShortcutActionId): id is EditorShortcutActionId {
+  return SHORTCUT_ACTION_MAP.get(id)?.category === 'editor';
+}
 
 const RESERVED_ACCELERATORS = new Set<string>([
   'Mod+C',
@@ -465,16 +522,23 @@ export function isEditableTargetElement(target: EventTarget | null): boolean {
   );
 }
 
+function matchesScope(def: ShortcutActionDef, scope: ShortcutMatchScope): boolean {
+  if (scope === 'all') return true;
+  if (scope === 'editor') return def.category === 'editor';
+  return def.category !== 'editor';
+}
+
 /**
  * Matches a keyboard event against resolved shortcut bindings.
  * Respects IME composition, Windows AltGr, editable-target guards for Mod+K,
- * and allows Mod+Shift+= (`Ctrl++`) to trigger `view.zoomIn` when bound to `Mod+=`.
+ * scope filtering (`global` vs `editor`), and allows Mod+Shift+= (`Ctrl++`) to trigger `view.zoomIn`.
  */
 export function matchShortcutEvent(
   e: KeyboardEventLike,
   bindings: ResolvedShortcutBindings,
   isMac: boolean,
-  inEditable: boolean
+  inEditable: boolean,
+  scope: ShortcutMatchScope = 'all'
 ): ShortcutActionId | null {
   const captured = acceleratorFromEvent(e, isMac);
   if (!captured.ok) return null;
@@ -483,10 +547,17 @@ export function matchShortcutEvent(
   for (const def of SHORTCUT_ACTIONS) {
     const bound = bindings[def.id];
     if (bound !== accel) continue;
+    if (!matchesScope(def, scope)) {
+      return null;
+    }
     if (def.avoidEditableOnModK && bound === 'Mod+K' && inEditable) {
       return null;
     }
     return def.id;
+  }
+
+  if (scope === 'editor') {
+    return null;
   }
 
   // Secondary compatibility aliases only apply when no action explicitly claimed the accelerator:
@@ -496,7 +567,7 @@ export function matchShortcutEvent(
   }
   // 2. Fixed secondary alias (e.g. Mod+Shift+P for Command Palette even inside editors)
   for (const def of SHORTCUT_ACTIONS) {
-    if (def.secondaryAccel && def.secondaryAccel === accel) {
+    if (def.secondaryAccel && def.secondaryAccel === accel && matchesScope(def, scope)) {
       return def.id;
     }
   }
@@ -507,8 +578,8 @@ export function matchShortcutEvent(
 let activeShortcutCaptureCount = 0;
 
 /**
- * Tracks whether a shortcut recorder is currently armed so global bubble listeners
- * never execute app commands even if a synthetic keydown targets `window` directly.
+ * Tracks whether a shortcut recorder is currently armed so global shortcut listeners
+ * never execute app commands while capturing a new keybinding.
  */
 export function acquireShortcutCaptureLock(): () => void {
   activeShortcutCaptureCount += 1;

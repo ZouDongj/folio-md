@@ -20,6 +20,7 @@ import {
   Heading2,
   Heading3,
   ImagePlus,
+  Info,
   Italic,
   Link2,
   List,
@@ -36,6 +37,18 @@ import {
 } from 'lucide-react';
 import { getMessages } from '../lib/i18n';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../lib/escapeStack';
+import type { EditorInsertLabels } from '../lib/editorCommands';
+import { applyRichInsertCommand } from '../lib/richEditorCommands';
+import {
+  acceleratorFromEvent,
+  formatShortcutForDisplay,
+  isEditorShortcutAction,
+  isShortcutCaptureActive,
+  matchShortcutEvent,
+  resolveShortcutBindings,
+  type EditorShortcutActionId,
+  type ResolvedShortcutBindings,
+} from '../lib/shortcuts';
 import {
   extractImageFilesFromDataTransfer,
   toFolioFileUrl,
@@ -308,8 +321,20 @@ const FolioTableCell = TableCell.extend({
   },
 });
 
+// TipTap built-in block shortcuts delegated to Folio's customizable shortcut registry.
+// Consumed when rebound so old default bindings never ghost-trigger inside WYSIWYG.
+const TIPTAP_MANAGED_DEFAULT_ACCELS = new Set<string>([
+  'Mod+Shift+9',
+  'Mod+Shift+8',
+  'Mod+Shift+7',
+  'Mod+Shift+B',
+  'Mod+Alt+C',
+]);
+
 export interface RichEditorPaneProps {
   language: Language;
+  isMac?: boolean;
+  shortcuts?: ResolvedShortcutBindings;
   tabId: string;
   value: string;
   dirPath: string | null;
@@ -328,6 +353,8 @@ export interface RichEditorPaneProps {
 
 export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
   language,
+  isMac = false,
+  shortcuts,
   tabId,
   value,
   dirPath,
@@ -344,6 +371,25 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
   onClearDragOverlay,
 }) => {
   const msg = getMessages(language);
+  const resolvedShortcuts = shortcuts || resolveShortcutBindings();
+  const insertLabels: EditorInsertLabels = {
+    codePlaceholder: msg.editor.codePlaceholder,
+    calloutPlaceholder: msg.editor.calloutPlaceholder,
+    tableCol1: msg.editor.tableCol1,
+    tableCol2: msg.editor.tableCol2,
+    tableCol3: msg.editor.tableCol3,
+    tableCell: msg.editor.tableCell,
+  };
+  const shortcutsRef = useRef<ResolvedShortcutBindings>(resolvedShortcuts);
+  shortcutsRef.current = resolvedShortcuts;
+  const isMacRef = useRef<boolean>(isMac);
+  isMacRef.current = isMac;
+  const insertLabelsRef = useRef<EditorInsertLabels>(insertLabels);
+  insertLabelsRef.current = insertLabels;
+  const editorInstanceRef = useRef<Editor | null>(null);
+
+  const fmtShortcut = (id: EditorShortcutActionId) =>
+    formatShortcutForDisplay(resolvedShortcuts[id], isMac);
   const [initialContent] = useState(() => {
     const { frontmatter, body } = splitYamlFrontmatter(value);
     return { frontmatter, html: markdownToEditorHtml(body, dirPath) };
@@ -419,6 +465,48 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       attributes: {
         class: 'md-body rich-editor-prosemirror',
         spellcheck: 'false',
+      },
+      handleKeyDown: (_view, event) => {
+        if (
+          event.defaultPrevented ||
+          event.isComposing ||
+          event.keyCode === 229 ||
+          isShortcutCaptureActive()
+        ) {
+          return false;
+        }
+        const ed = editorInstanceRef.current;
+        if (!ed || ed.isDestroyed) return false;
+
+        const actionId = matchShortcutEvent(
+          event,
+          shortcutsRef.current,
+          isMacRef.current,
+          true,
+          'editor'
+        );
+        if (actionId && isEditorShortcutAction(actionId)) {
+          event.preventDefault();
+          applyRichInsertCommand(ed, actionId, insertLabelsRef.current);
+          return true;
+        }
+
+        // Prevent TipTap's hardcoded defaults from ghost-firing after a user rebinds them.
+        // For Mod+Alt+C on Windows/Linux, only suppress when logical key is 'c' so layouts like
+        // Polish LeftCtrl+LeftAlt+C ('ć') still pass through natively.
+        const captured = acceleratorFromEvent(event, isMacRef.current);
+        if (captured.ok && TIPTAP_MANAGED_DEFAULT_ACCELS.has(captured.accel)) {
+          if (
+            captured.accel === 'Mod+Alt+C' &&
+            !isMacRef.current &&
+            event.key.toLowerCase() !== 'c'
+          ) {
+            return false;
+          }
+          event.preventDefault();
+          return true;
+        }
+        return false;
       },
       handleDOMEvents: {
         dblclick: (_view, event) => {
@@ -515,6 +603,7 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       }, delay);
     },
   });
+  editorInstanceRef.current = editor;
 
   const flushSyncNow = React.useCallback(() => {
     if (syncTimerRef.current !== null) {
@@ -830,62 +919,65 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
           <button
             type="button"
             className={`editor-tool-btn ${editor?.isActive('blockquote') ? 'active' : ''}`}
-            onClick={() => editor?.chain().focus().toggleBlockquote().run()}
-            title={msg.editor.blockquote}
+            onClick={() => editor && applyRichInsertCommand(editor, 'editor.insertBlockquote', insertLabels)}
+            title={`${msg.editor.blockquote} (${fmtShortcut('editor.insertBlockquote')})`}
           >
             <Quote size={14} />
           </button>
           <button
             type="button"
+            className="editor-tool-btn"
+            data-action="insert-callout"
+            onClick={() => editor && applyRichInsertCommand(editor, 'editor.insertCallout', insertLabels)}
+            title={`${msg.editor.callout} (${fmtShortcut('editor.insertCallout')})`}
+          >
+            <Info size={14} />
+          </button>
+          <button
+            type="button"
             className={`editor-tool-btn ${editor?.isActive('bulletList') ? 'active' : ''}`}
-            onClick={() => editor?.chain().focus().toggleBulletList().run()}
-            title={msg.editor.bulletList}
+            onClick={() => editor && applyRichInsertCommand(editor, 'editor.insertBulletList', insertLabels)}
+            title={`${msg.editor.bulletList} (${fmtShortcut('editor.insertBulletList')})`}
           >
             <List size={14} />
           </button>
           <button
             type="button"
             className={`editor-tool-btn ${editor?.isActive('orderedList') ? 'active' : ''}`}
-            onClick={() => editor?.chain().focus().toggleOrderedList().run()}
-            title={msg.editor.orderedList}
+            onClick={() => editor && applyRichInsertCommand(editor, 'editor.insertOrderedList', insertLabels)}
+            title={`${msg.editor.orderedList} (${fmtShortcut('editor.insertOrderedList')})`}
           >
             <ListOrdered size={14} />
           </button>
           <button
             type="button"
             className={`editor-tool-btn ${editor?.isActive('taskList') ? 'active' : ''}`}
-            onClick={() => editor?.chain().focus().toggleTaskList().run()}
-            title={msg.editor.taskList}
+            onClick={() => editor && applyRichInsertCommand(editor, 'editor.insertTaskList', insertLabels)}
+            title={`${msg.editor.taskList} (${fmtShortcut('editor.insertTaskList')})`}
           >
             <CheckSquare size={14} />
           </button>
           <button
             type="button"
             className={`editor-tool-btn ${editor?.isActive('codeBlock') ? 'active' : ''}`}
-            onClick={() => editor?.chain().focus().toggleCodeBlock().run()}
-            title={msg.editor.codeBlock}
+            onClick={() => editor && applyRichInsertCommand(editor, 'editor.insertCodeBlock', insertLabels)}
+            title={`${msg.editor.codeBlock} (${fmtShortcut('editor.insertCodeBlock')})`}
           >
             <FileCode size={14} />
           </button>
           <button
             type="button"
             className="editor-tool-btn"
-            onClick={() => editor?.chain().focus().setHorizontalRule().run()}
-            title={msg.editor.hr}
+            onClick={() => editor && applyRichInsertCommand(editor, 'editor.insertDivider', insertLabels)}
+            title={`${msg.editor.hr} (${fmtShortcut('editor.insertDivider')})`}
           >
             <Minus size={14} />
           </button>
           <button
             type="button"
             className={`editor-tool-btn ${inTable ? 'active' : ''}`}
-            onClick={() =>
-              editor
-                ?.chain()
-                .focus()
-                .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
-                .run()
-            }
-            title={msg.editor.insertTable3x3}
+            onClick={() => editor && applyRichInsertCommand(editor, 'editor.insertTable', insertLabels)}
+            title={`${msg.editor.insertTable} (${fmtShortcut('editor.insertTable')})`}
           >
             <TableIcon size={14} />
           </button>

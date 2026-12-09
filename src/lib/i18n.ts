@@ -198,6 +198,8 @@ export interface Messages {
     taskList: string;
     codeBlock: string;
     codePlaceholder: string;
+    callout: string;
+    calloutPlaceholder: string;
     hr: string;
     insertTable: string;
     insertTable3x3: string;
@@ -520,10 +522,12 @@ const ZH_CN: Messages = {
     blockquote: '引用块',
     bulletList: '无序列表',
     orderedList: '有序列表',
-    taskList: '任务清单',
+    taskList: '待办清单',
     codeBlock: '代码块',
     codePlaceholder: '// 代码内容',
-    hr: '分隔线',
+    callout: '提示框 Callout',
+    calloutPlaceholder: '在此输入提示内容',
+    hr: '分割线',
     insertTable: '插入表格',
     insertTable3x3: '插入表格 (3×3)',
     tableCol1: '列 1',
@@ -689,6 +693,14 @@ const ZH_CN: Messages = {
       'file.save': '保存文档',
       'file.saveAs': '另存为',
       'file.closeTab': '关闭当前标签页',
+      'editor.insertTaskList': '插入待办清单',
+      'editor.insertCodeBlock': '插入代码块',
+      'editor.insertCallout': '插入提示框 (Callout)',
+      'editor.insertBulletList': '插入无序列表',
+      'editor.insertOrderedList': '插入有序列表',
+      'editor.insertBlockquote': '插入引用块',
+      'editor.insertTable': '插入表格',
+      'editor.insertDivider': '插入分割线',
     },
     recordingHint: '按下组合键… (Esc)',
     clickToRebind: '点击修改快捷键',
@@ -884,6 +896,8 @@ const EN: Messages = {
     taskList: 'Task list',
     codeBlock: 'Code block',
     codePlaceholder: '// code',
+    callout: 'Callout block',
+    calloutPlaceholder: 'Write note here',
     hr: 'Horizontal rule',
     insertTable: 'Insert table',
     insertTable3x3: 'Insert table (3×3)',
@@ -1051,6 +1065,14 @@ const EN: Messages = {
       'file.save': 'Save Document',
       'file.saveAs': 'Save As',
       'file.closeTab': 'Close Current Tab',
+      'editor.insertTaskList': 'Insert Task List',
+      'editor.insertCodeBlock': 'Insert Code Block',
+      'editor.insertCallout': 'Insert Callout',
+      'editor.insertBulletList': 'Insert Bullet List',
+      'editor.insertOrderedList': 'Insert Ordered List',
+      'editor.insertBlockquote': 'Insert Blockquote',
+      'editor.insertTable': 'Insert Table',
+      'editor.insertDivider': 'Insert Divider',
     },
     recordingHint: 'Press keys… (Esc)',
     clickToRebind: 'Click to change shortcut',

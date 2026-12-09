@@ -1987,7 +1987,8 @@ export const App: React.FC = () => {
         e,
         resolvedShortcuts,
         isMac,
-        isEditableTargetElement(e.target)
+        isEditableTargetElement(e.target),
+        'global'
       );
       if (!actionId) return;
 
@@ -2392,6 +2393,8 @@ export const App: React.FC = () => {
                 >
                   <RichEditorPane
                     language={settings.language}
+                    isMac={isMac}
+                    shortcuts={resolvedShortcuts}
                     tabId={activeTab.id}
                     value={activeTab.content}
                     dirPath={activeTab.dirPath}
@@ -2413,6 +2416,8 @@ export const App: React.FC = () => {
                   key={activeTab.id}
                   tabId={activeTab.id}
                   language={settings.language}
+                  isMac={isMac}
+                  shortcuts={resolvedShortcuts}
                   value={activeTab.content}
                   solo={settings.viewMode === 'edit'}
                   editorMode={settings.editorMode}
