@@ -17,6 +17,7 @@ import {
   Settings,
 } from 'lucide-react';
 import { getCustomThemeDisplayName } from '../lib/customThemes';
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../lib/escapeStack';
 import { getMessages } from '../lib/i18n';
 import type {
   AppSettings,
@@ -111,6 +112,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const listRef = useRef<HTMLDivElement>(null);
   const msg = getMessages(settings.language);
   const mod = isMac ? '⌘' : 'Ctrl+';
+
+  useEscapeLayer(open, onClose, ESCAPE_PRIORITY.MODAL);
 
   useEffect(() => {
     if (!open) return;
@@ -436,10 +439,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      onClose();
-    } else if (e.key === 'ArrowDown') {
+    if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (filtered.length > 0) setSelectedIndex((i) => (i + 1) % filtered.length);
     } else if (e.key === 'ArrowUp') {

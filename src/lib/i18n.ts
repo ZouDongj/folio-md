@@ -225,6 +225,7 @@ export interface Messages {
   preview: {
     ariaLabel: string;
     mermaidLightboxTitle: string;
+    imageLightboxTitle: string;
     mermaidRendering: string;
     mermaidErrorPrefix: string;
     copyCodeTitle: string;
@@ -537,6 +538,7 @@ const ZH_CN: Messages = {
   preview: {
     ariaLabel: 'Markdown 预览',
     mermaidLightboxTitle: 'Mermaid 图表全屏视图',
+    imageLightboxTitle: '图片预览',
     mermaidRendering: '渲染图表中…',
     mermaidErrorPrefix: 'Mermaid 语法解析失败：',
     copyCodeTitle: '复制代码',
@@ -864,6 +866,7 @@ const EN: Messages = {
   preview: {
     ariaLabel: 'Markdown preview',
     mermaidLightboxTitle: 'Mermaid Diagram',
+    imageLightboxTitle: 'Image Preview',
     mermaidRendering: 'Rendering diagram…',
     mermaidErrorPrefix: 'Mermaid syntax error:',
     copyCodeTitle: 'Copy code',

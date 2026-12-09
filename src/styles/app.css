@@ -1768,7 +1768,7 @@ select.local-font-control::picker(select) {
   color: var(--text-secondary);
 }
 
-/* ---------- Mermaid Zoom Lightbox ---------- */
+/* ---------- Media Zoom Lightbox (Mermaid & Images) ---------- */
 .lightbox-backdrop {
   position: fixed;
   inset: 0;
@@ -1782,6 +1782,7 @@ select.local-font-control::picker(select) {
 }
 
 .lightbox-modal {
+  outline: none;
   width: min(92vw, 1320px);
   height: min(86vh, 880px);
   background: var(--bg-elevated);
@@ -1804,6 +1805,13 @@ select.local-font-control::picker(select) {
   color: var(--text-secondary);
   flex-shrink: 0;
   user-select: none;
+}
+
+.lightbox-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lightbox-controls {
@@ -1879,18 +1887,29 @@ select.local-font-control::picker(select) {
   align-items: center;
   justify-content: center;
   transform-origin: center center;
-  transition: transform 90ms ease-out;
   will-change: transform;
+}
+
+.lightbox-stage.is-animated {
+  transition: transform 90ms ease-out;
 }
 
 .lightbox-body.is-panning .lightbox-stage {
   transition: none;
 }
 
-.lightbox-stage svg {
+.lightbox-stage svg,
+.lightbox-stage .lightbox-image {
   display: block;
   max-width: none !important;
   max-height: none !important;
+}
+
+.lightbox-stage .lightbox-image {
+  border-radius: var(--radius-sm);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.24);
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 /* ---------- Quiet Toast Notifications ---------- */

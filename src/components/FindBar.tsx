@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../lib/escapeStack';
 import { getMessages } from '../lib/i18n';
 import type { Language } from '../types';
 
@@ -27,6 +28,8 @@ export const FindBar: React.FC<FindBarProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const msg = getMessages(language);
 
+  useEscapeLayer(true, onClose, ESCAPE_PRIORITY.PANEL);
+
   useEffect(() => {
     inputRef.current?.focus();
     inputRef.current?.select();
@@ -42,9 +45,8 @@ export const FindBar: React.FC<FindBarProps> = ({
         value={query}
         onChange={(e) => onChangeQuery(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            onClose();
-          } else if (e.key === 'Enter') {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.key === 'Enter') {
             e.preventDefault();
             if (e.shiftKey) onPrev();
             else onNext();

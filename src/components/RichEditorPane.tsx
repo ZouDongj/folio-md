@@ -35,6 +35,7 @@ import {
   X,
 } from 'lucide-react';
 import { getMessages } from '../lib/i18n';
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../lib/escapeStack';
 import {
   extractImageFilesFromDataTransfer,
   toFolioFileUrl,
@@ -48,6 +49,7 @@ import {
   markdownToEditorHtml,
   splitYamlFrontmatter,
 } from '../lib/wysiwygMarkdown';
+import { prepareImageForLightbox, type MediaLightboxItem } from './MediaLightbox';
 import type { Editor } from '@tiptap/core';
 import type { EditorView } from '@tiptap/pm/view';
 import type { EditorMode, Language } from '../types';
@@ -320,6 +322,7 @@ export interface RichEditorPaneProps {
   onChange: (tabId: string, next: string) => void;
   onSaveImages?: (inputs: EditorImageInput[]) => Promise<SavedEditorImage[]>;
   onPickImages?: () => Promise<SavedEditorImage[]>;
+  onOpenLightbox?: (item: MediaLightboxItem) => void;
   onClearDragOverlay?: () => void;
 }
 
@@ -337,6 +340,7 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
   onChange,
   onSaveImages,
   onPickImages,
+  onOpenLightbox,
   onClearDragOverlay,
 }) => {
   const msg = getMessages(language);
@@ -353,6 +357,10 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
   onChangeRef.current = onChange;
   const onSaveImagesRef = useRef(onSaveImages);
   onSaveImagesRef.current = onSaveImages;
+  const onOpenLightboxRef = useRef(onOpenLightbox);
+  onOpenLightboxRef.current = onOpenLightbox;
+  const languageRef = useRef(language);
+  languageRef.current = language;
   const onClearDragOverlayRef = useRef(onClearDragOverlay);
   onClearDragOverlayRef.current = onClearDragOverlay;
   const placeholderRef = useRef(msg.editor.richPlaceholder);
@@ -411,6 +419,38 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       attributes: {
         class: 'md-body rich-editor-prosemirror',
         spellcheck: 'false',
+      },
+      handleDOMEvents: {
+        dblclick: (_view, event) => {
+          const openLightbox = onOpenLightboxRef.current;
+          if (!openLightbox || !(event.target instanceof Element)) return false;
+          const imgEl = event.target.closest<HTMLImageElement>('img');
+          if (!imgEl) return false;
+          const prepared = prepareImageForLightbox(
+            imgEl,
+            getMessages(languageRef.current).preview.imageLightboxTitle
+          );
+          if (!prepared) return false;
+          event.preventDefault();
+          openLightbox(prepared);
+          return true;
+        },
+        click: (_view, event) => {
+          const openLightbox = onOpenLightboxRef.current;
+          if (!openLightbox || !(event.ctrlKey || event.metaKey) || !(event.target instanceof Element)) {
+            return false;
+          }
+          const imgEl = event.target.closest<HTMLImageElement>('img');
+          if (!imgEl) return false;
+          const prepared = prepareImageForLightbox(
+            imgEl,
+            getMessages(languageRef.current).preview.imageLightboxTitle
+          );
+          if (!prepared) return false;
+          event.preventDefault();
+          openLightbox(prepared);
+          return true;
+        },
       },
       handlePaste: (view, event) => {
         const saveFn = onSaveImagesRef.current;
@@ -641,6 +681,8 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       });
     }
   }, [editor, findQuery, findIndex, value, tabId, dirPath, onFindMatchCount]);
+
+  useEscapeLayer(linkOpen, () => setLinkOpen(false), ESCAPE_PRIORITY.PANEL);
 
   useEffect(() => {
     if (linkOpen) {
@@ -926,11 +968,10 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
             value={linkUrl}
             onChange={(e) => setLinkUrl(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter') {
                 e.preventDefault();
                 applyLink();
-              } else if (e.key === 'Escape') {
-                setLinkOpen(false);
               }
             }}
             placeholder={msg.editor.linkUrlPlaceholder}

@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { getCustomThemeDisplayName } from '../lib/customThemes';
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../lib/escapeStack';
 import { getMessages } from '../lib/i18n';
 import type {
   AppSettings,
@@ -211,6 +212,21 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     }
   }, [settingsOpenRequest]);
 
+  useEscapeLayer(
+    openMenu !== null,
+    () => {
+      if (openMenu === 'appearance' && menuRef.current?.querySelector('select:open')) {
+        return false;
+      }
+      const wasAppearance = openMenu === 'appearance';
+      setOpenMenu(null);
+      if (wasAppearance) {
+        appearanceButton.current?.focus();
+      }
+    },
+    ESCAPE_PRIORITY.POPOVER
+  );
+
   useEffect(() => {
     if (!openMenu) return;
     const handleClickOutside = (e: MouseEvent) => {
@@ -395,17 +411,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <Settings size={14.5} strokeWidth={1.65} />
           </button>
           {openMenu === 'appearance' && (
-            <div
-              className="popover-menu appearance-popover settings-popover"
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  e.stopPropagation();
-                  if (e.currentTarget.querySelector('select:open')) return;
-                  setOpenMenu(null);
-                  appearanceButton.current?.focus();
-                }
-              }}
-            >
+            <div className="popover-menu appearance-popover settings-popover">
               <div className="settings-header">
                 <span className="settings-header-title">{msg.appearance.settingsTitle}</span>
                 <button

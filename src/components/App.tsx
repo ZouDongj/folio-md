@@ -18,12 +18,14 @@ import {
   type SavedEditorImage,
 } from '../lib/editorImages';
 import { renderMarkdown } from '../lib/markdown';
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../lib/escapeStack';
 import { getWelcomeMarkdown } from '../lib/welcomeDoc';
 import { TitleBar, type SettingsTabId } from './TitleBar';
 import { Sidebar } from './Sidebar';
 import { OutlinePanel } from './OutlinePanel';
 import { EditorPane, clearSourceEditorTabState } from './EditorPane';
 import { PreviewPane, type PinExcerptPayload } from './PreviewPane';
+import { MediaLightbox, type MediaLightboxItem } from './MediaLightbox';
 import { FindBar } from './FindBar';
 import { StatusBar } from './StatusBar';
 import { CommandPalette } from './CommandPalette';
@@ -222,6 +224,7 @@ export const App: React.FC = () => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [lightboxItem, setLightboxItem] = useState<MediaLightboxItem | null>(null);
   const [settingsOpenRequest, setSettingsOpenRequest] = useState<{
     tab?: SettingsTabId;
     token: number;
@@ -1911,19 +1914,20 @@ export const App: React.FC = () => {
     updateSettings({ focusMode: !settings.focusMode });
   }, [settings.focusMode, updateSettings]);
 
+  useEffect(() => {
+    setLightboxItem(null);
+  }, [activeTab.id]);
+
   // Global Keyboard Shortcuts
+  useEscapeLayer(
+    settings.focusMode,
+    () => updateSettings({ focusMode: false }),
+    ESCAPE_PRIORITY.FOCUS_MODE
+  );
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Escape' && paletteOpen) {
-        e.preventDefault();
-        setPaletteOpen(false);
-        return;
-      }
-      if (e.key === 'Escape' && settings.focusMode && !findOpen) {
-        updateSettings({ focusMode: false });
-        return;
-      }
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
 
@@ -2000,8 +2004,6 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeTab.id,
-    findOpen,
-    paletteOpen,
     settings.viewMode,
     settings.showLeftSidebar,
     settings.focusMode,
@@ -2349,6 +2351,7 @@ export const App: React.FC = () => {
                     onChange={changeTabContent}
                     onSaveImages={saveImagesForActiveTab}
                     onPickImages={handlePickAndSaveImages}
+                    onOpenLightbox={setLightboxItem}
                     onClearDragOverlay={clearDragOverlay}
                   />
                 </Suspense>
@@ -2394,6 +2397,7 @@ export const App: React.FC = () => {
                 onScrolledChange={setIsScrolled}
                 onScrollPositionChange={handlePreviewScrollPosition}
                 onPinExcerpt={handlePinExcerpt}
+                onOpenLightbox={setLightboxItem}
                 onToggleTask={handleToggleTask}
                 onOpenRelativeLink={handleOpenRelativeLink}
                 scrollContainerRef={previewScrollRef}
@@ -2449,6 +2453,12 @@ export const App: React.FC = () => {
           ))}
         </div>
       )}
+
+      <MediaLightbox
+        item={lightboxItem}
+        language={settings.language}
+        onClose={() => setLightboxItem(null)}
+      />
 
       <CommandPalette
         open={paletteOpen}

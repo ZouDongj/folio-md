@@ -534,6 +534,10 @@
   margin: 1.75em auto;
 }
 
+.preview-pane .md-body img:not(a[href] img):not(.mermaid-canvas img) {
+  cursor: zoom-in;
+}
+
 /* KaTeX Math — Pure Editorial Display (No Heavy Box) */
 .md-body .katex-block {
   margin-block: 1.6em;

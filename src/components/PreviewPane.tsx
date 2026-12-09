@@ -1,9 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Minus, Pin, Plus, X } from 'lucide-react';
+import { Pin } from 'lucide-react';
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../lib/escapeStack';
 import { getMessages } from '../lib/i18n';
 import { fromBase64, resolveLocalPath } from '../lib/markdown';
 import { renderMermaidSafe } from '../lib/mermaidRuntime';
 import { clearManualTableOverrides, evaluateAllTables } from '../lib/tableLayout';
+import {
+  prepareImageForLightbox,
+  prepareSvgForLightbox,
+  type MediaLightboxItem,
+} from './MediaLightbox';
 import type { ContentWidth, ExcerptKind, FontStyle, Language, ThemeId, TocItem } from '../types';
 
 export interface PinExcerptPayload {
@@ -35,6 +41,7 @@ interface PreviewPaneProps {
   onScrolledChange?: (isScrolled: boolean) => void;
   onScrollPositionChange?: (scrollTop: number, scrollRatio: number) => void;
   onPinExcerpt?: (excerpt: PinExcerptPayload) => void;
+  onOpenLightbox?: (item: MediaLightboxItem) => void;
   onToggleTask: (sourceLine: number) => void;
   onOpenRelativeLink?: (resolvedPath: string, hash?: string) => void;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
@@ -162,48 +169,6 @@ function applyFindMarks(root: HTMLElement, query: string): HTMLElement[] {
   return hits;
 }
 
-interface ZoomedDiagram {
-  svgHtml: string;
-  naturalWidth: number;
-  naturalHeight: number;
-}
-
-const MIN_LIGHTBOX_ZOOM = 0.25;
-const MAX_LIGHTBOX_ZOOM = 5;
-const ZOOM_STEP = 0.25;
-
-function prepareSvgForLightbox(svgEl: SVGElement): ZoomedDiagram {
-  const clone = svgEl.cloneNode(true) as SVGElement;
-  const vb = svgEl.getAttribute('viewBox');
-  let naturalWidth = 0;
-  let naturalHeight = 0;
-
-  if (vb) {
-    const parts = vb.trim().split(/[\s,]+/).map(Number);
-    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
-      naturalWidth = parts[2];
-      naturalHeight = parts[3];
-    }
-  }
-  if (!naturalWidth || !naturalHeight) {
-    const rect = svgEl.getBoundingClientRect();
-    naturalWidth = Math.max(120, Math.round(rect.width) || 400);
-    naturalHeight = Math.max(80, Math.round(rect.height) || 240);
-  }
-
-  // Strip Mermaid's inline `max-width: ...` constraint so vector scaling works cleanly at any zoom
-  clone.style.removeProperty('max-width');
-  clone.style.removeProperty('max-height');
-  clone.setAttribute('width', String(Math.round(naturalWidth)));
-  clone.setAttribute('height', String(Math.round(naturalHeight)));
-
-  return {
-    svgHtml: clone.outerHTML,
-    naturalWidth,
-    naturalHeight,
-  };
-}
-
 function truncateLabel(text: string, maxLen = 22): string {
   const clean = text.replace(/\s+/g, ' ').trim();
   if (!clean) return '';
@@ -298,19 +263,14 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   onScrolledChange,
   onScrollPositionChange,
   onPinExcerpt,
+  onOpenLightbox,
   onToggleTask,
   onOpenRelativeLink,
   scrollContainerRef,
   articleRef,
 }) => {
   const msg = getMessages(language);
-  const [zoomedDiagram, setZoomedDiagram] = useState<ZoomedDiagram | null>(null);
-  const [lightboxZoom, setLightboxZoom] = useState<number>(1);
-  const [lightboxPan, setLightboxPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [isPanning, setIsPanning] = useState(false);
   const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number } | null>(null);
-  const lightboxBodyRef = useRef<HTMLDivElement>(null);
-  const panOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const hitsRef = useRef<HTMLElement[]>([]);
   const lastHandledHeadingTokenRef = useRef<number>(0);
   const lastHandledSourceTokenRef = useRef<number>(0);
@@ -675,121 +635,20 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     }, 1800);
   }, [sourceJumpRequest, html, scrollContainerRef, articleRef]);
 
+  useEscapeLayer(Boolean(selectionMenu), () => setSelectionMenu(null), ESCAPE_PRIORITY.POPOVER);
+
   useEffect(() => {
     if (!selectionMenu) return;
     const dismiss = () => setSelectionMenu(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') dismiss();
-    };
     window.addEventListener('mousedown', dismiss);
     window.addEventListener('scroll', dismiss, true);
-    window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('mousedown', dismiss);
       window.removeEventListener('scroll', dismiss, true);
-      window.removeEventListener('keydown', onKey);
     };
   }, [selectionMenu]);
 
-  const computeFitZoom = useCallback((diagram: ZoomedDiagram): number => {
-    const body = lightboxBodyRef.current;
-    const stageW = (body?.clientWidth || Math.min(window.innerWidth * 0.92, 1320)) - 72;
-    const stageH = (body?.clientHeight || Math.min(window.innerHeight * 0.86, 880) - 52) - 72;
-    if (stageW <= 0 || stageH <= 0) return 1;
-    const fitW = stageW / diagram.naturalWidth;
-    const fitH = stageH / diagram.naturalHeight;
-    const rawFit = Math.min(fitW, fitH);
-    // For compact diagrams, enlarge cleanly up to 2.25x so opening Zoom always feels genuinely larger
-    const target = rawFit >= 1 ? Math.min(rawFit * 0.82, 2.25) : Math.max(rawFit, MIN_LIGHTBOX_ZOOM);
-    return Math.round(Math.max(MIN_LIGHTBOX_ZOOM, Math.min(MAX_LIGHTBOX_ZOOM, target)) * 20) / 20;
-  }, []);
-
-  const handleFitLightbox = useCallback(() => {
-    if (!zoomedDiagram) return;
-    setLightboxZoom(computeFitZoom(zoomedDiagram));
-    setLightboxPan({ x: 0, y: 0 });
-  }, [zoomedDiagram, computeFitZoom]);
-
-  const handleResetActualLightbox = useCallback(() => {
-    setLightboxZoom(1);
-    setLightboxPan({ x: 0, y: 0 });
-  }, []);
-
-  const stepLightboxZoom = useCallback((delta: number) => {
-    setLightboxZoom((prev) => {
-      const next = Math.round((prev + delta) * 100) / 100;
-      return Math.max(MIN_LIGHTBOX_ZOOM, Math.min(MAX_LIGHTBOX_ZOOM, next));
-    });
-  }, []);
-
-  // Bind Esc / + / - / 0 keyboard shortcuts while lightbox is open
-  useEffect(() => {
-    if (!zoomedDiagram) return;
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setZoomedDiagram(null);
-      } else if (e.key === '+' || e.key === '=') {
-        e.preventDefault();
-        stepLightboxZoom(ZOOM_STEP);
-      } else if (e.key === '-') {
-        e.preventDefault();
-        stepLightboxZoom(-ZOOM_STEP);
-      } else if (e.key === '0') {
-        e.preventDefault();
-        handleFitLightbox();
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [zoomedDiagram, stepLightboxZoom, handleFitLightbox]);
-
-  const handleLightboxWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-    setLightboxZoom((prev) =>
-      Math.max(MIN_LIGHTBOX_ZOOM, Math.min(MAX_LIGHTBOX_ZOOM, Math.round(prev * factor * 100) / 100))
-    );
-  };
-
-  const handleLightboxPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setIsPanning(true);
-    panOriginRef.current = {
-      x: e.clientX,
-      y: e.clientY,
-      panX: lightboxPan.x,
-      panY: lightboxPan.y,
-    };
-  };
-
-  const handleLightboxPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!panOriginRef.current) return;
-    const dx = e.clientX - panOriginRef.current.x;
-    const dy = e.clientY - panOriginRef.current.y;
-    setLightboxPan({
-      x: panOriginRef.current.panX + dx,
-      y: panOriginRef.current.panY + dy,
-    });
-  };
-
-  const handleLightboxPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!panOriginRef.current) return;
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {
-      // ignore if not captured
-    }
-    panOriginRef.current = null;
-    setIsPanning(false);
-  };
-
-  // Delegated interactions: pin excerpt, table width, copy code, zoom mermaid, toggle task list, open links
+  // Delegated interactions: pin excerpt, table width, copy code, zoom mermaid/image, toggle task list, open links
   const handleArticleClick = (e: React.MouseEvent<HTMLElement>) => {
     const target = e.target as HTMLElement;
 
@@ -859,13 +718,26 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (zoomBtn) {
       const card = zoomBtn.closest('.mermaid-card');
       const svgEl = card?.querySelector<SVGElement>('.mermaid-canvas svg');
-      if (svgEl) {
-        const prepared = prepareSvgForLightbox(svgEl);
-        setLightboxZoom(computeFitZoom(prepared));
-        setLightboxPan({ x: 0, y: 0 });
-        setZoomedDiagram(prepared);
+      if (svgEl && onOpenLightbox) {
+        onOpenLightbox(
+          prepareSvgForLightbox(svgEl, getMessages(languageRef.current).preview.mermaidLightboxTitle)
+        );
       }
       return;
+    }
+
+    // 2b. Standalone image click -> open unified media lightbox (preserve linked images inside <a>)
+    const imgEl = target.closest<HTMLImageElement>('img');
+    if (imgEl && !imgEl.closest('a[href]') && !imgEl.closest('.mermaid-canvas') && onOpenLightbox) {
+      const prepared = prepareImageForLightbox(
+        imgEl,
+        getMessages(languageRef.current).preview.imageLightboxTitle
+      );
+      if (prepared) {
+        e.preventDefault();
+        onOpenLightbox(prepared);
+        return;
+      }
     }
 
     // 3. Task list checkbox toggle
@@ -996,95 +868,6 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             <Pin size={13} strokeWidth={1.75} />
             <span>{msg.preview.pinSelection}</span>
           </button>
-        </div>
-      )}
-
-      {zoomedDiagram && (
-        <div
-          className="lightbox-backdrop"
-          onClick={() => setZoomedDiagram(null)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="lightbox-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="lightbox-header">
-              <span>{msg.preview.mermaidLightboxTitle}</span>
-              <div className="lightbox-controls">
-                <button
-                  type="button"
-                  className="icon-btn"
-                  data-lightbox-action="zoom-out"
-                  onClick={() => stepLightboxZoom(-ZOOM_STEP)}
-                  title={msg.preview.zoomOutTitle}
-                  disabled={lightboxZoom <= MIN_LIGHTBOX_ZOOM}
-                >
-                  <Minus size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="lightbox-zoom-pill"
-                  data-lightbox-action="zoom-reset"
-                  onClick={handleFitLightbox}
-                  title={msg.preview.zoomFit}
-                >
-                  {Math.round(lightboxZoom * 100)}%
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  data-lightbox-action="zoom-in"
-                  onClick={() => stepLightboxZoom(ZOOM_STEP)}
-                  title={msg.preview.zoomInTitle}
-                  disabled={lightboxZoom >= MAX_LIGHTBOX_ZOOM}
-                >
-                  <Plus size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="lightbox-action-btn"
-                  data-lightbox-action="zoom-fit"
-                  onClick={handleFitLightbox}
-                >
-                  {msg.preview.zoomFit}
-                </button>
-                <button
-                  type="button"
-                  className="lightbox-action-btn"
-                  data-lightbox-action="zoom-actual"
-                  onClick={handleResetActualLightbox}
-                >
-                  {msg.preview.zoomActual}
-                </button>
-                <span className="lightbox-divider" aria-hidden="true" />
-                <button
-                  type="button"
-                  className="icon-btn"
-                  data-lightbox-action="close"
-                  onClick={() => setZoomedDiagram(null)}
-                  title={msg.common.close}
-                >
-                  <X size={15} />
-                </button>
-              </div>
-            </div>
-            <div
-              ref={lightboxBodyRef}
-              className={`lightbox-body ${isPanning ? 'is-panning' : ''}`}
-              onWheel={handleLightboxWheel}
-              onPointerDown={handleLightboxPointerDown}
-              onPointerMove={handleLightboxPointerMove}
-              onPointerUp={handleLightboxPointerUp}
-              onPointerCancel={handleLightboxPointerUp}
-            >
-              <div
-                className="lightbox-stage"
-                style={{
-                  transform: `translate(${lightboxPan.x}px, ${lightboxPan.y}px) scale(${lightboxZoom})`,
-                }}
-                dangerouslySetInnerHTML={{ __html: zoomedDiagram.svgHtml }}
-              />
-            </div>
-          </div>
         </div>
       )}
     </>
