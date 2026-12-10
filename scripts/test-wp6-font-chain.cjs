@@ -235,11 +235,52 @@ module.exports = async function testWp6FontChain({ url, tmpDir }) {
       window.queryLocalFonts = async () => [
         { family: 'Arial' },
         { family: 'Consolas' },
+        { family: 'Georgia' },
         { family: 'Microsoft YaHei UI' },
       ];
     })()`);
     await evalJS(`document.querySelector('[data-font-id="custom"]')?.click()`);
     await until(win, `document.querySelector('#local-font-family')?.options.length > 1`);
+    // Verify zero native <datalist> elements exist and custom FontComboInput dropdown works with Escape layering & option click
+    assert.equal(
+      await evalJS(`document.querySelectorAll('datalist').length`),
+      0,
+      'Typography tab must use Folio custom dropdown instead of native <datalist>'
+    );
+    await evalJS(`document.querySelector('[data-action="toggle-prose-picker"]')?.click()`);
+    await until(win, `Boolean(document.querySelector('[data-font-dropdown="prose"] [data-font-option="Georgia"]'))`);
+    // Escape while dropdown is open closes dropdown ONLY (popover stays open)
+    await evalJS(`(() => {
+      const input = document.querySelector('[data-font-chain-input="prose"]');
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    })()`);
+    await until(win, `!document.querySelector('[data-font-dropdown="prose"]')`);
+    assert.equal(
+      await evalJS(`Boolean(document.querySelector('[data-font-chain-section="prose"]'))`),
+      true,
+      'Escape on open custom font dropdown must close dropdown without closing Settings popover'
+    );
+    // Re-open custom dropdown via single ArrowDown key (verifying activeIndex = 0 is NOT wiped!)
+    // and ensure mousedown on dropdown container (e.g. scrollbar drag) keeps it open
+    await evalJS(`(() => {
+      const input = document.querySelector('[data-font-chain-input="prose"]');
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    })()`);
+    await until(win, `Boolean(document.querySelector('[data-font-dropdown="prose"] [data-font-option-index="0"].is-highlighted'))`);
+    const prevented = await evalJS(`(() => {
+      const dd = document.querySelector('[data-font-dropdown="prose"]');
+      const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+      dd.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    })()`);
+    assert.equal(prevented, true, 'mousedown on dropdown container (scrollbar drag) must prevent input blur');
+    await evalJS(`document.querySelector('[data-font-dropdown="prose"] [data-font-option="Georgia"]')?.click()`);
+    await until(win, `Boolean(document.querySelector('[data-font-chain-item="Georgia"]'))`);
+    // Remove Georgia before continuing baseline assertions
+    await evalJS(`document.querySelector('[data-font-chain-item="Georgia"] [data-action="remove-font"]')?.click()`);
+    await until(win, `!document.querySelector('[data-font-chain-item="Georgia"]')`);
     const missingBadges = await evalJS(`(() => ({
       yaheiMissing: Boolean(document.querySelector('[data-font-chain-item="Microsoft YaHei UI"] .font-chain-missing')),
       lxgwMissing: Boolean(document.querySelector('[data-font-chain-item="LXGW WenKai"] .font-chain-missing')),
@@ -305,7 +346,7 @@ module.exports = async function testWp6FontChain({ url, tmpDir }) {
       window.queryLocalFonts = async () => [{ family: 'Consolas' }, { family: 'Arial' }];
     })()`);
     await evalJS(`document.querySelector('[data-action="load-local-fonts"]')?.click()`);
-    await until(win, `Boolean(document.querySelector('#folio-local-fonts-datalist'))`);
+    await until(win, `document.querySelector('[data-font-chain-section="prose"]')?.getAttribute('data-local-fonts-ready') === 'true'`);
 
     await setInputValue('[data-font-chain-input="code-primary"]', 'Uninstalled Mono');
     await evalJS(`(() => {
@@ -314,8 +355,10 @@ module.exports = async function testWp6FontChain({ url, tmpDir }) {
     })()`);
     await until(win, `Boolean(document.querySelector('[data-code-primary-missing="true"]'))`);
 
-    // Now set installed primary code font ("Consolas")
-    await setInputValue('[data-font-chain-input="code-primary"]', 'Consolas');
+    // Now select installed primary code font ("Consolas") via custom FontComboInput dropdown
+    await evalJS(`document.querySelector('[data-action="toggle-code-primary-picker"]')?.click()`);
+    await until(win, `Boolean(document.querySelector('[data-font-dropdown="code-primary"] [data-font-option="Consolas"]'))`);
+    await evalJS(`document.querySelector('[data-font-dropdown="code-primary"] [data-font-option="Consolas"]')?.click()`);
     await until(win, `document.documentElement.style.getPropertyValue('--user-font-mono').includes('"Consolas"')`);
     assert.equal(await evalJS(`Boolean(document.querySelector('[data-code-primary-missing="true"]'))`), false);
 

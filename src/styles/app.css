@@ -2765,7 +2765,7 @@ select.local-font-control::picker(select) {
 .font-chain-subblock {
   margin-top: 10px;
   padding-top: 9px;
-  border-top: 1px dashed var(--border-subtle);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .font-chain-header {
@@ -2774,7 +2774,7 @@ select.local-font-control::picker(select) {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 4px 8px;
-  margin-bottom: 4px;
+  margin-bottom: 3px;
 }
 
 .font-chain-title,
@@ -2809,6 +2809,7 @@ select.local-font-control::picker(select) {
   cursor: pointer;
   text-transform: none;
   letter-spacing: 0;
+  transition: color var(--transition-fast);
 }
 
 .font-chain-link-btn:hover:not(:disabled) {
@@ -2822,7 +2823,7 @@ select.local-font-control::picker(select) {
 }
 
 .font-chain-hint {
-  margin: 0 0 6px;
+  margin: 0 0 7px;
   font-size: 11px;
   line-height: 1.4;
   color: var(--text-muted);
@@ -2837,33 +2838,35 @@ select.local-font-control::picker(select) {
 .font-chain-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  overflow: hidden;
 }
 
 .font-chain-item {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 28px;
-  padding: 3px 5px 3px 7px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
+  min-height: 29px;
+  padding: 2px 5px 2px 10px;
+  transition: background-color var(--transition-fast);
+}
+
+.font-chain-item + .font-chain-item {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.font-chain-item:hover {
+  background: var(--bg-hover);
 }
 
 .font-chain-index {
   flex: none;
-  width: 15px;
-  height: 15px;
-  border-radius: 4px;
-  background: var(--bg-pill-track);
+  min-width: 14px;
   color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  font-size: 11px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2879,37 +2882,36 @@ select.local-font-control::picker(select) {
 
 .font-chain-missing {
   flex: none;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--warning-bg);
-  color: var(--warning-border);
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 550;
+  color: var(--warning-border);
+  white-space: nowrap;
 }
 
 .font-chain-item-actions {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   flex: none;
 }
 
 .font-chain-icon-btn {
-  width: 20px;
-  height: 20px;
+  width: 21px;
+  height: 21px;
   padding: 0;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--text-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .font-chain-icon-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
+  background: var(--bg-active);
   color: var(--text-primary);
 }
 
@@ -2918,7 +2920,7 @@ select.local-font-control::picker(select) {
 }
 
 .font-chain-icon-btn:disabled {
-  opacity: 0.3;
+  opacity: 0.28;
   cursor: default;
 }
 
@@ -2933,45 +2935,213 @@ select.local-font-control::picker(select) {
   margin-bottom: 6px;
 }
 
-.font-chain-primary-label {
-  flex: none;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-
-.font-chain-input {
+/* Unified Font Combobox — pixel-matched to .local-font-control */
+.font-combo {
+  position: relative;
   flex: 1;
   min-width: 0;
-  height: 28px;
-  padding: 0 8px;
+}
+
+.font-combo-field {
+  display: flex;
+  align-items: center;
+  height: 29px;
+  padding: 0 5px 0 10px;
+  gap: 4px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
+  background: transparent;
   color: var(--text-primary);
-  font-family: var(--font-sans);
-  font-size: 11.5px;
-  outline: none;
-  transition: border-color var(--transition-fast);
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
 }
 
-.font-chain-input:focus {
-  border-color: var(--border-strong);
+.font-combo:not(.is-disabled) .font-combo-field:hover {
+  background: var(--bg-hover);
 }
 
-.font-chain-input::placeholder {
-  color: var(--text-muted);
+.font-combo.is-active .font-combo-field {
+  border-color: var(--text-heading);
+  background: var(--bg-hover);
 }
 
-.font-chain-input:disabled {
+.font-combo-field:focus-within,
+.font-combo.is-open .font-combo-field {
+  border-color: var(--text-heading);
+  background: var(--bg-hover);
+}
+
+.font-combo.is-disabled .font-combo-field {
   opacity: 0.55;
   cursor: not-allowed;
 }
 
+.font-combo-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 480;
+  outline: none;
+}
+
+.font-combo.is-active .font-combo-input {
+  color: var(--text-heading);
+  font-weight: 550;
+}
+
+.font-combo-input::placeholder {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.font-combo-input:disabled {
+  cursor: not-allowed;
+}
+
+.font-combo-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.font-combo-inline-btn {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.font-combo-inline-btn:hover {
+  background: var(--bg-active);
+  color: var(--text-heading);
+}
+
+/* Exact hairline V-chevron matching select.local-font-control::picker-icon */
+.font-combo-chevron {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.font-combo-chevron:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.font-combo-chevron:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.font-combo-chevron::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border: solid var(--text-secondary);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-1px) rotate(45deg);
+  transition: transform var(--transition-fast);
+}
+
+.font-combo-chevron.is-open::after {
+  transform: translateY(1px) rotate(225deg);
+}
+
+/* Custom dropdown matching select.local-font-control::picker(select) */
+.font-combo-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  max-height: min(204px, 38vh);
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--ring-popover);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.font-combo-option {
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 400;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.font-combo-option:hover,
+.font-combo-option.is-highlighted {
+  background: var(--bg-hover);
+}
+
+.font-combo-option.is-selected {
+  background: var(--bg-active);
+  color: var(--text-heading);
+  font-weight: 550;
+}
+
+.font-combo-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.font-combo-check {
+  flex: none;
+  color: var(--accent);
+}
+
+.font-combo-empty {
+  padding: 7px 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
 .choice-btn.font-chain-add-btn {
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: 29px;
+  height: 29px;
   padding: 0;
   display: inline-flex;
   align-items: center;
@@ -2979,7 +3149,7 @@ select.local-font-control::picker(select) {
 }
 
 .choice-btn.font-chain-add-btn:disabled {
-  opacity: 0.4;
+  opacity: 0.38;
   cursor: default;
 }
 
@@ -2995,17 +3165,16 @@ select.local-font-control::picker(select) {
 }
 
 .font-chain-preview {
-  margin-top: 7px;
-  padding: 7px 9px;
+  margin-top: 8px;
+  padding: 7px 10px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
+  background: var(--bg-hover);
 }
 
 .font-chain-preview-sample {
   font-size: 12.5px;
   line-height: 1.45;
-  color: var(--text-primary);
+  color: var(--text-heading);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3016,7 +3185,7 @@ select.local-font-control::picker(select) {
 }
 
 .font-chain-summary {
-  margin-top: 3px;
+  margin-top: 2px;
   font-size: 10.5px;
   line-height: 1.35;
   color: var(--text-secondary);

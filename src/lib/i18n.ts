@@ -107,6 +107,8 @@ export interface Messages {
     fontFallbackPresetHint: string;
     fontFallbackCustomHint: string;
     fontFallbackPlaceholder: string;
+    fontChainPickerToggle: string;
+    fontChainNoMatch: string;
     fontChainLoadLocal: string;
     fontChainClear: string;
     fontChainReset: string;
@@ -120,7 +122,6 @@ export interface Messages {
     fontChainSystemFallback: string;
     fontChainPreviewSample: string;
     codeFontTitle: string;
-    codeFontPrimaryLabel: string;
     codeFontPrimaryPlaceholder: string;
     codeFontPrimaryApply: string;
     codeFontPrimaryClear: string;
@@ -466,10 +467,12 @@ const ZH_CN: Messages = {
     retryLocalFonts: '重新读取本机字体',
     missingLocalFont: (family) => `${family}（未安装）`,
     fontFallbackTitle: 'Fallback 字体链',
-    fontFallbackPresetHint: '主字体缺字（如中文）时优先按以下顺序回退',
-    fontFallbackCustomHint: '按顺序回退：主字体 → Fallback 链 → 系统字体',
-    fontFallbackPlaceholder: '添加 Fallback 字体（逗号分隔可批量）…',
-    fontChainLoadLocal: '读取本机字体',
+    fontFallbackPresetHint: '缺字（如中文）时优先按以下顺序回退',
+    fontFallbackCustomHint: '主字体 → Fallback 链 → 系统兜底',
+    fontFallbackPlaceholder: '选择或输入 Fallback 字体…',
+    fontChainPickerToggle: '展开本机字体列表',
+    fontChainNoMatch: '无匹配的本机字体，按 Enter 可直接添加',
+    fontChainLoadLocal: '本机字体',
     fontChainClear: '清空',
     fontChainReset: '恢复默认',
     fontChainAdd: '添加到字体链',
@@ -478,16 +481,15 @@ const ZH_CN: Messages = {
     fontChainRemove: '移除此字体',
     fontChainMissingTag: '未安装',
     fontChainDuplicateNotice: '该字体已在列表中',
-    fontChainLimitReached: (max) => `已达上限（最多 ${max} 个字体）`,
+    fontChainLimitReached: (max) => `已达上限（最多 ${max} 个）`,
     fontChainSystemFallback: '系统兜底',
     fontChainPreviewSample: '排版预览 · The quick brown fox 0123',
     codeFontTitle: '代码字体链',
-    codeFontPrimaryLabel: '主字体',
-    codeFontPrimaryPlaceholder: '默认：JetBrains Mono Variable',
+    codeFontPrimaryPlaceholder: '默认：JetBrains Mono',
     codeFontPrimaryApply: '应用代码主字体',
     codeFontPrimaryClear: '恢复默认代码主字体',
-    codeFontFallbackPlaceholder: '添加代码 Fallback（如中文等宽字体）…',
-    codeFontHint: '留空保持默认 JetBrains Mono；可单独追加中文 Fallback',
+    codeFontFallbackPlaceholder: '选择或输入代码 Fallback…',
+    codeFontHint: '留空默认 JetBrains Mono，可追加中文 Fallback',
     codeFontPreviewSample: 'const msg = "中文注释 0123"; // => !=',
     fontSize: '正文字号',
     decreaseFont: '减小字号',
@@ -877,10 +879,12 @@ const EN: Messages = {
     retryLocalFonts: 'Reload installed fonts',
     missingLocalFont: (family) => `${family} (not installed)`,
     fontFallbackTitle: 'Fallback Font Chain',
-    fontFallbackPresetHint: 'Used in order when the primary font lacks glyphs (e.g. CJK)',
-    fontFallbackCustomHint: 'Fallback order: Primary → Fallbacks → System',
-    fontFallbackPlaceholder: 'Add fallback font (comma-separated ok)…',
-    fontChainLoadLocal: 'Load local fonts',
+    fontFallbackPresetHint: 'Used in order when primary lacks glyphs (e.g. CJK)',
+    fontFallbackCustomHint: 'Primary → Fallbacks → System',
+    fontFallbackPlaceholder: 'Pick or type a fallback font…',
+    fontChainPickerToggle: 'Toggle installed fonts list',
+    fontChainNoMatch: 'No installed match — press Enter to add',
+    fontChainLoadLocal: 'Local fonts',
     fontChainClear: 'Clear',
     fontChainReset: 'Reset',
     fontChainAdd: 'Add to font chain',
@@ -889,16 +893,15 @@ const EN: Messages = {
     fontChainRemove: 'Remove font',
     fontChainMissingTag: 'missing',
     fontChainDuplicateNotice: 'Already in font chain',
-    fontChainLimitReached: (max) => `Limit reached (max ${max} fonts)`,
+    fontChainLimitReached: (max) => `Limit reached (max ${max})`,
     fontChainSystemFallback: 'System',
     fontChainPreviewSample: 'Typography preview · 排版预览 0123',
     codeFontTitle: 'Code Font Chain',
-    codeFontPrimaryLabel: 'Primary',
-    codeFontPrimaryPlaceholder: 'Default: JetBrains Mono Variable',
+    codeFontPrimaryPlaceholder: 'Default: JetBrains Mono',
     codeFontPrimaryApply: 'Apply primary code font',
     codeFontPrimaryClear: 'Reset primary code font',
-    codeFontFallbackPlaceholder: 'Add code fallback (e.g. CJK mono)…',
-    codeFontHint: 'Leave blank for built-in JetBrains Mono; add fallbacks as needed',
+    codeFontFallbackPlaceholder: 'Pick or type a code fallback…',
+    codeFontHint: 'Leave blank for JetBrains Mono; add fallbacks as needed',
     codeFontPreviewSample: 'const msg = "中文注释 0123"; // => !=',
     fontSize: 'Font Size',
     decreaseFont: 'Decrease font size',
