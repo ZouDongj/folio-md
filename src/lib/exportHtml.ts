@@ -3,7 +3,7 @@ import tokensCss from '../styles/tokens.css?inline';
 import markdownCss from '../styles/markdown.css?inline';
 import katexCss from 'katex/dist/katex.min.css?inline';
 import { buildCustomThemeExportCss, isBuiltInTheme } from './customThemes';
-import { cssFontFamily } from './fonts';
+import { buildExportFontStyleDeclarations, normalizeFontStyle } from './fonts';
 import { fromBase64 } from './markdown';
 import { renderMermaidSafe } from './mermaidRuntime';
 import type { AppSettings, BuiltInThemeId, InstalledCustomTheme, ThemeId } from '../types';
@@ -345,12 +345,12 @@ export async function buildStandaloneHtml(
     }
   `;
 
-  const fontAttribute = settings.fontStyle === 'custom' && settings.customFontFamily
-    ? ` style="--custom-font-family: ${escapeHtml(cssFontFamily(settings.customFontFamily))}"`
-    : '';
+  const safeFontStyle = normalizeFontStyle(settings.fontStyle);
+  const fontDecls = buildExportFontStyleDeclarations(settings);
+  const fontAttribute = fontDecls ? ` style="${escapeHtml(fontDecls)}"` : '';
 
   return `<!DOCTYPE html>
-<html lang="${settings.language || 'en'}" data-theme="${exportTheme}"${customThemeAttr} data-font="${settings.fontStyle}"${fontAttribute} data-width="comfortable"${useLandscapePdf ? ' data-pdf-landscape="true"' : ''}>
+<html lang="${settings.language || 'en'}" data-theme="${exportTheme}"${customThemeAttr} data-font="${safeFontStyle}"${fontAttribute} data-width="comfortable"${useLandscapePdf ? ' data-pdf-landscape="true"' : ''}>
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="${forPdf ? EXPORT_OFFLINE_CSP : EXPORT_STANDALONE_HTML_CSP}" />
@@ -482,9 +482,9 @@ export async function buildPngExportHtml(
     }
   `;
 
-  const fontAttribute = settings.fontStyle === 'custom' && settings.customFontFamily
-    ? ` style="--custom-font-family: ${escapeHtml(cssFontFamily(settings.customFontFamily))}"`
-    : '';
+  const safeFontStyle = normalizeFontStyle(settings.fontStyle);
+  const fontDecls = buildExportFontStyleDeclarations(settings);
+  const fontAttribute = fontDecls ? ` style="${escapeHtml(fontDecls)}"` : '';
 
   const pngBgImageUrl =
     customTheme?.background && customTheme.background.type !== 'video'
@@ -517,7 +517,7 @@ export async function buildPngExportHtml(
     : '';
 
   return `<!DOCTYPE html>
-<html lang="${settings.language || 'en'}" data-theme="${exportTheme}"${customThemeAttr} data-font="${settings.fontStyle}"${fontAttribute} data-width="comfortable" data-export-png="true">
+<html lang="${settings.language || 'en'}" data-theme="${exportTheme}"${customThemeAttr} data-font="${safeFontStyle}"${fontAttribute} data-width="comfortable" data-export-png="true">
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="${EXPORT_OFFLINE_CSP}" />

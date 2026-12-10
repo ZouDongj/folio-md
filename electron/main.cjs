@@ -92,6 +92,9 @@ let pinAppearance = {
   theme: 'claude-light',
   fontStyle: 'editorial',
   customFontFamily: '',
+  fontFallbackChain: [],
+  codeFontFamily: '',
+  codeFontFallbackChain: [],
   fontSize: 15,
   language: 'en',
 };
@@ -1941,9 +1944,62 @@ function registerIpcHandlers() {
     return getPinStateWithVisibility();
   });
 
+  const VALID_PIN_FONT_STYLES = new Set(['editorial', 'serif', 'sans', 'system', 'custom']);
+  const sanitizePinFontName = (value) => {
+    if (typeof value !== 'string') return '';
+    return value
+      .replace(/[\t\r\n]+/g, ' ')
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .trim()
+      .slice(0, 128);
+  };
+  const sanitizePinFontChain = (value) => {
+    if (!Array.isArray(value)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const item of value) {
+      if (out.length >= 8) break;
+      const clean = sanitizePinFontName(item);
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+    return out;
+  };
+
   ipcMain.handle('pin:sync-appearance', (_event, appearance) => {
     if (!appearance || typeof appearance !== 'object') return;
-    pinAppearance = { ...pinAppearance, ...appearance };
+    const patch = {};
+    if (typeof appearance.theme === 'string' && appearance.theme.trim()) {
+      patch.theme = appearance.theme.trim().slice(0, 64);
+    }
+    if (appearance.customTheme === null || (appearance.customTheme && typeof appearance.customTheme === 'object')) {
+      patch.customTheme = appearance.customTheme;
+    }
+    if (typeof appearance.fontStyle === 'string' && VALID_PIN_FONT_STYLES.has(appearance.fontStyle)) {
+      patch.fontStyle = appearance.fontStyle;
+    }
+    if (typeof appearance.customFontFamily === 'string') {
+      patch.customFontFamily = sanitizePinFontName(appearance.customFontFamily);
+    }
+    if (Array.isArray(appearance.fontFallbackChain)) {
+      patch.fontFallbackChain = sanitizePinFontChain(appearance.fontFallbackChain);
+    }
+    if (typeof appearance.codeFontFamily === 'string') {
+      patch.codeFontFamily = sanitizePinFontName(appearance.codeFontFamily);
+    }
+    if (Array.isArray(appearance.codeFontFallbackChain)) {
+      patch.codeFontFallbackChain = sanitizePinFontChain(appearance.codeFontFallbackChain);
+    }
+    if (typeof appearance.fontSize === 'number' && Number.isFinite(appearance.fontSize)) {
+      patch.fontSize = Math.max(10, Math.min(32, appearance.fontSize));
+    }
+    if (appearance.language === 'zh-CN' || appearance.language === 'en') {
+      patch.language = appearance.language;
+    }
+    pinAppearance = { ...pinAppearance, ...patch };
     if (pinWindow && !pinWindow.isDestroyed()) {
       pinWindow.setBackgroundColor(getThemeBgColor(pinAppearance.theme, pinAppearance.customTheme));
       pinWindow.webContents.send('pin:appearance-changed', pinAppearance);

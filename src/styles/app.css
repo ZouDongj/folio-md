@@ -2760,3 +2760,267 @@ select.local-font-control::picker(select) {
   line-height: 1.45;
   color: var(--text-muted);
 }
+
+/* ---------- Font Chain Settings (Typography Tab) ---------- */
+.font-chain-subblock {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.font-chain-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-bottom: 4px;
+}
+
+.font-chain-title,
+.font-chain-title-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.font-chain-title {
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--text-secondary);
+}
+
+.font-chain-header-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.font-chain-link-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.font-chain-link-btn:hover:not(:disabled) {
+  color: var(--accent-hover);
+  text-decoration: underline;
+}
+
+.font-chain-link-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.font-chain-hint {
+  margin: 0 0 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.font-chain-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.font-chain-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.font-chain-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 5px 3px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.font-chain-index {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  background: var(--bg-pill-track);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.font-chain-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.font-chain-missing {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--warning-bg);
+  color: var(--warning-border);
+  font-size: 10px;
+  font-weight: 550;
+}
+
+.font-chain-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.font-chain-icon-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.font-chain-icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.font-chain-icon-btn.is-remove:hover:not(:disabled) {
+  color: var(--caution-border);
+}
+
+.font-chain-icon-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.font-chain-primary-row,
+.font-chain-add-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.font-chain-primary-row {
+  margin-bottom: 6px;
+}
+
+.font-chain-primary-label {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.font-chain-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  outline: none;
+  transition: border-color var(--transition-fast);
+}
+
+.font-chain-input:focus {
+  border-color: var(--border-strong);
+}
+
+.font-chain-input::placeholder {
+  color: var(--text-muted);
+}
+
+.font-chain-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.choice-btn.font-chain-add-btn {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.choice-btn.font-chain-add-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.choice-btn.font-chain-add-btn:disabled:hover {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.font-chain-feedback {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--warning-border);
+}
+
+.font-chain-preview {
+  margin-top: 7px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.font-chain-preview-sample {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.font-chain-preview.is-code .font-chain-preview-sample {
+  font-size: 11.5px;
+}
+
+.font-chain-summary {
+  margin-top: 3px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

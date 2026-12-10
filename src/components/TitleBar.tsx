@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlignRight,
   Download,
@@ -29,12 +29,12 @@ import {
   type ResolvedShortcutBindings,
 } from '../lib/shortcuts';
 import { AttachmentSettingsSection } from './AttachmentSettingsSection';
+import { FontChainSettings } from './FontChainSettings';
 import { ShortcutSettingsPanel } from './ShortcutSettingsPanel';
 import type {
   AppSettings,
   BuiltInThemeId,
   ContentWidth,
-  FontStyle,
   InstalledCustomTheme,
   Language,
   ViewMode,
@@ -78,111 +78,12 @@ const THEMES: { id: BuiltInThemeId; bg: string; accent: string }[] = [
   { id: 'midnight', bg: '#161615', accent: '#D97757' },
 ];
 
-const FONTS: { id: FontStyle; previewFont: string }[] = [
-  { id: 'editorial', previewFont: 'var(--preset-serif)' },
-  { id: 'serif', previewFont: 'var(--preset-serif)' },
-  { id: 'sans', previewFont: 'var(--preset-sans)' },
-  { id: 'system', previewFont: 'system-ui' },
-];
-
 const WIDTHS: ContentWidth[] = ['narrow', 'comfortable', 'wide', 'full'];
 
 const LANGUAGES: { id: Language; labelKey: 'langZh' | 'langEn' }[] = [
   { id: 'zh-CN', labelKey: 'langZh' },
   { id: 'en', labelKey: 'langEn' },
 ];
-
-type LocalFontList =
-  | { status: 'idle' | 'loading' | 'error' }
-  | { status: 'ready'; families: string[]; focusSelect: boolean };
-
-function LocalFontPicker({
-  settings, onUpdateSettings,
-}: Pick<TitleBarProps, 'settings' | 'onUpdateSettings'>) {
-  const [list, setList] = useState<LocalFontList>({ status: 'idle' });
-  const loadButton = useRef<HTMLButtonElement>(null);
-  const selectRef = useRef<HTMLSelectElement>(null);
-  const msg = getMessages(settings.language).appearance;
-  const selected = settings.fontStyle === 'custom' ? settings.customFontFamily : '';
-
-  useLayoutEffect(() => {
-    if (list.status === 'ready' && list.focusSelect && navigator.userActivation?.isActive) {
-      try {
-        selectRef.current?.showPicker?.();
-      } catch {
-        // Ignore NotAllowedError if user activation expired after async local font enumeration
-      }
-    }
-  }, [list]);
-
-  async function loadFonts() {
-    if (list.status === 'loading') return;
-    const fontWindow: Window & {
-      queryLocalFonts?: () => Promise<{ family: string }[]>;
-    } = window;
-    if (!fontWindow.queryLocalFonts) {
-      setList({ status: 'error' });
-      return;
-    }
-    setList({ status: 'loading' });
-    try {
-      const faces = await fontWindow.queryLocalFonts();
-      const names = new Set(faces.map((face) => face.family).filter(Boolean));
-      const collator = new Intl.Collator(settings.language);
-      setList({
-        status: 'ready',
-        families: [...names].sort(collator.compare),
-        focusSelect: document.activeElement === loadButton.current,
-      });
-    } catch {
-      setList({ status: 'error' });
-    }
-  }
-
-  if (list.status === 'ready' && list.families.length > 0) {
-    return (
-      <select
-        id="local-font-family"
-        ref={selectRef}
-        className={`choice-btn local-font-control ${selected ? 'active' : ''}`}
-        aria-label={msg.fonts.custom}
-        autoFocus={list.focusSelect}
-        value={selected}
-        onChange={(e) => onUpdateSettings({ fontStyle: 'custom', customFontFamily: e.target.value })}
-      >
-        <option value="" disabled hidden>{msg.selectLocalFont}</option>
-        {selected && !list.families.includes(selected) && (
-          <option value={selected} disabled>{msg.missingLocalFont(selected)}</option>
-        )}
-        {list.families.map((family) => <option key={family} value={family}>{family}</option>)}
-      </select>
-    );
-  }
-
-  const statusText = list.status === 'error' ? msg.localFontsError
-    : list.status === 'ready' ? msg.noLocalFonts : '';
-  let buttonText = selected || msg.selectLocalFont;
-  if (list.status === 'loading') buttonText = msg.loadingLocalFonts;
-  if (statusText) buttonText = msg.retryLocalFonts;
-
-  return (
-    <>
-      <button
-        type="button"
-        data-font-id="custom"
-        ref={loadButton}
-        className={`choice-btn local-font-control ${selected ? 'active' : ''}`}
-        title={selected ? `${msg.fonts.custom} · ${selected}` : msg.selectLocalFont}
-        aria-haspopup="listbox"
-        aria-disabled={list.status === 'loading'}
-        onClick={loadFonts}
-      >
-        <span>{buttonText}</span>
-      </button>
-      {statusText && <div className="local-font-status" role="status">{statusText}</div>}
-    </>
-  );
-}
 
 export const TitleBar: React.FC<TitleBarProps> = ({
   settings,
@@ -369,6 +270,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               <button
                 type="button"
                 className="menu-item"
+                data-export-action="pdf"
                 onClick={() => {
                   setOpenMenu(null);
                   onExportPdf();
@@ -381,6 +283,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               <button
                 type="button"
                 className="menu-item"
+                data-export-action="html"
                 onClick={() => {
                   setOpenMenu(null);
                   onExportHtml();
@@ -588,25 +491,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
               {settingsTab === 'typography' && (
                 <div className="settings-panel" role="tabpanel">
-                  <div className="popover-section">
-                    <div className="popover-label">{msg.appearance.typographyFont}</div>
-                    <div className="choice-row">
-                      {FONTS.map((f) => (
-                        <button
-                          key={f.id}
-                          type="button"
-                          data-font-id={f.id}
-                          aria-pressed={settings.fontStyle === f.id}
-                          className={`choice-btn ${settings.fontStyle === f.id ? 'active' : ''}`}
-                          style={{ fontFamily: f.previewFont }}
-                          onClick={() => onUpdateSettings({ fontStyle: f.id })}
-                        >
-                          {msg.appearance.fonts[f.id]}
-                        </button>
-                      ))}
-                    </div>
-                    <LocalFontPicker settings={settings} onUpdateSettings={onUpdateSettings} />
-                  </div>
+                  <FontChainSettings
+                    settings={settings}
+                    onUpdateSettings={onUpdateSettings}
+                  />
 
                   <div className="popover-section">
                     <div className="popover-label">{msg.appearance.fontSize}</div>

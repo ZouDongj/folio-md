@@ -1,0 +1,730 @@
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, Check, Plus, X } from 'lucide-react';
+import {
+  buildCssFontStack,
+  isBundledFontFamily,
+  isCssGenericFontFamily,
+  MAX_FONT_CHAIN_LENGTH,
+  parseFontChainInput,
+  PRESET_MONO_PRIMARY,
+  PRESET_SANS_PRIMARY,
+  PRESET_SERIF_PRIMARY,
+  sanitizeFontChain,
+  sanitizeFontFamily,
+} from '../lib/fonts';
+import { getMessages } from '../lib/i18n';
+import type { AppSettings, FontStyle } from '../types';
+
+const FONTS: { id: FontStyle; previewFont: string }[] = [
+  { id: 'editorial', previewFont: 'var(--preset-serif)' },
+  { id: 'serif', previewFont: 'var(--preset-serif)' },
+  { id: 'sans', previewFont: 'var(--preset-sans)' },
+  { id: 'system', previewFont: 'system-ui' },
+];
+
+const LOCAL_FONTS_DATALIST_ID = 'folio-local-fonts-datalist';
+
+type LocalFontList =
+  | { status: 'idle' | 'loading' | 'error' }
+  | { status: 'ready'; families: string[]; focusSelect: boolean };
+
+interface FontChainSettingsProps {
+  settings: AppSettings;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+}
+
+interface FontChainListProps {
+  chainKind: 'prose' | 'code';
+  items: string[];
+  installedMap: Map<string, string> | null;
+  datalistId?: string;
+  placeholder: string;
+  genericFallback: 'sans-serif' | 'monospace';
+  addActionAttr: string;
+  inputAttr: string;
+  msg: ReturnType<typeof getMessages>['appearance'];
+  onChange: (next: string[]) => void;
+}
+
+function isImeCompositionEvent(
+  e: React.KeyboardEvent<HTMLInputElement>,
+  composingRef: React.RefObject<boolean>
+): boolean {
+  return Boolean(e.nativeEvent.isComposing || composingRef.current || e.keyCode === 229);
+}
+
+const FontChainList: React.FC<FontChainListProps> = ({
+  chainKind,
+  items,
+  installedMap,
+  datalistId,
+  placeholder,
+  genericFallback,
+  addActionAttr,
+  inputAttr,
+  msg,
+  onChange,
+}) => {
+  const [draft, setDraft] = useState('');
+  const [feedback, setFeedback] = useState('');
+  const isComposingRef = useRef(false);
+  const prevCountRef = useRef(items.length);
+  const isAtLimit = items.length >= MAX_FONT_CHAIN_LENGTH;
+
+  useEffect(() => {
+    if (items.length < prevCountRef.current) {
+      setFeedback('');
+    }
+    prevCountRef.current = items.length;
+  }, [items.length]);
+
+  const commitDraft = () => {
+    if (isAtLimit) {
+      setFeedback(msg.fontChainLimitReached(MAX_FONT_CHAIN_LENGTH));
+      return;
+    }
+    const parsed = parseFontChainInput(draft, MAX_FONT_CHAIN_LENGTH + 4).map(
+      (name) => installedMap?.get(name.toLowerCase()) || name
+    );
+    if (parsed.length === 0) {
+      setDraft('');
+      setFeedback('');
+      return;
+    }
+    const existingKeys = new Set(items.map((item) => item.toLowerCase()));
+    const uniqueNew = parsed.filter((name) => !existingKeys.has(name.toLowerCase()));
+    if (uniqueNew.length === 0) {
+      setFeedback(msg.fontChainDuplicateNotice);
+      setDraft('');
+      return;
+    }
+    const merged = sanitizeFontChain([...items, ...uniqueNew], MAX_FONT_CHAIN_LENGTH);
+    onChange(merged);
+    if (items.length + uniqueNew.length > MAX_FONT_CHAIN_LENGTH) {
+      setFeedback(msg.fontChainLimitReached(MAX_FONT_CHAIN_LENGTH));
+    } else {
+      setFeedback('');
+    }
+    setDraft('');
+  };
+
+  const handleMove = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= items.length) return;
+    const next = [...items];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    onChange(next);
+  };
+
+  const handleRemove = (index: number) => {
+    const next = items.filter((_, i) => i !== index);
+    onChange(next);
+  };
+
+  const inputPlaceholder = isAtLimit
+    ? msg.fontChainLimitReached(MAX_FONT_CHAIN_LENGTH)
+    : placeholder;
+
+  return (
+    <div className="font-chain-editor">
+      {items.length > 0 && (
+        <div className="font-chain-list" data-font-chain={chainKind}>
+          {items.map((family, index) => {
+            const isMissing =
+              installedMap !== null &&
+              !isCssGenericFontFamily(family) &&
+              !isBundledFontFamily(family) &&
+              !installedMap.has(family.toLowerCase());
+            return (
+              <div
+                key={family.toLowerCase()}
+                className="font-chain-item"
+                data-font-chain-item={family}
+              >
+                <span className="font-chain-index">{index + 1}</span>
+                <span
+                  className="font-chain-name"
+                  title={family}
+                  style={{ fontFamily: buildCssFontStack([family, genericFallback]) }}
+                >
+                  {family}
+                </span>
+                {isMissing && (
+                  <span className="font-chain-missing" title={msg.missingLocalFont(family)}>
+                    {msg.fontChainMissingTag}
+                  </span>
+                )}
+                <span className="font-chain-item-actions">
+                  <button
+                    type="button"
+                    className="font-chain-icon-btn"
+                    data-action="move-up"
+                    disabled={index === 0}
+                    title={msg.fontChainMoveUp}
+                    aria-label={msg.fontChainMoveUp}
+                    onClick={() => handleMove(index, -1)}
+                  >
+                    <ArrowUp size={11} strokeWidth={2} />
+                  </button>
+                  <button
+                    type="button"
+                    className="font-chain-icon-btn"
+                    data-action="move-down"
+                    disabled={index === items.length - 1}
+                    title={msg.fontChainMoveDown}
+                    aria-label={msg.fontChainMoveDown}
+                    onClick={() => handleMove(index, 1)}
+                  >
+                    <ArrowDown size={11} strokeWidth={2} />
+                  </button>
+                  <button
+                    type="button"
+                    className="font-chain-icon-btn is-remove"
+                    data-action="remove-font"
+                    title={msg.fontChainRemove}
+                    aria-label={msg.fontChainRemove}
+                    onClick={() => handleRemove(index)}
+                  >
+                    <X size={11} strokeWidth={2} />
+                  </button>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="font-chain-add-row">
+        <input
+          type="text"
+          className="font-chain-input"
+          data-font-chain-input={inputAttr}
+          list={datalistId}
+          value={draft}
+          disabled={isAtLimit}
+          placeholder={inputPlaceholder}
+          aria-label={inputPlaceholder}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            isComposingRef.current = false;
+          }}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            if (feedback) setFeedback('');
+          }}
+          onKeyDown={(e) => {
+            if (isImeCompositionEvent(e, isComposingRef)) return;
+            if (e.key === 'Escape' && draft !== '') {
+              e.preventDefault();
+              e.stopPropagation();
+              setDraft('');
+              setFeedback('');
+              return;
+            }
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitDraft();
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="choice-btn font-chain-add-btn"
+          data-action={addActionAttr}
+          disabled={isAtLimit || !draft.trim()}
+          title={msg.fontChainAdd}
+          aria-label={msg.fontChainAdd}
+          onClick={commitDraft}
+        >
+          <Plus size={12} strokeWidth={2} />
+        </button>
+      </div>
+
+      {feedback && (
+        <div
+          className="font-chain-feedback"
+          data-font-chain-feedback={chainKind}
+          role="status"
+        >
+          {feedback}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const FontChainSettings: React.FC<FontChainSettingsProps> = ({
+  settings,
+  onUpdateSettings,
+}) => {
+  const [list, setList] = useState<LocalFontList>({ status: 'idle' });
+  const loadButtonRef = useRef<HTMLButtonElement>(null);
+  const selectRef = useRef<HTMLSelectElement>(null);
+  const codePrimaryComposingRef = useRef(false);
+  const msg = getMessages(settings.language).appearance;
+
+  const selectedCustom = settings.fontStyle === 'custom' ? settings.customFontFamily : '';
+  const proseFallbacks = settings.fontFallbackChain || [];
+  const codePrimary = settings.codeFontFamily || '';
+  const codeFallbacks = settings.codeFontFallbackChain || [];
+
+  const [codePrimaryDraft, setCodePrimaryDraft] = useState(codePrimary);
+  const lastCommittedCodePrimaryRef = useRef(codePrimary);
+  useEffect(() => {
+    if (codePrimary !== lastCommittedCodePrimaryRef.current) {
+      lastCommittedCodePrimaryRef.current = codePrimary;
+      setCodePrimaryDraft(codePrimary);
+    }
+  }, [codePrimary]);
+
+  useLayoutEffect(() => {
+    if (list.status === 'ready' && list.focusSelect && navigator.userActivation?.isActive) {
+      try {
+        selectRef.current?.showPicker?.();
+      } catch {
+        // Ignore NotAllowedError if user activation expired after async local font enumeration
+      }
+    }
+  }, [list]);
+
+  async function loadFonts(focusPrimarySelect: boolean) {
+    if (list.status === 'loading') return;
+    const fontWindow: Window & {
+      queryLocalFonts?: () => Promise<{ family: string }[]>;
+    } = window;
+    if (!fontWindow.queryLocalFonts) {
+      setList({ status: 'error' });
+      return;
+    }
+    setList({ status: 'loading' });
+    try {
+      const faces = await fontWindow.queryLocalFonts();
+      const names = new Set(faces.map((face) => face.family).filter(Boolean));
+      const collator = new Intl.Collator(settings.language);
+      setList({
+        status: 'ready',
+        families: [...names].sort(collator.compare),
+        focusSelect: focusPrimarySelect && document.activeElement === loadButtonRef.current,
+      });
+    } catch {
+      setList({ status: 'error' });
+    }
+  }
+
+  const installedMap = useMemo(() => {
+    if (list.status !== 'ready') return null;
+    const map = new Map<string, string>();
+    for (const family of list.families) {
+      const key = family.toLowerCase();
+      if (!map.has(key)) map.set(key, family);
+    }
+    return map;
+  }, [list]);
+
+  const datalistId =
+    list.status === 'ready' && list.families.length > 0 ? LOCAL_FONTS_DATALIST_ID : undefined;
+
+  const commitCodePrimary = (rawValue: string) => {
+    const parsed = parseFontChainInput(rawValue, MAX_FONT_CHAIN_LENGTH + 4).map(
+      (name) => installedMap?.get(name.toLowerCase()) || name
+    );
+    if (parsed.length === 0) {
+      lastCommittedCodePrimaryRef.current = '';
+      if (codePrimary !== '') {
+        onUpdateSettings({ codeFontFamily: '' });
+      }
+      setCodePrimaryDraft('');
+      return;
+    }
+    const [primary, ...extraFallbacks] = parsed;
+    const patch: Partial<AppSettings> = {};
+    lastCommittedCodePrimaryRef.current = primary;
+    if (primary !== codePrimary) {
+      patch.codeFontFamily = primary;
+    }
+    if (extraFallbacks.length > 0) {
+      const mergedFallbacks = sanitizeFontChain(
+        [...codeFallbacks, ...extraFallbacks],
+        MAX_FONT_CHAIN_LENGTH
+      );
+      if (
+        mergedFallbacks.length !== codeFallbacks.length ||
+        mergedFallbacks.some((f, idx) => f !== codeFallbacks[idx])
+      ) {
+        patch.codeFontFallbackChain = mergedFallbacks;
+      }
+    }
+    if (Object.keys(patch).length > 0) {
+      onUpdateSettings(patch);
+    }
+    setCodePrimaryDraft(primary);
+  };
+
+  const proseSummary = useMemo(() => {
+    const parts: string[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (label: string) => {
+      const key = label.toLowerCase();
+      if (!label || seen.has(key)) return;
+      seen.add(key);
+      parts.push(label);
+    };
+    if (settings.fontStyle === 'custom') {
+      if (settings.customFontFamily) pushUnique(settings.customFontFamily);
+    } else if (settings.fontStyle === 'system') {
+      pushUnique('system-ui');
+    } else if (settings.fontStyle === 'serif') {
+      pushUnique(PRESET_SERIF_PRIMARY);
+    } else if (settings.fontStyle === 'sans') {
+      pushUnique(PRESET_SANS_PRIMARY);
+    } else {
+      pushUnique(`${PRESET_SERIF_PRIMARY} / ${PRESET_SANS_PRIMARY}`);
+    }
+    for (const family of proseFallbacks) {
+      pushUnique(family);
+    }
+    pushUnique(msg.fontChainSystemFallback);
+    return parts.join(' → ');
+  }, [settings.fontStyle, settings.customFontFamily, proseFallbacks, msg.fontChainSystemFallback]);
+
+  const codeSummary = useMemo(() => {
+    const parts: string[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (label: string) => {
+      const key = label.toLowerCase();
+      if (!label || seen.has(key)) return;
+      seen.add(key);
+      parts.push(label);
+    };
+    pushUnique(codePrimary || PRESET_MONO_PRIMARY);
+    for (const family of codeFallbacks) {
+      pushUnique(family);
+    }
+    pushUnique('monospace');
+    return parts.join(' → ');
+  }, [codePrimary, codeFallbacks]);
+
+  const statusText =
+    list.status === 'error'
+      ? msg.localFontsError
+      : list.status === 'ready' && list.families.length === 0
+        ? msg.noLocalFonts
+        : '';
+
+  let pickerButtonText = selectedCustom || msg.selectLocalFont;
+  if (list.status === 'loading') pickerButtonText = msg.loadingLocalFonts;
+  if (statusText) pickerButtonText = msg.retryLocalFonts;
+
+  const isCodePrimaryDirty = sanitizeFontFamily(codePrimaryDraft) !== codePrimary;
+  const codePrimaryMissing =
+    installedMap !== null &&
+    Boolean(codePrimary) &&
+    !isCssGenericFontFamily(codePrimary) &&
+    !isBundledFontFamily(codePrimary) &&
+    !installedMap.has(codePrimary.toLowerCase());
+  const hasCodeCustomization = Boolean(codePrimary) || codeFallbacks.length > 0;
+  const showProsePreview = settings.fontStyle === 'custom' || proseFallbacks.length > 0;
+
+  return (
+    <>
+      {datalistId && list.status === 'ready' && (
+        <datalist id={datalistId}>
+          {list.families.map((family) => (
+            <option key={family} value={family} />
+          ))}
+        </datalist>
+      )}
+
+      <div className="popover-section" data-font-chain-section="prose">
+        <div className="popover-label">{msg.typographyFont}</div>
+        <div className="choice-row">
+          {FONTS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              data-font-id={f.id}
+              aria-pressed={settings.fontStyle === f.id}
+              className={`choice-btn ${settings.fontStyle === f.id ? 'active' : ''}`}
+              style={{ fontFamily: f.previewFont }}
+              onClick={() => onUpdateSettings({ fontStyle: f.id })}
+            >
+              {msg.fonts[f.id]}
+            </button>
+          ))}
+        </div>
+
+        {list.status === 'ready' && list.families.length > 0 ? (
+          <select
+            id="local-font-family"
+            ref={selectRef}
+            className={`choice-btn local-font-control ${selectedCustom ? 'active' : ''}`}
+            aria-label={msg.fonts.custom}
+            autoFocus={list.focusSelect}
+            value={selectedCustom}
+            onChange={(e) =>
+              onUpdateSettings({ fontStyle: 'custom', customFontFamily: e.target.value })
+            }
+          >
+            <option value="" disabled hidden>
+              {msg.selectLocalFont}
+            </option>
+            {selectedCustom && !list.families.includes(selectedCustom) && (
+              <option value={selectedCustom} disabled>
+                {msg.missingLocalFont(selectedCustom)}
+              </option>
+            )}
+            {list.families.map((family) => (
+              <option key={family} value={family}>
+                {family}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <>
+            <button
+              type="button"
+              data-font-id="custom"
+              ref={loadButtonRef}
+              className={`choice-btn local-font-control ${selectedCustom ? 'active' : ''}`}
+              title={
+                selectedCustom ? `${msg.fonts.custom} · ${selectedCustom}` : msg.selectLocalFont
+              }
+              aria-haspopup="listbox"
+              aria-disabled={list.status === 'loading'}
+              onClick={() => loadFonts(true)}
+            >
+              <span>{pickerButtonText}</span>
+            </button>
+            {statusText && (
+              <div className="local-font-status" role="status">
+                {statusText}
+              </div>
+            )}
+          </>
+        )}
+
+        <div className="font-chain-subblock">
+          <div className="font-chain-header">
+            <span className="font-chain-title">
+              {msg.fontFallbackTitle}
+              {proseFallbacks.length > 0 && (
+                <span className="popover-label-count">
+                  {proseFallbacks.length}/{MAX_FONT_CHAIN_LENGTH}
+                </span>
+              )}
+            </span>
+            <span className="font-chain-header-actions">
+              {list.status !== 'ready' && (
+                <button
+                  type="button"
+                  className="font-chain-link-btn"
+                  data-action="load-local-fonts"
+                  disabled={list.status === 'loading'}
+                  onClick={() => loadFonts(false)}
+                >
+                  {list.status === 'loading' ? msg.loadingLocalFonts : msg.fontChainLoadLocal}
+                </button>
+              )}
+              {proseFallbacks.length > 0 && (
+                <button
+                  type="button"
+                  className="font-chain-link-btn"
+                  data-action="clear-prose-fallbacks"
+                  onClick={() => onUpdateSettings({ fontFallbackChain: [] })}
+                >
+                  {msg.fontChainClear}
+                </button>
+              )}
+            </span>
+          </div>
+
+          <p className="font-chain-hint">
+            {settings.fontStyle === 'custom'
+              ? msg.fontFallbackCustomHint
+              : msg.fontFallbackPresetHint}
+          </p>
+
+          <FontChainList
+            chainKind="prose"
+            items={proseFallbacks}
+            installedMap={installedMap}
+            datalistId={datalistId}
+            placeholder={msg.fontFallbackPlaceholder}
+            genericFallback="sans-serif"
+            addActionAttr="add-prose-fallback"
+            inputAttr="prose"
+            msg={msg}
+            onChange={(next) => onUpdateSettings({ fontFallbackChain: next })}
+          />
+
+          {showProsePreview && (
+            <div className="font-chain-preview" data-font-preview="prose">
+              <div
+                className="font-chain-preview-sample"
+                style={{ fontFamily: 'var(--reading-font)' }}
+              >
+                {msg.fontChainPreviewSample}
+              </div>
+              <div className="font-chain-summary" title={proseSummary}>
+                {proseSummary}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="popover-section" data-font-chain-section="code">
+        <div className="popover-label popover-label-row">
+          <span className="font-chain-title-inline">
+            {msg.codeFontTitle}
+            {codeFallbacks.length > 0 && (
+              <span className="popover-label-count">
+                {codeFallbacks.length}/{MAX_FONT_CHAIN_LENGTH}
+              </span>
+            )}
+          </span>
+          {hasCodeCustomization && (
+            <button
+              type="button"
+              className="font-chain-link-btn"
+              data-action="reset-code-fonts"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                lastCommittedCodePrimaryRef.current = '';
+                setCodePrimaryDraft('');
+                onUpdateSettings({ codeFontFamily: '', codeFontFallbackChain: [] });
+              }}
+            >
+              {msg.fontChainReset}
+            </button>
+          )}
+        </div>
+
+        <p className="font-chain-hint">{msg.codeFontHint}</p>
+
+        <div className="font-chain-primary-row">
+          <span className="font-chain-primary-label">{msg.codeFontPrimaryLabel}</span>
+          <input
+            type="text"
+            className="font-chain-input"
+            data-font-chain-input="code-primary"
+            list={datalistId}
+            value={codePrimaryDraft}
+            placeholder={msg.codeFontPrimaryPlaceholder}
+            aria-label={msg.codeFontPrimaryPlaceholder}
+            onCompositionStart={() => {
+              codePrimaryComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              codePrimaryComposingRef.current = false;
+            }}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              setCodePrimaryDraft(nextVal);
+              if (codePrimaryComposingRef.current) return;
+              const clean = sanitizeFontFamily(nextVal);
+              if (nextVal === '' && codePrimary !== '') {
+                lastCommittedCodePrimaryRef.current = '';
+                onUpdateSettings({ codeFontFamily: '' });
+              } else if (nextVal === clean && clean !== '' && installedMap) {
+                const canonical = installedMap.get(clean.toLowerCase());
+                if (canonical && canonical !== codePrimary) {
+                  lastCommittedCodePrimaryRef.current = canonical;
+                  setCodePrimaryDraft(canonical);
+                  onUpdateSettings({ codeFontFamily: canonical });
+                }
+              }
+            }}
+            onBlur={() => {
+              if (codePrimaryDraft !== codePrimary) {
+                commitCodePrimary(codePrimaryDraft);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (isImeCompositionEvent(e, codePrimaryComposingRef)) return;
+              if (e.key === 'Escape' && codePrimaryDraft !== codePrimary) {
+                e.preventDefault();
+                e.stopPropagation();
+                setCodePrimaryDraft(codePrimary);
+                return;
+              }
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitCodePrimary(codePrimaryDraft);
+              }
+            }}
+          />
+          {codePrimaryMissing && !isCodePrimaryDirty && (
+            <span
+              className="font-chain-missing"
+              data-code-primary-missing="true"
+              title={msg.missingLocalFont(codePrimary)}
+            >
+              {msg.fontChainMissingTag}
+            </span>
+          )}
+          {isCodePrimaryDirty && (
+            <button
+              type="button"
+              className="choice-btn font-chain-add-btn"
+              data-action="apply-code-primary"
+              title={msg.codeFontPrimaryApply}
+              aria-label={msg.codeFontPrimaryApply}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => commitCodePrimary(codePrimaryDraft)}
+            >
+              <Check size={12} strokeWidth={2} />
+            </button>
+          )}
+          {!isCodePrimaryDirty && codePrimary && (
+            <button
+              type="button"
+              className="choice-btn font-chain-add-btn"
+              data-action="clear-code-primary"
+              title={msg.codeFontPrimaryClear}
+              aria-label={msg.codeFontPrimaryClear}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                lastCommittedCodePrimaryRef.current = '';
+                setCodePrimaryDraft('');
+                onUpdateSettings({ codeFontFamily: '' });
+              }}
+            >
+              <X size={12} strokeWidth={2} />
+            </button>
+          )}
+        </div>
+
+        <FontChainList
+          chainKind="code"
+          items={codeFallbacks}
+          installedMap={installedMap}
+          datalistId={datalistId}
+          placeholder={msg.codeFontFallbackPlaceholder}
+          genericFallback="monospace"
+          addActionAttr="add-code-fallback"
+          inputAttr="code"
+          msg={msg}
+          onChange={(next) => onUpdateSettings({ codeFontFallbackChain: next })}
+        />
+
+        {hasCodeCustomization && (
+          <div className="font-chain-preview is-code" data-font-preview="code">
+            <div
+              className="font-chain-preview-sample"
+              style={{ fontFamily: 'var(--font-mono)' }}
+            >
+              {msg.codeFontPreviewSample}
+            </div>
+            <div className="font-chain-summary" title={codeSummary}>
+              {codeSummary}
+            </div>
+          </div>
+        )}
+      </div>
+    </>
+  );
+};

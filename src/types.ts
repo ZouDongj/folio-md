@@ -177,6 +177,9 @@ export interface PinAppearance {
   customTheme?: InstalledCustomTheme | null;
   fontStyle: FontStyle;
   customFontFamily: string;
+  fontFallbackChain?: string[];
+  codeFontFamily?: string;
+  codeFontFallbackChain?: string[];
   fontSize: number;
   language: Language;
 }
@@ -246,6 +249,9 @@ export interface AppSettings {
   theme: ThemeId;
   fontStyle: FontStyle;
   customFontFamily: string;
+  fontFallbackChain: string[];
+  codeFontFamily: string;
+  codeFontFallbackChain: string[];
   fontSize: number; // 14 - 22
   contentWidth: ContentWidth;
   language: Language;

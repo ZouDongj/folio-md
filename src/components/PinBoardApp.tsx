@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronUp, Contrast, Pin, PinOff, X } from 'lucide-react';
 import { applyThemeToDocument } from '../lib/customThemes';
 import { getMessages, resolveInitialLanguage } from '../lib/i18n';
-import { cssFontFamily } from '../lib/fonts';
+import { applyDocumentFontTokens } from '../lib/fonts';
 import { fromBase64, sanitizeRenderedHtml } from '../lib/markdown';
 import { renderMermaidSafe } from '../lib/mermaidRuntime';
 import { ThemeBackground } from './ThemeBackground';
@@ -13,6 +13,9 @@ const DEFAULT_APPEARANCE: PinAppearance = {
   theme: 'claude-light',
   fontStyle: 'editorial',
   customFontFamily: '',
+  fontFallbackChain: [],
+  codeFontFamily: '',
+  codeFontFallbackChain: [],
   fontSize: 15,
   language: resolveInitialLanguage(),
 };
@@ -64,18 +67,16 @@ export default function PinBoardApp() {
   useEffect(() => {
     const root = document.documentElement;
     applyThemeToDocument(root, appearance.theme, appearance.customTheme || null);
-    root.setAttribute('data-font', appearance.fontStyle);
     root.lang = appearance.language;
-    if (appearance.fontStyle === 'custom' && appearance.customFontFamily) {
-      root.style.setProperty('--custom-font-family', cssFontFamily(appearance.customFontFamily));
-    } else {
-      root.style.removeProperty('--custom-font-family');
-    }
+    applyDocumentFontTokens(root, appearance);
   }, [
     appearance.theme,
     appearance.customTheme,
     appearance.fontStyle,
     appearance.customFontFamily,
+    appearance.fontFallbackChain,
+    appearance.codeFontFamily,
+    appearance.codeFontFallbackChain,
     appearance.language,
   ]);
 
@@ -205,12 +206,8 @@ export default function PinBoardApp() {
     () =>
       ({
         fontSize: `${Math.max(12.5, Math.min(18, appearance.fontSize - 1.5))}px`,
-        '--md-font-custom':
-          appearance.fontStyle === 'custom' && appearance.customFontFamily
-            ? cssFontFamily(appearance.customFontFamily)
-            : undefined,
       }) as React.CSSProperties,
-    [appearance.fontSize, appearance.fontStyle, appearance.customFontFamily]
+    [appearance.fontSize]
   );
 
   return (

@@ -30,6 +30,7 @@ interface PreviewPaneProps {
   fontSize: number;
   fontStyle: FontStyle;
   customFontFamily: string;
+  fontKey?: string;
   contentWidth: ContentWidth;
   findQuery: string;
   findIndex: number;
@@ -252,6 +253,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   fontSize,
   fontStyle,
   customFontFamily,
+  fontKey,
   contentWidth,
   findQuery,
   findIndex,
@@ -447,7 +449,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     return () => {
       cancelAnimationFrame(rafId);
     };
-  }, [fontSize, fontStyle, customFontFamily, contentWidth, language]);
+  }, [fontSize, fontStyle, customFontFamily, fontKey, contentWidth, language]);
 
   // Re-evaluate once after initial web fonts finish loading, and whenever container width changes
   useEffect(() => {

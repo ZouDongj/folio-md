@@ -8,7 +8,13 @@ import {
   isBuiltInTheme,
   isThemePackageFileName,
 } from '../lib/customThemes';
-import { cssFontFamily } from '../lib/fonts';
+import {
+  applyDocumentFontTokens,
+  getFontSettingsKey,
+  normalizeFontStyle,
+  sanitizeFontChain,
+  sanitizeFontFamily,
+} from '../lib/fonts';
 import { clearAllTabEditorCaches, flushActiveRichEditor } from '../lib/editorCacheBridge';
 import {
   formatMarkdownImage,
@@ -64,6 +70,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: 'claude-light',
   fontStyle: 'editorial',
   customFontFamily: '',
+  fontFallbackChain: [],
+  codeFontFamily: '',
+  codeFontFallbackChain: [],
   fontSize: 16,
   contentWidth: 'comfortable',
   language: 'en',
@@ -92,6 +101,7 @@ function loadSettings(): AppSettings {
       return { ...DEFAULT_SETTINGS, language: resolveInitialLanguage() };
     }
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const validFontStyle = normalizeFontStyle(parsed.fontStyle);
     const validEditorMode =
       parsed.editorMode === 'live' || parsed.editorMode === 'wysiwyg' || parsed.editorMode === 'source'
         ? parsed.editorMode
@@ -99,6 +109,11 @@ function loadSettings(): AppSettings {
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      fontStyle: validFontStyle,
+      customFontFamily: sanitizeFontFamily(parsed.customFontFamily),
+      fontFallbackChain: sanitizeFontChain(parsed.fontFallbackChain),
+      codeFontFamily: sanitizeFontFamily(parsed.codeFontFamily),
+      codeFontFallbackChain: sanitizeFontChain(parsed.codeFontFallbackChain),
       editorMode: validEditorMode,
       language: resolveInitialLanguage(parsed.language),
       shortcuts: sanitizeShortcutOverrides(parsed.shortcuts),
@@ -398,6 +413,19 @@ export const App: React.FC = () => {
       const next = {
         ...prev,
         ...patch,
+        ...(patch.fontStyle !== undefined ? { fontStyle: normalizeFontStyle(patch.fontStyle) } : {}),
+        ...(patch.customFontFamily !== undefined
+          ? { customFontFamily: sanitizeFontFamily(patch.customFontFamily) }
+          : {}),
+        ...(patch.fontFallbackChain !== undefined
+          ? { fontFallbackChain: sanitizeFontChain(patch.fontFallbackChain) }
+          : {}),
+        ...(patch.codeFontFamily !== undefined
+          ? { codeFontFamily: sanitizeFontFamily(patch.codeFontFamily) }
+          : {}),
+        ...(patch.codeFontFallbackChain !== undefined
+          ? { codeFontFallbackChain: sanitizeFontChain(patch.codeFontFallbackChain) }
+          : {}),
         ...(patch.shortcuts !== undefined
           ? { shortcuts: sanitizeShortcutOverrides(patch.shortcuts) }
           : {}),
@@ -517,6 +545,9 @@ export const App: React.FC = () => {
       customTheme: activeCustomTheme,
       fontStyle: settings.fontStyle,
       customFontFamily: settings.customFontFamily,
+      fontFallbackChain: settings.fontFallbackChain,
+      codeFontFamily: settings.codeFontFamily,
+      codeFontFallbackChain: settings.codeFontFallbackChain,
       fontSize: settings.fontSize,
       language: settings.language,
     });
@@ -525,6 +556,9 @@ export const App: React.FC = () => {
     activeCustomTheme,
     settings.fontStyle,
     settings.customFontFamily,
+    settings.fontFallbackChain,
+    settings.codeFontFamily,
+    settings.codeFontFallbackChain,
     settings.fontSize,
     settings.language,
   ]);
@@ -545,14 +579,14 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const root = document.documentElement;
-    root.dataset.font = settings.fontStyle;
-    if (settings.fontStyle === 'custom' && settings.customFontFamily) {
-      root.style.setProperty('--custom-font-family', cssFontFamily(settings.customFontFamily));
-    } else {
-      root.style.removeProperty('--custom-font-family');
-    }
-  }, [settings.fontStyle, settings.customFontFamily]);
+    applyDocumentFontTokens(document.documentElement, settings);
+  }, [
+    settings.fontStyle,
+    settings.customFontFamily,
+    settings.fontFallbackChain,
+    settings.codeFontFamily,
+    settings.codeFontFallbackChain,
+  ]);
 
   // Keep unmodified welcome guide synced with active UI language
   useEffect(() => {
@@ -2574,6 +2608,7 @@ export const App: React.FC = () => {
                 fontSize={settings.fontSize}
                 fontStyle={settings.fontStyle}
                 customFontFamily={settings.customFontFamily}
+                fontKey={getFontSettingsKey(settings)}
                 contentWidth={settings.contentWidth}
                 findQuery={findQuery}
                 findIndex={findIndex}
