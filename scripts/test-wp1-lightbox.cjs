@@ -56,7 +56,7 @@ contextBridge.exposeInMainWorld('__WP1__', {
 });
 
 contextBridge.exposeInMainWorld('folioAPI', {
-  platform: process.platform,
+  platform: 'win32',
   getInitialPath: async () => state.docPath,
   readFile: async (p) => ({
     ok: true,

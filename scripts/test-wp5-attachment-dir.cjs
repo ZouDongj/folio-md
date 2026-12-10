@@ -162,7 +162,7 @@ module.exports = async function testWp5AttachmentDir({ url, tmpDir }) {
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('folioAPI', {
-  platform: process.platform,
+  platform: 'win32',
   getInitialPath: async () => null,
   readFile: (p) => ipcRenderer.invoke(${JSON.stringify(`${chPrefix}:read-file`)}, p),
   writeFile: async () => ({ ok: true, mtimeMs: 2000 }),
