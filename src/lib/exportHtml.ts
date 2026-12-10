@@ -159,7 +159,7 @@ async function prepareExportRoot(
 
   // Strip interactive copy/zoom/width/pin controls for clean publication export
   workingRoot
-    .querySelectorAll('.code-copy-btn, .mermaid-zoom-btn, .table-width-btn, .excerpt-pin-btn')
+    .querySelectorAll('.code-copy-btn, .mermaid-zoom-btn, .table-toolbar, .table-width-btn, .excerpt-pin-btn')
     .forEach((el) => el.remove());
 
   // Strip find highlights if any

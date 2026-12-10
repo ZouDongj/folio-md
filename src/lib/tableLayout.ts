@@ -192,12 +192,19 @@ function resetAndCollectCandidates(article: HTMLElement): TableCandidate[] {
     const colCount = headerCells.length || (table.rows[0]?.cells.length ?? 0);
     if (colCount === 0) continue;
 
-    let btn = wrap.querySelector<HTMLButtonElement>(':scope > .table-width-btn');
+    let toolbar = wrap.querySelector<HTMLDivElement>(':scope > .table-toolbar');
+    if (!toolbar) {
+      toolbar = document.createElement('div');
+      toolbar.className = 'table-toolbar';
+      wrap.insertBefore(toolbar, table);
+    }
+
+    let btn = toolbar.querySelector<HTMLButtonElement>(':scope > .table-width-btn');
     if (!btn) {
       btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'table-width-btn';
-      wrap.insertBefore(btn, table);
+      toolbar.appendChild(btn);
     }
 
     const prevScrollLeft = wrap.scrollLeft;

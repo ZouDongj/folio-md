@@ -219,8 +219,8 @@ export class RenderedBlockWidget extends WidgetType {
       body.className = 'md-body cm-lp-rendered-body';
       const rendered = renderMarkdown(this.raw, this.dirPath, this.language);
       body.innerHTML = rendered.html;
-      // Hide floating Pin buttons inside live preview editor widgets to keep editing chrome quiet
-      body.querySelectorAll('.excerpt-pin-btn').forEach((el) => el.remove());
+      // Hide floating Pin buttons & table toolbars inside live preview editor widgets to keep editing chrome quiet
+      body.querySelectorAll('.excerpt-pin-btn, .table-toolbar').forEach((el) => el.remove());
 
       // Render any nested Mermaid fences (for example inside a GitHub Callout)
       body.querySelectorAll<HTMLElement>('.mermaid-canvas[data-mermaid-b64]').forEach((canvas) => {

@@ -309,7 +309,9 @@ export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
     const renderEnv = env as RenderEnv | undefined;
     const msg = getMessages(renderEnv?.language || 'zh-CN');
     const token = tokens[idx];
-    const lineAttr = Array.isArray(token.map) ? ` data-source-line="${token.map[0]}"` : '';
+    const lineAttr = Array.isArray(token.map)
+      ? ` data-source-line="${token.map[0]}"${typeof token.map[1] === 'number' ? ` data-source-line-end="${token.map[1]}"` : ''}`
+      : '';
     const pinBtn = `<button type="button" class="excerpt-pin-btn excerpt-pin-float" data-pin-kind="math" title="${escapeHtml(msg.preview.pinToDesktopTitle)}">${escapeHtml(msg.preview.pinToDesktop)}</button>`;
     const expr = token.content;
     try {
@@ -409,18 +411,24 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
     }
   });
 
-  // Inject data-source-line on top-level block elements for precise "Back to Source" jumps
+  // Inject data-source-line / data-source-line-end on block & row elements for accurate jumps & mode sync
   const BLOCK_LINE_TYPES = new Set([
     'paragraph_open',
     'bullet_list_open',
     'ordered_list_open',
+    'list_item_open',
     'blockquote_open',
     'heading_open',
+    'tr_open',
+    'hr',
   ]);
   md.core.ruler.push('block_source_lines', (state) => {
     for (const token of state.tokens) {
-      if (token.level === 0 && Array.isArray(token.map) && BLOCK_LINE_TYPES.has(token.type)) {
+      if (Array.isArray(token.map) && BLOCK_LINE_TYPES.has(token.type)) {
         token.attrSet('data-source-line', String(token.map[0]));
+        if (typeof token.map[1] === 'number') {
+          token.attrSet('data-source-line-end', String(token.map[1]));
+        }
       }
     }
   });
@@ -460,10 +468,11 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
 
       const alertType = match[1].toLowerCase();
       const sourceLine = open.attrGet('data-source-line');
+      const sourceLineEnd = open.attrGet('data-source-line-end');
 
       open.type = 'alert_open';
       open.tag = 'div';
-      open.meta = { alertType, sourceLine };
+      open.meta = { alertType, sourceLine, sourceLineEnd };
 
       tokens[closeIdx].type = 'alert_close';
       tokens[closeIdx].tag = 'div';
@@ -489,10 +498,16 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
     const renderEnv = env as RenderEnv | undefined;
     const msg = getMessages(renderEnv?.language || 'zh-CN');
     const alerts = msg.preview.alerts;
-    const meta = (tokens[idx].meta || {}) as { alertType?: string; sourceLine?: string | null };
+    const meta = (tokens[idx].meta || {}) as {
+      alertType?: string;
+      sourceLine?: string | null;
+      sourceLineEnd?: string | null;
+    };
     const type = (meta.alertType || 'note') as keyof typeof alerts;
     const label = alerts[type] || alerts.note;
-    const lineAttr = meta.sourceLine ? ` data-source-line="${escapeHtml(meta.sourceLine)}"` : '';
+    const lineAttr = meta.sourceLine
+      ? ` data-source-line="${escapeHtml(meta.sourceLine)}"${meta.sourceLineEnd ? ` data-source-line-end="${escapeHtml(meta.sourceLineEnd)}"` : ''}`
+      : '';
     const pinBtn = `<button type="button" class="excerpt-pin-btn excerpt-pin-float" data-pin-kind="alert" title="${escapeHtml(msg.preview.pinToDesktopTitle)}">${escapeHtml(msg.preview.pinToDesktop)}</button>`;
     return `<div class="folio-alert folio-alert-${escapeHtml(type)}"${lineAttr}>${pinBtn}<div class="folio-alert-title"><span>${escapeHtml(label)}</span></div>`;
   };
@@ -538,7 +553,9 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
     const lang = info.split(/\s+/)[0].toLowerCase();
     const code = token.content;
 
-    const lineAttr = Array.isArray(token.map) ? ` data-source-line="${token.map[0]}"` : '';
+    const lineAttr = Array.isArray(token.map)
+      ? ` data-source-line="${token.map[0]}"${typeof token.map[1] === 'number' ? ` data-source-line-end="${token.map[1]}"` : ''}`
+      : '';
 
     if (lang === 'mermaid') {
       const b64 = toBase64(code.trim());
@@ -582,14 +599,16 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
     </div>\n`;
   };
 
-  // Wrap tables for clean horizontal scrolling
+  // Wrap tables for clean horizontal scrolling with a unified sticky action toolbar
   md.renderer.rules.table_open = (tokens, idx, _options, env) => {
     const renderEnv = env as RenderEnv | undefined;
     const msg = getMessages(renderEnv?.language || 'zh-CN');
     const token = tokens[idx];
-    const lineAttr = Array.isArray(token.map) ? ` data-source-line="${token.map[0]}"` : '';
-    const pinBtn = `<button type="button" class="excerpt-pin-btn excerpt-pin-float" data-pin-kind="table" title="${escapeHtml(msg.preview.pinToDesktopTitle)}">${escapeHtml(msg.preview.pinToDesktop)}</button>`;
-    return `<div class="table-scroll"${lineAttr}>${pinBtn}<table>`;
+    const lineAttr = Array.isArray(token.map)
+      ? ` data-source-line="${token.map[0]}"${typeof token.map[1] === 'number' ? ` data-source-line-end="${token.map[1]}"` : ''}`
+      : '';
+    const pinBtn = `<button type="button" class="excerpt-pin-btn" data-pin-kind="table" title="${escapeHtml(msg.preview.pinToDesktopTitle)}">${escapeHtml(msg.preview.pinToDesktop)}</button>`;
+    return `<div class="table-scroll"${lineAttr}><div class="table-toolbar">${pinBtn}</div><table>`;
   };
   md.renderer.rules.table_close = () => '</table></div>';
 
@@ -640,6 +659,7 @@ const RENDER_SANITIZE_CONFIG = {
     'data-mermaid-b64',
     'data-task-line',
     'data-source-line',
+    'data-source-line-end',
     'data-pin-kind',
     'checked',
     'type',

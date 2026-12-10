@@ -102,6 +102,12 @@ const liveHighlightStyle = HighlightStyle.define([
   { tag: tags.number, color: 'var(--hljs-number, var(--syn-number, var(--accent)))' },
 ]);
 
+export interface LiveCursorSnapshot {
+  tabId: string;
+  line: number;
+  viewportOffsetY: number | null;
+}
+
 export interface LivePreviewPaneProps {
   language: Language;
   isMac?: boolean;
@@ -116,6 +122,7 @@ export interface LivePreviewPaneProps {
   findQuery?: string;
   findIndex?: number;
   scrollToLineRequest?: { tabId?: string; line: number; token: number } | null;
+  cursorSnapshotGetterRef?: React.MutableRefObject<(() => LiveCursorSnapshot | null) | null>;
   onConsumeScrollToLine?: (token: number) => void;
   onFindMatchCount?: (count: number) => void;
   onChangeEditorMode: (mode: EditorMode) => void;
@@ -164,6 +171,7 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
   findQuery = '',
   findIndex = 0,
   scrollToLineRequest = null,
+  cursorSnapshotGetterRef,
   onConsumeScrollToLine,
   onFindMatchCount,
   onChangeEditorMode,
@@ -513,6 +521,38 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
       mountedRef.current = false;
     };
   }, []);
+
+  // Expose synchronous cursor line & visual viewport offset so switching Live Preview -> Read/Split
+  // keeps the exact edited position in view without forcing React re-renders on every cursor move.
+  useEffect(() => {
+    if (!cursorSnapshotGetterRef) return;
+    const getter = (): LiveCursorSnapshot | null => {
+      const view = viewRef.current;
+      if (!view) return null;
+      const head = view.state.selection.main.head;
+      const lineObj = view.state.doc.lineAt(head);
+      const line = lineObj.number - 1;
+      let viewportOffsetY: number | null = null;
+      const scroller = scrollerRef.current;
+      if (scroller) {
+        const coords = view.coordsAtPos(head);
+        if (coords) {
+          const scrollerRect = scroller.getBoundingClientRect();
+          const relY = coords.top - scrollerRect.top;
+          if (relY >= 0 && relY <= scrollerRect.height - 20) {
+            viewportOffsetY = Math.round(relY);
+          }
+        }
+      }
+      return { tabId: activeTabIdRef.current, line, viewportOffsetY };
+    };
+    cursorSnapshotGetterRef.current = getter;
+    return () => {
+      if (cursorSnapshotGetterRef.current === getter) {
+        cursorSnapshotGetterRef.current = null;
+      }
+    };
+  }, [cursorSnapshotGetterRef]);
 
   // Mount a fresh EditorView per tabId so CM6 InputState (mouseSelection, IME, scrollTarget)
   // never leaks across tabs, while preserving per-tab undo history & cursor via liveTabStateCache.

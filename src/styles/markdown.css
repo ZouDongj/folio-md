@@ -431,11 +431,44 @@
   max-width: var(--reading-width) !important;
 }
 
-.md-body .table-width-btn {
+.md-body .table-toolbar {
   position: sticky;
-  left: calc(100% - 68px);
-  float: right;
+  left: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  width: 100%;
   margin-bottom: 4px;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity var(--transition-fast);
+}
+
+.md-body .table-toolbar:empty {
+  display: none;
+}
+
+.md-body .table-scroll:hover .table-toolbar,
+.md-body .table-scroll:focus-within .table-toolbar {
+  opacity: 1;
+}
+
+.md-body .table-toolbar > button {
+  flex: none;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.md-body .table-scroll:hover .table-toolbar > button,
+.md-body .table-scroll:focus-within .table-toolbar > button {
+  pointer-events: auto;
+}
+
+.md-body .table-width-btn,
+.md-body .table-toolbar .excerpt-pin-btn {
   padding: 2px 8px;
   border-radius: 5px;
   border: 1px solid var(--border-subtle);
@@ -443,23 +476,26 @@
   color: var(--text-muted);
   font-family: var(--font-sans);
   font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
   cursor: pointer;
-  opacity: 0;
-  transition: opacity var(--transition-fast), color var(--transition-fast),
-    background var(--transition-fast);
+  transition: color var(--transition-fast), background var(--transition-fast),
+    border-color var(--transition-fast);
 }
 
 .md-body .table-width-btn[hidden] {
   display: none;
 }
 
-.md-body .table-scroll:hover .table-width-btn {
-  opacity: 1;
-}
-
 .md-body .table-width-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.md-body .table-toolbar .excerpt-pin-btn:hover {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
 }
 
 .md-body table {
@@ -678,16 +714,10 @@
   transition: opacity var(--transition-fast), background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
 }
 
-.md-body .table-scroll.has-hscroll .excerpt-pin-float {
-  right: 78px;
-}
-
 .md-body .katex-block:hover .excerpt-pin-float,
 .md-body .katex-block:focus-within .excerpt-pin-float,
 .md-body .folio-alert:hover .excerpt-pin-float,
-.md-body .folio-alert:focus-within .excerpt-pin-float,
-.md-body .table-scroll:hover .excerpt-pin-float,
-.md-body .table-scroll:focus-within .excerpt-pin-float {
+.md-body .folio-alert:focus-within .excerpt-pin-float {
   opacity: 1;
   pointer-events: auto;
 }

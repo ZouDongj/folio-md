@@ -104,7 +104,7 @@ export default function PinBoardApp() {
 
     // Strip preview-only floating buttons so pinned cards stay clean
     host
-      .querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-width-btn')
+      .querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-toolbar, .table-width-btn')
       .forEach((el) => el.remove());
 
     // Keep task checkboxes strictly read-only in pinned snapshots

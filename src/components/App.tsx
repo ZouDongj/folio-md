@@ -24,6 +24,8 @@ import {
   type SavedEditorImage,
 } from '../lib/editorImages';
 import { renderMarkdown } from '../lib/markdown';
+import { findTopVisibleSourceLine } from '../lib/scrollSync';
+import type { LiveCursorSnapshot } from './LivePreviewPane';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../lib/escapeStack';
 import {
   formatShortcutForDisplay,
@@ -286,12 +288,22 @@ export const App: React.FC = () => {
     token: number;
   } | null>(null);
   const [previewScrollRequest, setPreviewScrollRequest] = useState<{ id: string; token: number; instant?: boolean } | null>(null);
-  const [sourceJumpRequest, setSourceJumpRequest] = useState<{ line: number; token: number } | null>(null);
+  const [sourceJumpRequest, setSourceJumpRequest] = useState<{
+    tabId?: string;
+    line: number;
+    viewportOffsetY?: number | null;
+    highlight?: boolean;
+    token: number;
+  } | null>(null);
   const [restoreScrollRequest, setRestoreScrollRequest] = useState<{
     scrollTop: number;
     scrollRatio: number;
     token: number;
   } | null>(null);
+  const liveCursorGetterRef = useRef<(() => LiveCursorSnapshot | null) | null>(null);
+  const lastSyncedReadScrollRef = useRef<Map<string, { scrollTop: number; content: string }>>(
+    new Map()
+  );
   const scrollPositionsRef = useRef<Map<string, { scrollTop: number; scrollRatio: number }>>(new Map());
   const sessionRestoredRef = useRef(false);
   const suppressNextScrollRestoreRef = useRef(false);
@@ -380,6 +392,7 @@ export const App: React.FC = () => {
       if (!openIds.has(tabId)) {
         clearAllTabEditorCaches(tabId);
         clearSourceEditorTabState(tabId);
+        lastSyncedReadScrollRef.current.delete(tabId);
       }
     }
     previousTabsRef.current = tabs;
@@ -409,6 +422,66 @@ export const App: React.FC = () => {
   }, []);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    const prevSettings = settingsRef.current;
+    const nextViewMode = patch.viewMode !== undefined ? patch.viewMode : prevSettings.viewMode;
+    const nextEditorMode =
+      patch.editorMode !== undefined ? patch.editorMode : prevSettings.editorMode;
+    const currentTabId = activeTabIdRef.current;
+
+    // Sync reading/editing anchor seamlessly when switching between Live Preview and Read/Split
+    if (
+      prevSettings.viewMode === 'edit' &&
+      prevSettings.editorMode === 'live' &&
+      (nextViewMode === 'read' || nextViewMode === 'split')
+    ) {
+      const snap = liveCursorGetterRef.current?.();
+      if (snap && snap.tabId === currentTabId) {
+        const token = Date.now() + Math.random();
+        setRestoreScrollRequest(null);
+        setPreviewScrollRequest(null);
+        setSourceJumpRequest({
+          tabId: snap.tabId,
+          line: snap.line,
+          viewportOffsetY: snap.viewportOffsetY,
+          highlight: false,
+          token,
+        });
+        if (nextViewMode === 'split') {
+          setEditorScrollRequest({ tabId: snap.tabId, line: snap.line, token });
+        }
+      }
+    } else if (
+      (prevSettings.viewMode === 'read' || prevSettings.viewMode === 'split') &&
+      nextViewMode === 'edit' &&
+      nextEditorMode === 'live'
+    ) {
+      const preview = previewScrollRef.current;
+      const article = previewArticleRef.current;
+      const synced = lastSyncedReadScrollRef.current.get(currentTabId);
+      lastSyncedReadScrollRef.current.delete(currentTabId);
+      if (preview && article) {
+        const currentContent =
+          tabsRef.current.find((t) => t.id === currentTabId)?.content ?? '';
+        const contentUnchanged = synced !== undefined && synced.content === currentContent;
+        const matchesLastSync =
+          contentUnchanged && Math.abs(preview.scrollTop - synced.scrollTop) <= 40;
+        // Sync Live Preview to Read's visible line whenever the user scrolled Read OR modified the doc
+        // (e.g. toggled a checkbox in Read or edited in Split, which invalidates LivePreviewPane's cache)
+        const shouldSyncToRead =
+          !matchesLastSync && (preview.scrollTop > 40 || synced !== undefined);
+        if (shouldSyncToRead) {
+          const topLine = findTopVisibleSourceLine(preview, article);
+          if (topLine !== null) {
+            setEditorScrollRequest({
+              tabId: currentTabId,
+              line: topLine,
+              token: Date.now() + Math.random(),
+            });
+          }
+        }
+      }
+    }
+
     setSettings((prev) => {
       const next = {
         ...prev,
@@ -1083,13 +1156,24 @@ export const App: React.FC = () => {
         }
       }
       if (hasLine) {
-        if (settingsRef.current.viewMode === 'edit' && settingsRef.current.editorMode === 'wysiwyg') {
+        const currentView = settingsRef.current.viewMode;
+        const currentEditor = settingsRef.current.editorMode;
+        let resultingView = currentView;
+        if (currentView === 'edit' && currentEditor === 'wysiwyg') {
           updateSettings({ viewMode: 'split' });
+          resultingView = 'split';
         }
         const token = Date.now() + Math.random();
-        setSourceJumpRequest({ line: sourceLine, token });
-        if (settingsRef.current.viewMode !== 'read') {
-          setEditorScrollRequest({ line: sourceLine, token });
+        const targetTabId = filePath
+          ? tabsRef.current.find(
+              (t) => t.filePath && normalizePathKey(t.filePath) === normalizePathKey(filePath)
+            )?.id
+          : activeTabIdRef.current;
+        if (resultingView === 'read' || resultingView === 'split') {
+          setSourceJumpRequest({ tabId: targetTabId, line: sourceLine, token });
+        }
+        if (resultingView !== 'read') {
+          setEditorScrollRequest({ tabId: targetTabId, line: sourceLine, token });
         }
       }
     });
@@ -1882,13 +1966,22 @@ export const App: React.FC = () => {
         suppressNextScrollRestoreRef.current = false;
         return;
       }
-      if (settingsRef.current.viewMode === 'edit' && settingsRef.current.editorMode === 'wysiwyg') {
+      const currentView = settingsRef.current.viewMode;
+      const currentEditor = settingsRef.current.editorMode;
+      let resultingView = currentView;
+      if (currentView === 'edit' && currentEditor === 'wysiwyg') {
         updateSettings({ viewMode: 'split' });
+        resultingView = 'split';
       }
       const token = Date.now() + Math.random();
-      setSourceJumpRequest({ line: sourceLine, token });
-      if (settingsRef.current.viewMode !== 'read') {
-        setEditorScrollRequest({ line: sourceLine, token });
+      const targetTabId = tabsRef.current.find(
+        (t) => t.filePath && normalizePathKey(t.filePath) === normalizePathKey(filePath)
+      )?.id;
+      if (resultingView === 'read' || resultingView === 'split') {
+        setSourceJumpRequest({ tabId: targetTabId, line: sourceLine, token });
+      }
+      if (resultingView !== 'read') {
+        setEditorScrollRequest({ tabId: targetTabId, line: sourceLine, token });
       }
     },
     [openFilePath, updateSettings]
@@ -1958,8 +2051,30 @@ export const App: React.FC = () => {
     setEditorScrollRequest((curr) => (curr && curr.token === token ? null : curr));
   }, []);
 
+  const handleConsumeSourceJump = useCallback((token: number, appliedScrollTop?: number) => {
+    if (typeof appliedScrollTop === 'number' && Number.isFinite(appliedScrollTop)) {
+      const tabId = activeTabIdRef.current;
+      const content = tabsRef.current.find((t) => t.id === tabId)?.content ?? '';
+      lastSyncedReadScrollRef.current.set(tabId, { scrollTop: appliedScrollTop, content });
+    }
+    setSourceJumpRequest((curr) => (curr && curr.token === token ? null : curr));
+  }, []);
+
+  const handleSourceJumpSettled = useCallback((scrollTop: number) => {
+    if (Number.isFinite(scrollTop)) {
+      const tabId = activeTabIdRef.current;
+      const content = tabsRef.current.find((t) => t.id === tabId)?.content ?? '';
+      lastSyncedReadScrollRef.current.set(tabId, { scrollTop, content });
+    }
+  }, []);
+
+  const handleConsumeRestoreScroll = useCallback((token: number) => {
+    setRestoreScrollRequest((curr) => (curr && curr.token === token ? null : curr));
+  }, []);
+
   useEffect(() => {
     setEditorScrollRequest((curr) => (curr && curr.tabId && curr.tabId !== activeTab.id ? null : curr));
+    setSourceJumpRequest((curr) => (curr && curr.tabId && curr.tabId !== activeTab.id ? null : curr));
   }, [activeTab.id]);
 
   const handleJumpToHeading = useCallback(
@@ -2537,6 +2652,7 @@ export const App: React.FC = () => {
                     findQuery={findQuery}
                     findIndex={findIndex}
                     scrollToLineRequest={editorScrollRequest}
+                    cursorSnapshotGetterRef={liveCursorGetterRef}
                     onConsumeScrollToLine={handleConsumeEditorScrollRequest}
                     onFindMatchCount={handleFindMatchCount}
                     onChangeEditorMode={(mode) => updateSettings({ editorMode: mode })}
@@ -2613,8 +2729,16 @@ export const App: React.FC = () => {
                 findQuery={findQuery}
                 findIndex={findIndex}
                 scrollToHeadingRequest={previewScrollRequest}
-                sourceJumpRequest={deferredContent === activeTab.content ? sourceJumpRequest : null}
+                sourceJumpRequest={
+                  deferredContent === activeTab.content &&
+                  (!sourceJumpRequest?.tabId || sourceJumpRequest.tabId === activeTab.id)
+                    ? sourceJumpRequest
+                    : null
+                }
                 restoreScrollRequest={deferredContent === activeTab.content ? restoreScrollRequest : null}
+                onConsumeSourceJump={handleConsumeSourceJump}
+                onSourceJumpSettled={handleSourceJumpSettled}
+                onConsumeRestoreScroll={handleConsumeRestoreScroll}
                 onFindMatchCount={handleFindMatchCount}
                 onActiveHeadingChange={setActiveHeadingId}
                 onScrolledChange={setIsScrolled}

@@ -5,6 +5,7 @@ import { getMessages } from '../lib/i18n';
 import { fromBase64, resolveLocalPath } from '../lib/markdown';
 import { renderMermaidSafe } from '../lib/mermaidRuntime';
 import { clearManualTableOverrides, evaluateAllTables } from '../lib/tableLayout';
+import { scrollPreviewContainerToSourceLine } from '../lib/scrollSync';
 import {
   prepareImageForLightbox,
   prepareSvgForLightbox,
@@ -35,8 +36,17 @@ interface PreviewPaneProps {
   findQuery: string;
   findIndex: number;
   scrollToHeadingRequest?: { id: string; token: number; instant?: boolean } | null;
-  sourceJumpRequest?: { line: number; token: number } | null;
+  sourceJumpRequest?: {
+    tabId?: string;
+    line: number;
+    viewportOffsetY?: number | null;
+    highlight?: boolean;
+    token: number;
+  } | null;
   restoreScrollRequest?: { scrollTop: number; scrollRatio: number; token: number } | null;
+  onConsumeSourceJump?: (token: number, appliedScrollTop?: number) => void;
+  onSourceJumpSettled?: (scrollTop: number) => void;
+  onConsumeRestoreScroll?: (token: number) => void;
   onFindMatchCount: (count: number) => void;
   onActiveHeadingChange: (id: string | null) => void;
   onScrolledChange?: (isScrolled: boolean) => void;
@@ -81,7 +91,7 @@ function applyFindMarks(root: HTMLElement, query: string): HTMLElement[] {
       if (!parent) return NodeFilter.FILTER_REJECT;
       if (
         parent.closest(
-          'svg, math, style, script, .katex, .code-block-header, .mermaid-card-header, .katex-mathml, .table-width-btn, .excerpt-pin-btn'
+          'svg, math, style, script, .katex, .code-block-header, .mermaid-card-header, .katex-mathml, .table-toolbar, .table-width-btn, .excerpt-pin-btn'
         )
       ) {
         return NodeFilter.FILTER_REJECT;
@@ -198,7 +208,7 @@ function extractBlockExcerpt(
 ): PinExcerptPayload {
   const msg = getMessages(language);
   const clone = blockEl.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-width-btn').forEach((el) => el.remove());
+  clone.querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-toolbar, .table-width-btn').forEach((el) => el.remove());
   clearFindMarks(clone);
 
   const lineAttr = blockEl.getAttribute('data-source-line');
@@ -260,6 +270,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   scrollToHeadingRequest = null,
   sourceJumpRequest = null,
   restoreScrollRequest = null,
+  onConsumeSourceJump,
+  onSourceJumpSettled,
+  onConsumeRestoreScroll,
   onFindMatchCount,
   onActiveHeadingChange,
   onScrolledChange,
@@ -278,6 +291,39 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const lastHandledSourceTokenRef = useRef<number>(0);
   const lastHandledRestoreTokenRef = useRef<number>(0);
   const jumpHighlightTimerRef = useRef<number | null>(null);
+  const pendingSyncTargetRef = useRef<{
+    html: string;
+    line: number;
+    viewportOffsetY: number | null;
+    preferOuterExact: boolean;
+    trackModeSync: boolean;
+    expiresAt: number;
+  } | null>(null);
+  const syncRafRef = useRef<number | null>(null);
+  const syncExpireTimerRef = useRef<number | null>(null);
+  const syncCancelCleanupRef = useRef<(() => void) | null>(null);
+  const clearPendingSync = useCallback(() => {
+    pendingSyncTargetRef.current = null;
+    if (syncRafRef.current !== null) {
+      cancelAnimationFrame(syncRafRef.current);
+      syncRafRef.current = null;
+    }
+    if (syncExpireTimerRef.current !== null) {
+      window.clearTimeout(syncExpireTimerRef.current);
+      syncExpireTimerRef.current = null;
+    }
+    if (syncCancelCleanupRef.current) {
+      syncCancelCleanupRef.current();
+      syncCancelCleanupRef.current = null;
+    }
+  }, []);
+  useEffect(() => clearPendingSync, [clearPendingSync]);
+  const onConsumeSourceJumpRef = useRef(onConsumeSourceJump);
+  onConsumeSourceJumpRef.current = onConsumeSourceJump;
+  const onSourceJumpSettledRef = useRef(onSourceJumpSettled);
+  onSourceJumpSettledRef.current = onSourceJumpSettled;
+  const onConsumeRestoreScrollRef = useRef(onConsumeRestoreScroll);
+  onConsumeRestoreScrollRef.current = onConsumeRestoreScroll;
   const contentWidthRef = useRef<ContentWidth>(contentWidth);
   contentWidthRef.current = contentWidth;
   const languageRef = useRef<Language>(language);
@@ -317,6 +363,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
   // Inject HTML, sync checkboxes, evaluate table layout, and restore search marks whenever html changes
   useEffect(() => {
+    clearPendingSync();
     const article = articleRef.current;
     if (!article) return;
 
@@ -374,6 +421,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (!target) return;
 
     lastHandledHeadingTokenRef.current = scrollToHeadingRequest.token;
+    clearPendingSync();
     const targetTop =
       target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 20;
     if (scrollToHeadingRequest.instant) {
@@ -416,6 +464,26 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               /</g,
               '&lt;'
             )}</div>`;
+          }
+        }
+      }
+      if (
+        !cancelled &&
+        pendingSyncTargetRef.current &&
+        pendingSyncTargetRef.current.html === html &&
+        Date.now() <= pendingSyncTargetRef.current.expiresAt
+      ) {
+        const container = scrollContainerRef.current;
+        const currArticle = articleRef.current;
+        const target = pendingSyncTargetRef.current;
+        clearPendingSync();
+        if (container && currArticle) {
+          const settled = scrollPreviewContainerToSourceLine(container, currArticle, target.line, {
+            viewportOffsetY: target.viewportOffsetY,
+            preferOuterExact: target.preferOuterExact,
+          });
+          if (settled && target.trackModeSync) {
+            onSourceJumpSettledRef.current?.(settled.scrollTop);
           }
         }
       }
@@ -583,17 +651,20 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (!container) return;
 
     lastHandledRestoreTokenRef.current = restoreScrollRequest.token;
+    clearPendingSync();
     const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-    if (maxScroll <= 0) return;
-    const targetTop =
-      restoreScrollRequest.scrollRatio > 0
-        ? Math.round(restoreScrollRequest.scrollRatio * maxScroll)
-        : restoreScrollRequest.scrollTop;
-    const clamped = Math.max(0, Math.min(maxScroll, targetTop));
-    container.scrollTo({ top: clamped, behavior: 'instant' as ScrollBehavior });
+    if (maxScroll > 0) {
+      const targetTop =
+        restoreScrollRequest.scrollRatio > 0
+          ? Math.round(restoreScrollRequest.scrollRatio * maxScroll)
+          : restoreScrollRequest.scrollTop;
+      const clamped = Math.max(0, Math.min(maxScroll, targetTop));
+      container.scrollTo({ top: clamped, behavior: 'instant' as ScrollBehavior });
+    }
+    onConsumeRestoreScrollRef.current?.(restoreScrollRequest.token);
   }, [restoreScrollRequest, html, scrollContainerRef]);
 
-  // Precise "Back to Source" block jump + warm highlight pulse
+  // Precise source-line jump (Live Preview -> Read sync + PinBoard "Back to Source" highlight)
   useEffect(() => {
     if (!sourceJumpRequest) return;
     if (sourceJumpRequest.token === lastHandledSourceTokenRef.current) return;
@@ -602,40 +673,81 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (!container || !article) return;
 
     lastHandledSourceTokenRef.current = sourceJumpRequest.token;
+    clearPendingSync();
+    const shouldHighlight = sourceJumpRequest.highlight !== false;
+    const trackModeSync = !shouldHighlight;
     const targetLine = sourceJumpRequest.line;
-    const candidates = Array.from(article.querySelectorAll<HTMLElement>('[data-source-line]'));
-    if (candidates.length === 0) return;
+    const viewportOffsetY = sourceJumpRequest.viewportOffsetY ?? null;
 
-    let best: HTMLElement | null = null;
-    let bestLine = -1;
-    for (const el of candidates) {
-      const l = Number(el.getAttribute('data-source-line'));
-      if (!Number.isFinite(l)) continue;
-      if (l === targetLine) {
-        best = el;
-        bestLine = l;
-        break;
-      }
-      if (l < targetLine && l >= bestLine) {
-        best = el;
-        bestLine = l;
-      }
+    const applied = scrollPreviewContainerToSourceLine(container, article, targetLine, {
+      viewportOffsetY,
+      preferOuterExact: shouldHighlight,
+    });
+    onConsumeSourceJumpRef.current?.(
+      sourceJumpRequest.token,
+      trackModeSync ? applied?.scrollTop : undefined
+    );
+    if (!applied) return;
+
+    if (shouldHighlight) {
+      article
+        .querySelectorAll('.excerpt-jump-highlight')
+        .forEach((el) => el.classList.remove('excerpt-jump-highlight'));
+      applied.element.classList.add('excerpt-jump-highlight');
+      if (jumpHighlightTimerRef.current) window.clearTimeout(jumpHighlightTimerRef.current);
+      const highlighted = applied.element;
+      jumpHighlightTimerRef.current = window.setTimeout(() => {
+        highlighted.classList.remove('excerpt-jump-highlight');
+      }, 1800);
     }
-    if (!best) best = candidates[0];
 
-    const containerRect = container.getBoundingClientRect();
-    const targetRect = best.getBoundingClientRect();
-    const offsetTop = Math.max(0, container.scrollTop + (targetRect.top - containerRect.top) - Math.min(120, container.clientHeight * 0.22));
-    container.scrollTo({ top: offsetTop, behavior: 'instant' as ScrollBehavior });
+    // Re-stabilize once after layout/Mermaid settles, canceling immediately on any user interaction or expiry.
+    // Managed via refs (not effect cleanup) so consuming `sourceJumpRequest -> null` does not abort the RAF or listeners.
+    pendingSyncTargetRef.current = {
+      html,
+      line: targetLine,
+      viewportOffsetY,
+      preferOuterExact: shouldHighlight,
+      trackModeSync,
+      expiresAt: Date.now() + 800,
+    };
+    const cancelSync = () => {
+      clearPendingSync();
+    };
+    container.addEventListener('wheel', cancelSync, { passive: true, once: true });
+    container.addEventListener('touchstart', cancelSync, { passive: true, once: true });
+    container.addEventListener('pointerdown', cancelSync, { passive: true, once: true });
+    window.addEventListener('keydown', cancelSync, { passive: true, once: true });
+    syncCancelCleanupRef.current = () => {
+      container.removeEventListener('wheel', cancelSync);
+      container.removeEventListener('touchstart', cancelSync);
+      container.removeEventListener('pointerdown', cancelSync);
+      window.removeEventListener('keydown', cancelSync);
+    };
+    syncExpireTimerRef.current = window.setTimeout(() => {
+      clearPendingSync();
+    }, 820);
 
-    article.querySelectorAll('.excerpt-jump-highlight').forEach((el) => el.classList.remove('excerpt-jump-highlight'));
-    best.classList.add('excerpt-jump-highlight');
-    if (jumpHighlightTimerRef.current) window.clearTimeout(jumpHighlightTimerRef.current);
-    const highlighted = best;
-    jumpHighlightTimerRef.current = window.setTimeout(() => {
-      highlighted.classList.remove('excerpt-jump-highlight');
-    }, 1800);
-  }, [sourceJumpRequest, html, scrollContainerRef, articleRef]);
+    syncRafRef.current = requestAnimationFrame(() => {
+      syncRafRef.current = null;
+      const pending = pendingSyncTargetRef.current;
+      if (!pending || pending.html !== html || Date.now() > pending.expiresAt) {
+        clearPendingSync();
+        return;
+      }
+      const settled = scrollPreviewContainerToSourceLine(container, article, pending.line, {
+        viewportOffsetY: pending.viewportOffsetY,
+        preferOuterExact: pending.preferOuterExact,
+      });
+      if (settled && pending.trackModeSync) {
+        onSourceJumpSettledRef.current?.(settled.scrollTop);
+      }
+      // If there are no pending Mermaid diagrams to expand height later, tear down listeners immediately
+      if (!article.querySelector('.mermaid-canvas[data-mermaid-b64]')) {
+        clearPendingSync();
+      }
+    });
+  }, [sourceJumpRequest, html, scrollContainerRef, articleRef, clearPendingSync]);
 
   useEscapeLayer(Boolean(selectionMenu), () => setSelectionMenu(null), ESCAPE_PRIORITY.POPOVER);
 
@@ -821,7 +933,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
     const wrapper = document.createElement('div');
     wrapper.appendChild(range.cloneContents());
-    wrapper.querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-width-btn').forEach((el) => el.remove());
+    wrapper.querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-toolbar, .table-width-btn').forEach((el) => el.remove());
     clearFindMarks(wrapper);
 
     const htmlOut = wrapper.innerHTML.trim() || `<p>${plainText}</p>`;
