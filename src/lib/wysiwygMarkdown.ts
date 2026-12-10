@@ -97,11 +97,12 @@ function createEditorMarkdownParser(): InstanceType<typeof MarkdownIt> {
     const token = tokens[idx];
     const rawSrc = token.attrGet('src');
     const src = rawSrc != null ? String(rawSrc) : null;
-    if (src && !/^(https?:|data:|blob:|folio-file:|file:)/i.test(src)) {
+    if (src && !/^(https?:|data:|blob:|folio-file:|file:)/i.test(src) && !/^[\\/]{2}/.test(src)) {
       const isWinDrive = /^[a-zA-Z]:(?:[/\\]|%5c)/i.test(src);
-      if (isWinDrive || parseEnv?.dirPath) {
+      const isPosixAbs = /^\/(?!\/)/.test(src);
+      if (isWinDrive || isPosixAbs || parseEnv?.dirPath) {
         let origSrc = src;
-        if (isWinDrive) {
+        if (isWinDrive || isPosixAbs) {
           try {
             origSrc = decodeURIComponent(src);
           } catch {
@@ -109,7 +110,10 @@ function createEditorMarkdownParser(): InstanceType<typeof MarkdownIt> {
           }
         }
         token.attrSet('data-orig-src', origSrc);
-        const abs = isWinDrive ? resolveLocalPath('', src) : resolveLocalPath(parseEnv!.dirPath!, src);
+        const abs =
+          isWinDrive || isPosixAbs
+            ? resolveLocalPath('', src)
+            : resolveLocalPath(parseEnv!.dirPath!, src);
         token.attrSet('src', `folio-file://local?path=${encodeURIComponent(abs)}`);
       }
     }

@@ -8,7 +8,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { IMAGE_UPLOAD_EXTENSIONS, MIME_TO_IMAGE_EXT } = require('./mediaTypes.cjs');
+const { IMAGE_UPLOAD_EXTENSIONS, MIME_TO_IMAGE_EXT, isUncPath } = require('./mediaTypes.cjs');
 
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024; // 25 MB
 
@@ -134,8 +134,32 @@ function decodeInputBuffer(payload) {
 }
 
 /**
- * Saves an image (from local `sourcePath` or in-memory `bytes`/`dataBase64`) alongside `documentPath`
- * inside `<docDir>/<assetsDirName>/<docStem>/` and returns its POSIX relative Markdown path.
+ * Computes the Markdown image reference path for a saved file:
+ * - Relative POSIX path when `documentPath` exists on the same drive/root (portable workspace notes).
+ * - Absolute POSIX path when the document is unsaved (`!documentPath`) or resides on another Windows drive.
+ */
+function computeMarkdownImagePath(savedAbsPath, documentPath) {
+  const normalizedAbs = path.resolve(savedAbsPath);
+  const toPosix = (p) => p.replace(/\\/g, '/');
+
+  if (typeof documentPath === 'string' && documentPath.trim()) {
+    const docDir = path.dirname(path.resolve(documentPath));
+    const rel = path.relative(docDir, normalizedAbs);
+    if (rel && !path.isAbsolute(rel) && !/^[a-zA-Z]:[\\/]/.test(rel)) {
+      const posixRel = toPosix(rel);
+      return posixRel.startsWith('./') || posixRel.startsWith('../')
+        ? posixRel
+        : `./${posixRel}`;
+    }
+  }
+
+  return toPosix(normalizedAbs);
+}
+
+/**
+ * Saves an image (from local `sourcePath` or in-memory `bytes`/`dataBase64`) either into a
+ * user-configured flat `customAssetDir` (works on both unsaved drafts and saved documents) or
+ * alongside `documentPath` inside `<docDir>/<assetsDirName>/<docStem>/`.
  */
 function saveImageAsset(payload) {
   try {
@@ -143,20 +167,55 @@ function saveImageAsset(payload) {
       return { ok: false, error: 'Invalid image payload' };
     }
 
-    const { documentPath, sourcePath, fileName, mimeType, assetsDirName = 'assets', now } = payload;
-    if (typeof documentPath !== 'string' || !documentPath.trim()) {
-      return { ok: false, needsSave: true, error: 'Document must be saved before inserting local images' };
-    }
+    const {
+      documentPath,
+      customAssetDir,
+      sourcePath,
+      fileName,
+      mimeType,
+      assetsDirName = 'assets',
+      now,
+    } = payload;
 
-    const docDir = path.dirname(documentPath);
-    if (!fs.existsSync(docDir)) {
-      return { ok: false, error: 'Document folder does not exist on disk' };
-    }
+    const hasCustomDir = typeof customAssetDir === 'string' && customAssetDir.trim().length > 0;
+    const hasDocPath = typeof documentPath === 'string' && documentPath.trim().length > 0;
 
-    const safeAssetsDir = sanitizePathSegment(assetsDirName, 'assets');
-    const docRawStem = path.basename(documentPath, path.extname(documentPath));
-    const docStem = sanitizePathSegment(docRawStem, 'document');
-    const targetDir = path.join(docDir, safeAssetsDir, docStem);
+    let targetDir;
+    let formatResultPath;
+
+    if (hasCustomDir) {
+      const trimmedCustom = customAssetDir.trim();
+      if (trimmedCustom.includes('\0') || isUncPath(trimmedCustom) || !path.isAbsolute(trimmedCustom)) {
+        return { ok: false, error: 'Custom attachment directory must be a valid local absolute path' };
+      }
+      targetDir = path.resolve(trimmedCustom);
+      if (isUncPath(targetDir)) {
+        return { ok: false, error: 'Custom attachment directory must be a valid local absolute path' };
+      }
+      if (fs.existsSync(targetDir)) {
+        if (!fs.statSync(targetDir).isDirectory()) {
+          return { ok: false, error: 'Custom attachment path is not a directory' };
+        }
+        const realTarget = fs.realpathSync(targetDir);
+        if (!realTarget || isUncPath(realTarget)) {
+          return { ok: false, error: 'Custom attachment directory must be a valid local absolute path' };
+        }
+      }
+      formatResultPath = (absPath) => computeMarkdownImagePath(absPath, hasDocPath ? documentPath : null);
+    } else {
+      if (!hasDocPath) {
+        return { ok: false, needsSave: true, error: 'Document must be saved before inserting local images' };
+      }
+      const docDir = path.dirname(documentPath);
+      if (!fs.existsSync(docDir)) {
+        return { ok: false, error: 'Document folder does not exist on disk' };
+      }
+      const safeAssetsDir = sanitizePathSegment(assetsDirName, 'assets');
+      const docRawStem = path.basename(documentPath, path.extname(documentPath));
+      const docStem = sanitizePathSegment(docRawStem, 'document');
+      targetDir = path.join(docDir, safeAssetsDir, docStem);
+      formatResultPath = (_absPath, savedName) => `./${safeAssetsDir}/${docStem}/${savedName}`;
+    }
 
     // Case 1: Local image file dragged/picked from disk
     if (typeof sourcePath === 'string' && sourcePath.trim()) {
@@ -180,7 +239,7 @@ function saveImageAsset(payload) {
         return { ok: false, error: `Unsupported image format: ${srcExt || 'unknown'}` };
       }
 
-      // If the image is already inside this document's assets/<docStem>/ folder, reuse it directly
+      // If the image is already inside the target folder, reuse it directly
       if (fs.existsSync(targetDir) && isSameDir(path.dirname(resolvedSrc), targetDir)) {
         const existingName = path.basename(resolvedSrc);
         const altStem = path.basename(existingName, path.extname(existingName));
@@ -189,7 +248,7 @@ function saveImageAsset(payload) {
           reused: true,
           fileName: existingName,
           absolutePath: resolvedSrc,
-          relativePath: `./${safeAssetsDir}/${docStem}/${existingName}`,
+          relativePath: formatResultPath(resolvedSrc, existingName),
           alt: altStem,
         };
       }
@@ -203,7 +262,7 @@ function saveImageAsset(payload) {
         ok: true,
         fileName: written.fileName,
         absolutePath: written.absolutePath,
-        relativePath: `./${safeAssetsDir}/${docStem}/${written.fileName}`,
+        relativePath: formatResultPath(written.absolutePath, written.fileName),
         alt: safeBase,
       };
     }
@@ -236,7 +295,7 @@ function saveImageAsset(payload) {
       ok: true,
       fileName: written.fileName,
       absolutePath: written.absolutePath,
-      relativePath: `./${safeAssetsDir}/${docStem}/${written.fileName}`,
+      relativePath: formatResultPath(written.absolutePath, written.fileName),
       alt: isGeneric ? 'image' : safeBase,
     };
   } catch (err) {
@@ -248,5 +307,6 @@ module.exports = {
   MAX_IMAGE_BYTES,
   ALLOWED_IMAGE_EXTS,
   sanitizePathSegment,
+  computeMarkdownImagePath,
   saveImageAsset,
 };

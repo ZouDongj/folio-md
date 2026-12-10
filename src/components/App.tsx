@@ -261,6 +261,10 @@ export const App: React.FC = () => {
   const [pinBoard, setPinBoard] = useState<PinBoardState | null>(null);
   const [customThemes, setCustomThemes] = useState<InstalledCustomTheme[]>([]);
   const [customThemesLoaded, setCustomThemesLoaded] = useState(false);
+  const [attachmentDir, setAttachmentDir] = useState<string | null>(null);
+  const attachmentDirRef = useRef<string | null>(null);
+  attachmentDirRef.current = attachmentDir;
+  const attachmentDirLoadedRef = useRef(false);
   const [editorScrollRequest, setEditorScrollRequest] = useState<{
     tabId?: string;
     line: number;
@@ -1532,14 +1536,74 @@ export const App: React.FC = () => {
     setIsDraggingOver(false);
   }, []);
 
+  // Load user-configured image/attachment directory from main process on mount
+  useEffect(() => {
+    let cancelled = false;
+    window.folioAPI?.getAttachmentDir?.().then((dir) => {
+      if (cancelled || attachmentDirLoadedRef.current) return;
+      const next = typeof dir === 'string' && dir.trim() ? dir.trim() : null;
+      attachmentDirLoadedRef.current = true;
+      attachmentDirRef.current = next;
+      setAttachmentDir(next);
+    }).catch(() => {
+      if (!cancelled) attachmentDirLoadedRef.current = true;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handlePickAttachmentDir = useCallback(async () => {
+    const res = await window.folioAPI?.pickAttachmentDir?.();
+    if (!res || res.canceled) return;
+    if (res.ok && res.dirPath) {
+      attachmentDirLoadedRef.current = true;
+      attachmentDirRef.current = res.dirPath;
+      setAttachmentDir(res.dirPath);
+    } else if (res.error) {
+      pushToast(res.error, true);
+    }
+  }, [pushToast]);
+
+  const handleClearAttachmentDir = useCallback(async () => {
+    const res = await window.folioAPI?.clearAttachmentDir?.();
+    if (res?.ok) {
+      attachmentDirLoadedRef.current = true;
+      attachmentDirRef.current = null;
+      setAttachmentDir(null);
+    } else if (res?.error) {
+      pushToast(res.error, true);
+    }
+  }, [pushToast]);
+
+  const handleOpenAttachmentDir = useCallback(async () => {
+    const res = await window.folioAPI?.openAttachmentDir?.();
+    if (res && !res.ok && res.error) {
+      pushToast(res.error, true);
+    }
+  }, [pushToast]);
+
   const saveImagesForActiveTab = useCallback(
     async (inputs: EditorImageInput[]): Promise<SavedEditorImage[]> => {
       if (inputs.length === 0 || !window.folioAPI?.saveImageAsset) return [];
       const tab = tabsRef.current.find((t) => t.id === activeTabId);
       if (!tab) return [];
 
+      let activeAttachmentDir = attachmentDirRef.current;
+      if (!activeAttachmentDir && !attachmentDirLoadedRef.current && window.folioAPI.getAttachmentDir) {
+        try {
+          const fetched = await window.folioAPI.getAttachmentDir();
+          activeAttachmentDir = typeof fetched === 'string' && fetched.trim() ? fetched.trim() : null;
+          attachmentDirLoadedRef.current = true;
+          attachmentDirRef.current = activeAttachmentDir;
+          setAttachmentDir(activeAttachmentDir);
+        } catch {
+          attachmentDirLoadedRef.current = true;
+        }
+      }
+
       let documentPath = tab.filePath;
-      if (!documentPath) {
+      if (!documentPath && !activeAttachmentDir) {
         const shouldSave = window.folioAPI.confirmSaveBeforeImage
           ? await window.folioAPI.confirmSaveBeforeImage()
           : window.confirm(msg.toasts.imageSaveBeforeInsertConfirm);
@@ -1566,7 +1630,7 @@ export const App: React.FC = () => {
         let res;
         if (sourcePath) {
           res = await window.folioAPI.saveImageAsset({
-            documentPath,
+            documentPath: documentPath || undefined,
             sourcePath,
             fileName: input.fileName || input.file?.name,
             mimeType: input.mimeType || input.file?.type,
@@ -1574,7 +1638,7 @@ export const App: React.FC = () => {
         } else if (input.file) {
           const buf = await input.file.arrayBuffer();
           res = await window.folioAPI.saveImageAsset({
-            documentPath,
+            documentPath: documentPath || undefined,
             bytes: new Uint8Array(buf),
             fileName: input.fileName || input.file.name,
             mimeType: input.mimeType || input.file.type,
@@ -1591,7 +1655,7 @@ export const App: React.FC = () => {
             alt: res.alt || 'image',
           });
         } else {
-          lastError = res.error || msg.toasts.imageInsertFailed;
+          lastError = res.needsSave ? msg.toasts.imageNeedsSave : res.error || msg.toasts.imageInsertFailed;
         }
       }
 
@@ -2245,6 +2309,7 @@ export const App: React.FC = () => {
           isMac={isMac}
           shortcuts={resolvedShortcuts}
           customThemes={customThemes}
+          attachmentDir={attachmentDir}
           settingsOpenRequest={settingsOpenRequest}
           docTitle={activeTab.title}
           folderName={folderName}
@@ -2256,6 +2321,9 @@ export const App: React.FC = () => {
           onImportCustomTheme={handleImportCustomTheme}
           onRemoveCustomTheme={handleRemoveCustomTheme}
           onCopyAiThemePrompt={handleCopyAiThemePrompt}
+          onPickAttachmentDir={handlePickAttachmentDir}
+          onClearAttachmentDir={handleClearAttachmentDir}
+          onOpenAttachmentDir={handleOpenAttachmentDir}
           onSave={handleSave}
           onSaveAs={handleSaveAs}
           onExportPdf={handleExportPdf}

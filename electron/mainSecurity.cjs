@@ -40,16 +40,54 @@ function createMediaAuthorizer({
   realpathSync = fs.realpathSync,
 } = {}) {
   const roots = new Set();
+  const attachmentRoots = new Set();
+
+  function addComparableVariants(targetSet, rawPath) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) return;
+    try {
+      const resolved = path.resolve(rawPath);
+      targetSet.add(normalizeComparablePath(resolved, platform));
+      try {
+        const real = realpathSync(resolved);
+        if (real && !isUncPath(real)) {
+          targetSet.add(normalizeComparablePath(real, platform));
+        }
+      } catch {
+        // Path may not exist on disk yet
+      }
+    } catch {
+      // ignore invalid paths
+    }
+  }
 
   function isBroadSystemDir(dirPath) {
     const resolved = path.resolve(dirPath);
     const parent = path.dirname(resolved);
     if (parent === resolved) return true; // filesystem root (e.g. C:\ or /)
+
+    const broad = new Set();
+    const rawHome = homedir();
+    addComparableVariants(broad, rawHome);
+    addComparableVariants(broad, path.dirname(rawHome));
+    addComparableVariants(broad, tmpdir());
+    if (platform !== 'win32') {
+      broad.add('/tmp');
+      broad.add('/private/tmp');
+    }
+
     const cmp = normalizeComparablePath(resolved, platform);
-    const home = normalizeComparablePath(homedir(), platform);
-    const homeParent = normalizeComparablePath(path.dirname(homedir()), platform);
-    const tmp = normalizeComparablePath(tmpdir(), platform);
-    return cmp === home || cmp === homeParent || cmp === tmp;
+    if (broad.has(cmp)) return true;
+    try {
+      const real = realpathSync(resolved);
+      if (real && !isUncPath(real)) {
+        const realResolved = path.resolve(real);
+        if (path.dirname(realResolved) === realResolved) return true;
+        if (broad.has(normalizeComparablePath(realResolved, platform))) return true;
+      }
+    } catch {
+      // Directory may not exist on disk yet
+    }
+    return false;
   }
 
   function authorizeRoot(dirPath) {
@@ -64,6 +102,32 @@ function createMediaAuthorizer({
       } catch {
         // Directory may not exist on disk yet
       }
+    } catch {
+      // ignore invalid paths
+    }
+  }
+
+  /**
+   * Sets or revokes the single user-configured attachment directory root.
+   * Replacing or clearing immediately revokes prior attachment-dir access unless
+   * independently authorized by an opened document or workspace.
+   */
+  function setAttachmentRoot(dirPath) {
+    attachmentRoots.clear();
+    if (typeof dirPath !== 'string' || !dirPath.trim() || isUncPath(dirPath)) return;
+    try {
+      const resolved = path.resolve(dirPath);
+      if (isUncPath(resolved) || isBroadSystemDir(resolved)) return;
+      try {
+        const real = realpathSync(resolved);
+        if (real) {
+          if (isUncPath(real) || isBroadSystemDir(real)) return;
+          attachmentRoots.add(real);
+        }
+      } catch {
+        // Directory may not exist on disk yet
+      }
+      attachmentRoots.add(resolved);
     } catch {
       // ignore invalid paths
     }
@@ -93,13 +157,20 @@ function createMediaAuthorizer({
         return true;
       }
     }
+    for (const root of attachmentRoots) {
+      if (resolveContainedPath(root, normalized, { allowSelf: false })) {
+        return true;
+      }
+    }
     return false;
   }
 
   return {
     roots,
+    attachmentRoots,
     isBroadSystemDir,
     authorizeRoot,
+    setAttachmentRoot,
     authorizeDocumentDir,
     isAuthorizedPath,
   };

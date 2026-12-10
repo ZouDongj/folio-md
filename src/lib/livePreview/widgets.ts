@@ -69,17 +69,21 @@ function instantiateUniqueMermaidSvg(entry: CachedMermaidEntry): string {
  */
 export function resolveLivePreviewImageSrc(rawSrc: string, dirPath: string | null): string | null {
   const trimmed = rawSrc.trim();
-  if (!trimmed || !SAFE_URI_REGEXP.test(trimmed)) return null;
+  if (!trimmed || /^[\\/]{2}/.test(trimmed) || !SAFE_URI_REGEXP.test(trimmed)) return null;
 
   const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed);
   const hasDrive = /^[a-z]:(?:[/\\]|%5c)/i.test(trimmed);
+  const isPosixAbs = /^\/(?!\/)/.test(trimmed);
   if (hasScheme && !hasDrive) {
     return trimmed;
   }
-  if (!hasDrive && !dirPath) {
+  if (!hasDrive && !isPosixAbs && !dirPath) {
     return null;
   }
-  const abs = hasDrive ? resolveLocalPath('', trimmed) : resolveLocalPath(dirPath!, trimmed);
+  const abs =
+    hasDrive || isPosixAbs
+      ? resolveLocalPath('', trimmed)
+      : resolveLocalPath(dirPath!, trimmed);
   return `folio-file://local?path=${encodeURIComponent(abs)}`;
 }
 

@@ -17,6 +17,10 @@ contextBridge.exposeInMainWorld('folioAPI', {
   saveImageAsset: (payload) => ipcRenderer.invoke('image:save-asset', payload),
   pickImageDialog: () => ipcRenderer.invoke('image:pick-dialog'),
   confirmSaveBeforeImage: () => ipcRenderer.invoke('dialog:confirm-save-before-image'),
+  getAttachmentDir: () => ipcRenderer.invoke('image:get-attachment-dir'),
+  pickAttachmentDir: () => ipcRenderer.invoke('image:pick-attachment-dir'),
+  clearAttachmentDir: () => ipcRenderer.invoke('image:clear-attachment-dir'),
+  openAttachmentDir: () => ipcRenderer.invoke('image:open-attachment-dir'),
 
   // Folder operations
   openFolderDialog: () => ipcRenderer.invoke('folder:open-dialog'),

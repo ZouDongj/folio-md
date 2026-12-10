@@ -319,9 +319,9 @@ export interface FolioAPI {
   ) => Promise<{ ok: boolean; filePath?: string; name?: string; content?: string; error?: string }>;
   revealInExplorer: (targetPath: string) => Promise<boolean>;
 
-  // Image assets (clipboard paste / drag-drop / picker -> local assets/<doc>/ folder)
+  // Image assets (clipboard paste / drag-drop / picker -> custom attachment folder or assets/<doc>/)
   saveImageAsset?: (payload: {
-    documentPath: string;
+    documentPath?: string;
     bytes?: Uint8Array;
     dataBase64?: string;
     sourcePath?: string;
@@ -339,6 +339,10 @@ export interface FolioAPI {
   }>;
   pickImageDialog?: () => Promise<string[] | null>;
   confirmSaveBeforeImage?: () => Promise<boolean>;
+  getAttachmentDir?: () => Promise<string | null>;
+  pickAttachmentDir?: () => Promise<{ ok: boolean; canceled?: boolean; dirPath?: string; error?: string }>;
+  clearAttachmentDir?: () => Promise<{ ok: boolean; error?: string }>;
+  openAttachmentDir?: () => Promise<{ ok: boolean; error?: string }>;
 
   openFolderDialog: () => Promise<{
     folderPath: string;

@@ -28,6 +28,7 @@ import {
   resolveShortcutBindings,
   type ResolvedShortcutBindings,
 } from '../lib/shortcuts';
+import { AttachmentSettingsSection } from './AttachmentSettingsSection';
 import { ShortcutSettingsPanel } from './ShortcutSettingsPanel';
 import type {
   AppSettings,
@@ -46,6 +47,7 @@ interface TitleBarProps {
   isMac?: boolean;
   shortcuts?: ResolvedShortcutBindings;
   customThemes: InstalledCustomTheme[];
+  attachmentDir?: string | null;
   settingsOpenRequest?: { tab?: SettingsTabId; token: number } | null;
   docTitle: string;
   folderName: string | null;
@@ -57,6 +59,9 @@ interface TitleBarProps {
   onImportCustomTheme: () => void;
   onRemoveCustomTheme: (id: string) => void;
   onCopyAiThemePrompt: () => void;
+  onPickAttachmentDir?: () => void;
+  onClearAttachmentDir?: () => void;
+  onOpenAttachmentDir?: () => void;
   onSave: () => void;
   onSaveAs: () => void;
   onExportPdf: () => void;
@@ -184,6 +189,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   isMac = false,
   shortcuts,
   customThemes,
+  attachmentDir = null,
   settingsOpenRequest,
   docTitle,
   folderName,
@@ -195,6 +201,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onImportCustomTheme,
   onRemoveCustomTheme,
   onCopyAiThemePrompt,
+  onPickAttachmentDir,
+  onClearAttachmentDir,
+  onOpenAttachmentDir,
   onSave,
   onSaveAs,
   onExportPdf,
@@ -692,6 +701,16 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  {onPickAttachmentDir && onClearAttachmentDir && onOpenAttachmentDir && (
+                    <AttachmentSettingsSection
+                      language={settings.language}
+                      attachmentDir={attachmentDir}
+                      onPickAttachmentDir={onPickAttachmentDir}
+                      onClearAttachmentDir={onClearAttachmentDir}
+                      onOpenAttachmentDir={onOpenAttachmentDir}
+                    />
+                  )}
 
                   <ShortcutSettingsPanel
                     language={settings.language}

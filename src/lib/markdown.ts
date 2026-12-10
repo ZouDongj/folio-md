@@ -75,15 +75,17 @@ export function resolveLocalPath(baseDir: string, relPath: string): string {
 function resolveDocumentImages(root: ParentNode, dirPath: string | null): void {
   for (const image of root.querySelectorAll('img[src]')) {
     const src = image.getAttribute('src')!.trim();
-    if (!src) continue;
+    if (!src || /^[\\/]{2}/.test(src)) continue;
     const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(src);
     const hasDrive = /^[a-z]:(?:[/\\]|%5c)/i.test(src);
+    const isPosixAbs = /^\/(?!\/)/.test(src);
     if (hasScheme && !hasDrive) continue;
-    if (!hasDrive && !dirPath) continue;
+    if (!hasDrive && !isPosixAbs && !dirPath) continue;
 
-    const resolved = hasDrive
-      ? resolveLocalPath('', src)
-      : resolveLocalPath(dirPath!, src);
+    const resolved =
+      hasDrive || isPosixAbs
+        ? resolveLocalPath('', src)
+        : resolveLocalPath(dirPath!, src);
     image.setAttribute('src', `folio-file://local?path=${encodeURIComponent(resolved)}`);
   }
 }
@@ -684,7 +686,10 @@ export function renderMarkdown(
   const rawRendered = mdEngine.render(source, env);
   const toc = env.toc;
   let content: string | DocumentFragment = rawRendered;
-  if ((dirPath || /[a-z]:(?:[/\\]|%5c)/i.test(rawRendered)) && /<img\b/i.test(rawRendered)) {
+  if (
+    (dirPath || /(?:[a-z]:(?:[/\\]|%5c)|src=["']\/(?!\/))/i.test(rawRendered)) &&
+    /<img\b/i.test(rawRendered)
+  ) {
     const template = document.createElement('template');
     template.innerHTML = rawRendered;
     resolveDocumentImages(template.content, dirPath);

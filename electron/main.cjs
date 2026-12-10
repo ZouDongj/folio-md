@@ -10,6 +10,12 @@ const { searchFolderContent } = require('./folderSearch.cjs');
 const { isAllowedExportUrl, hardenExportHtmlForWindow } = require('./exportSecurity.cjs');
 const { saveImageAsset } = require('./imageStore.cjs');
 const {
+  validateAttachmentDir,
+  loadAttachmentDirSync,
+  saveAttachmentDirSync,
+  clearAttachmentDirSync,
+} = require('./attachmentConfig.cjs');
+const {
   decodeFileBuffer,
   encodeUtf8Buffer,
   hashBuffer,
@@ -110,6 +116,8 @@ let pinPersistTimer = null;
 let pinPersistChain = Promise.resolve();
 let exportSessionConfigured = false;
 let starterThemesSeeded = false;
+let configuredAttachmentDir = null;
+let attachmentDirLoaded = false;
 
 const mediaAuthorizer = createMediaAuthorizer();
 const activeExportTempFiles = new Set();
@@ -158,10 +166,13 @@ const MAIN_STRINGS = {
     btnRecreate: '重新创建并保存',
     saveBeforeImageTitle: '请先保存文档',
     saveBeforeImageMessage: '插入本地图片前，需要先保存当前文档。',
-    saveBeforeImageDetail: '保存后，Folio 会将粘贴或拖入的图片自动存入文档同级的 assets 目录，并插入相对路径链接。',
+    saveBeforeImageDetail: '保存后，Folio 会将粘贴或拖入的图片自动存入文档同级的 assets 目录；也可以在「设置 → 通用」中指定固定附件目录实现无感粘贴。',
     btnSaveNow: '保存文档',
     pickImageTitle: '选择要插入的图片',
     imageFilter: '图片文件',
+    pickAttachmentDirTitle: '选择默认图片与附件目录',
+    invalidAttachmentDir: '不能使用根目录、用户主目录、临时目录或网络路径作为附件目录，请选择具体的本地子文件夹。',
+    openAttachmentDirFailed: '无法打开附件目录，请确认目录存在。',
     importThemeTitle: '导入 Folio 主题包',
     importThemeFilter: 'Folio 主题包',
     openExecTitle: '打开程序或脚本确认',
@@ -217,10 +228,13 @@ const MAIN_STRINGS = {
     btnRecreate: 'Recreate & Save',
     saveBeforeImageTitle: 'Save Document First',
     saveBeforeImageMessage: 'Please save this document before inserting local images.',
-    saveBeforeImageDetail: 'Once saved, Folio automatically stores pasted or dropped images in an assets folder next to the document and inserts a relative link.',
+    saveBeforeImageDetail: 'Once saved, Folio stores pasted or dropped images in an assets folder next to the document. You can also set a default attachment folder in Settings -> General to paste directly without saving.',
     btnSaveNow: 'Save Document',
     pickImageTitle: 'Insert Image',
     imageFilter: 'Image Files',
+    pickAttachmentDirTitle: 'Choose Default Image & Attachment Folder',
+    invalidAttachmentDir: 'Cannot use a drive root, user home, temp folder, or network path as the attachment folder. Please choose a specific local subfolder.',
+    openAttachmentDirFailed: 'Unable to open the attachment folder. Please check that it exists.',
     importThemeTitle: 'Import Folio Theme Package',
     importThemeFilter: 'Folio Theme Package',
     openExecTitle: 'Confirm Opening Program or Script',
@@ -240,6 +254,21 @@ function getAppIconPath() {
   return fs.existsSync(iconPath) ? iconPath : undefined;
 }
 
+function getAttachmentConfigPath() {
+  return path.join(app.getPath('userData'), 'folio-attachments.json');
+}
+
+function getConfiguredAttachmentDir() {
+  if (!attachmentDirLoaded) {
+    attachmentDirLoaded = true;
+    configuredAttachmentDir = loadAttachmentDirSync(getAttachmentConfigPath(), {
+      isBroadSystemDir: mediaAuthorizer.isBroadSystemDir,
+    });
+    mediaAuthorizer.setAttachmentRoot(configuredAttachmentDir);
+  }
+  return configuredAttachmentDir;
+}
+
 function authorizeMediaRoot(dirPath) {
   mediaAuthorizer.authorizeRoot(dirPath);
 }
@@ -250,6 +279,7 @@ function authorizeDocumentDir(filePath) {
 
 function isAuthorizedMediaPath(candidatePath) {
   authorizeMediaRoot(getThemesRootDir());
+  getConfiguredAttachmentDir();
   return mediaAuthorizer.isAuthorizedPath(candidatePath);
 }
 
@@ -1127,10 +1157,104 @@ function registerIpcHandlers() {
     return response === 0;
   });
 
+  ipcMain.handle('image:get-attachment-dir', async () => {
+    return getConfiguredAttachmentDir();
+  });
+
+  ipcMain.handle('image:pick-attachment-dir', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, canceled: true };
+    const t = getMainStrings();
+    const current = getConfiguredAttachmentDir();
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: t.pickAttachmentDirTitle,
+      defaultPath: current && fs.existsSync(current) ? current : undefined,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || !result.filePaths.length) {
+      return { ok: false, canceled: true };
+    }
+    const saved = saveAttachmentDirSync(getAttachmentConfigPath(), result.filePaths[0], {
+      isBroadSystemDir: mediaAuthorizer.isBroadSystemDir,
+    });
+    if (!saved.ok) {
+      return { ok: false, error: saved.error || t.invalidAttachmentDir };
+    }
+    attachmentDirLoaded = true;
+    configuredAttachmentDir = saved.dirPath;
+    mediaAuthorizer.setAttachmentRoot(saved.dirPath);
+    return { ok: true, dirPath: saved.dirPath };
+  });
+
+  ipcMain.handle('image:clear-attachment-dir', async () => {
+    const res = clearAttachmentDirSync(getAttachmentConfigPath());
+    if (res.ok) {
+      attachmentDirLoaded = true;
+      configuredAttachmentDir = null;
+      mediaAuthorizer.setAttachmentRoot(null);
+    }
+    return res;
+  });
+
+  ipcMain.handle('image:open-attachment-dir', async () => {
+    const t = getMainStrings();
+    const dir = getConfiguredAttachmentDir();
+    if (!dir) {
+      return { ok: false, error: t.openAttachmentDirFailed };
+    }
+    // Re-validate at runtime before touching disk or opening via OS shell (guards symlink/file swaps)
+    const checked = validateAttachmentDir(dir, {
+      isBroadSystemDir: mediaAuthorizer.isBroadSystemDir,
+    });
+    if (!checked.ok) {
+      mediaAuthorizer.setAttachmentRoot(null);
+      return { ok: false, error: t.invalidAttachmentDir };
+    }
+    try {
+      if (!fs.existsSync(checked.dirPath)) {
+        fs.mkdirSync(checked.dirPath, { recursive: true });
+      }
+      const stat = fs.statSync(checked.dirPath);
+      if (!stat.isDirectory()) {
+        mediaAuthorizer.setAttachmentRoot(null);
+        return { ok: false, error: t.invalidAttachmentDir };
+      }
+      mediaAuthorizer.setAttachmentRoot(checked.dirPath);
+      const errMsg = await shell.openPath(checked.dirPath);
+      if (errMsg) {
+        return { ok: false, error: errMsg };
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: (err && err.message) || t.openAttachmentDirFailed };
+    }
+  });
+
   ipcMain.handle('image:save-asset', async (_event, payload) => {
-    const result = saveImageAsset(payload);
-    if (result && result.ok && payload && typeof payload.documentPath === 'string') {
-      authorizeDocumentDir(payload.documentPath);
+    // Always use the main-process user-selected attachment directory; never trust renderer-supplied customAssetDir.
+    const t = getMainStrings();
+    const safePayload = payload && typeof payload === 'object' ? { ...payload } : {};
+    delete safePayload.customAssetDir;
+    const rawAttachmentDir = getConfiguredAttachmentDir();
+    let activeAttachmentDir = null;
+    if (rawAttachmentDir) {
+      const checked = validateAttachmentDir(rawAttachmentDir, {
+        isBroadSystemDir: mediaAuthorizer.isBroadSystemDir,
+      });
+      if (!checked.ok) {
+        mediaAuthorizer.setAttachmentRoot(null);
+        return { ok: false, error: t.invalidAttachmentDir };
+      }
+      activeAttachmentDir = checked.dirPath;
+      safePayload.customAssetDir = activeAttachmentDir;
+    }
+    const result = saveImageAsset(safePayload);
+    if (result && result.ok) {
+      if (activeAttachmentDir) {
+        mediaAuthorizer.setAttachmentRoot(activeAttachmentDir);
+      } else if (typeof safePayload.documentPath === 'string' && safePayload.documentPath.trim()) {
+        // Only authorize documentPath when saving into default <docDir>/assets/<docStem>/ mode
+        authorizeDocumentDir(safePayload.documentPath);
+      }
     }
     return result;
   });
@@ -1888,6 +2012,7 @@ function bootstrapPrimaryInstance() {
   app.whenReady().then(() => {
     currentLanguage = (app.getLocale() || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
     authorizeMediaRoot(getThemesRootDir());
+    getConfiguredAttachmentDir();
 
     protocol.handle('folio-file', async (request) => {
       try {

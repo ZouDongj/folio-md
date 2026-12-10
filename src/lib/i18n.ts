@@ -115,6 +115,15 @@ export interface Messages {
     editorLive: string;
     editorVisual: string;
     editorSource: string;
+    attachmentDirTitle: string;
+    attachmentDirUnset: string;
+    attachmentDirChoose: string;
+    attachmentDirChange: string;
+    attachmentDirOpen: string;
+    attachmentDirReset: string;
+    attachmentDirResetTitle: string;
+    attachmentDirDefaultHint: string;
+    attachmentDirActiveHint: string;
     shortcutsTitle: string;
     shortcutPalette: string;
     shortcutPin: string;
@@ -449,6 +458,15 @@ const ZH_CN: Messages = {
     editorLive: '实时预览',
     editorVisual: '富文本',
     editorSource: '源码',
+    attachmentDirTitle: '图片与附件目录',
+    attachmentDirUnset: '未指定（默认保存在文档旁 assets 目录）',
+    attachmentDirChoose: '选择目录…',
+    attachmentDirChange: '更换目录…',
+    attachmentDirOpen: '打开目录',
+    attachmentDirReset: '恢复默认',
+    attachmentDirResetTitle: '清除指定目录，恢复保存到文档旁 ./assets/<文档名>/',
+    attachmentDirDefaultHint: '默认保存在当前文档同级 ./assets/<文档名>/，未保存草稿粘贴时会提示先保存。',
+    attachmentDirActiveHint: '粘贴或拖入的图片将直接无感保存到此目录（已保存且同盘文档自动写相对路径，草稿自动写绝对路径）。',
     shortcutsTitle: '常用快捷键',
     shortcutPalette: '命令面板',
     shortcutPin: '桌面参考窗',
@@ -827,6 +845,15 @@ const EN: Messages = {
     editorLive: 'Live Preview',
     editorVisual: 'Rich Text',
     editorSource: 'Source',
+    attachmentDirTitle: 'Image & Attachment Folder',
+    attachmentDirUnset: 'Not set (default: ./assets/<doc>/ next to file)',
+    attachmentDirChoose: 'Choose Folder…',
+    attachmentDirChange: 'Change…',
+    attachmentDirOpen: 'Open',
+    attachmentDirReset: 'Reset',
+    attachmentDirResetTitle: 'Clear custom folder and restore default ./assets/<doc>/ storage',
+    attachmentDirDefaultHint: 'By default images save to ./assets/<doc>/ next to each file (unsaved drafts prompt to save first).',
+    attachmentDirActiveHint: 'Pasted or dropped images save directly here without prompts (relative path when same drive, absolute path for drafts).',
     shortcutsTitle: 'Shortcuts',
     shortcutPalette: 'Command Palette',
     shortcutPin: 'Desktop Reference',
