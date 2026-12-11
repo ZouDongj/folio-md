@@ -1,7 +1,7 @@
 {
   "name": "folio-md",
   "productName": "Folio",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Local-first, paper-inspired desktop Markdown reader & editor",
   "license": "MIT",
   "author": "ZouDongj (fork of amber616314-byte/folio-md)",
@@ -59,12 +59,20 @@
     "mac": {
       "fileAssociations": [
         {
-          "ext": ["md", "markdown", "mdown", "mkd", "mdx"],
+          "ext": [
+            "md",
+            "markdown",
+            "mdown",
+            "mkd",
+            "mdx"
+          ],
           "name": "Markdown Document",
           "role": "Editor"
         },
         {
-          "ext": ["txt"],
+          "ext": [
+            "txt"
+          ],
           "name": "Text Document",
           "role": "Editor"
         }
