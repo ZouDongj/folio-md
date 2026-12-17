@@ -21,6 +21,7 @@ export interface LivePreviewWidgetCallbacks {
   onOpenLightbox?: (item: MediaLightboxItem) => void;
   onOpenExternal?: (url: string) => void;
   onOpenRelativeLink?: (resolvedPath: string, hash?: string) => void;
+  onJumpToHeading?: (rawHash: string) => boolean;
 }
 
 interface CachedMermaidEntry {
@@ -63,13 +64,24 @@ function instantiateUniqueMermaidSvg(entry: CachedMermaidEntry): string {
   return entry.svg.split(entry.idPrefix).join(mountId);
 }
 
+function isUncPathLike(raw: string): boolean {
+  if (/^[\\/]{2}/.test(raw)) return true;
+  try {
+    const decoded = decodeURIComponent(raw);
+    if (/^[\\/]{2}/.test(decoded)) return true;
+  } catch {
+    // Keep raw check when percent-encoding is malformed
+  }
+  return false;
+}
+
 /**
  * Resolves a Markdown image destination into a safe renderable URL (`folio-file://` for local paths).
- * Returns null if the URI scheme is unsafe (e.g. `javascript:`).
+ * Returns null if the URI scheme is unsafe (e.g. `javascript:`) or a UNC path.
  */
 export function resolveLivePreviewImageSrc(rawSrc: string, dirPath: string | null): string | null {
   const trimmed = rawSrc.trim();
-  if (!trimmed || /^[\\/]{2}/.test(trimmed) || !SAFE_URI_REGEXP.test(trimmed)) return null;
+  if (!trimmed || isUncPathLike(trimmed) || !SAFE_URI_REGEXP.test(trimmed)) return null;
 
   const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed);
   const hasDrive = /^[a-z]:(?:[/\\]|%5c)/i.test(trimmed);
@@ -87,6 +99,195 @@ export function resolveLivePreviewImageSrc(rawSrc: string, dirPath: string | nul
   return `folio-file://local?path=${encodeURIComponent(abs)}`;
 }
 
+/**
+ * Cleanly commits and ends an active IME composition before relocating pointer selection
+ * so Chromium/CM6 never leaves `view.composing` stuck across old and new lines.
+ */
+export function endActiveCompositionIfNeeded(view: EditorView): boolean {
+  if (!view.composing && !view.compositionStarted) return false;
+  const scroller = view.dom.closest<HTMLElement>('.live-preview-scroll');
+  const savedScrollTop = scroller ? scroller.scrollTop : null;
+
+  view.contentDOM.blur();
+  if (view.composing || view.compositionStarted) {
+    const editCtx = (view.contentDOM as HTMLElement & { editContext?: EventTarget | null })
+      .editContext;
+    if (editCtx) {
+      editCtx.dispatchEvent(new Event('compositionend'));
+    }
+    view.contentDOM.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+  }
+
+  if (scroller && savedScrollTop !== null && scroller.scrollTop !== savedScrollTop) {
+    scroller.scrollTop = savedScrollTop;
+  }
+  view.contentDOM.focus({ preventScroll: true });
+  if (scroller && savedScrollTop !== null && scroller.scrollTop !== savedScrollTop) {
+    scroller.scrollTop = savedScrollTop;
+  }
+  return true;
+}
+
+/**
+ * Returns true when the main caret position is scrolled outside `.live-preview-scroll`.
+ */
+export function isSelectionOffscreen(view: EditorView): boolean {
+  const scroller = view.dom.closest<HTMLElement>('.live-preview-scroll');
+  if (!scroller) return false;
+  const scrollerRect = scroller.getBoundingClientRect();
+  if (scrollerRect.height <= 0) return false;
+  const head = view.state.selection.main.head;
+  const coords = view.coordsAtPos(head);
+  if (coords) {
+    return coords.bottom < scrollerRect.top || coords.top > scrollerRect.bottom;
+  }
+  try {
+    const block = view.lineBlockAt(head);
+    const top = view.documentTop + block.top;
+    const bottom = view.documentTop + block.bottom;
+    return bottom < scrollerRect.top || top > scrollerRect.bottom;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Blurs `.cm-content` when a user interacts with a non-unfolding widget (checkbox, copy, lightbox)
+ * while the caret sits off-screen so subsequent typing never snaps the viewport unexpectedly.
+ */
+export function blurIfSelectionOffscreen(view: EditorView): void {
+  const isFocused = view.hasFocus || view.root.activeElement === view.contentDOM;
+  if (isFocused && isSelectionOffscreen(view)) {
+    view.contentDOM.blur();
+  }
+}
+
+export function measurePosRelTop(
+  view: EditorView,
+  pos: number,
+  scroller: HTMLElement
+): number | null {
+  try {
+    const scrollerTop = scroller.getBoundingClientRect().top;
+    const coords = view.coordsAtPos(pos);
+    if (coords) return coords.top - scrollerTop;
+    const block = view.lineBlockAt(pos);
+    return view.documentTop + block.top - scrollerTop;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compensates `.live-preview-scroll` `scrollTop` by the measured Y shift of `anchorPos`
+ * after a selection change causes blocks above it to refold or unfold, keeping the clicked
+ * line visually pinned under the mouse pointer.
+ */
+export function compensateAnchorScroll(
+  view: EditorView,
+  anchorPos: number,
+  beforeRelTop: number,
+  scroller: HTMLElement,
+  shouldRequestMeasure = true
+): number {
+  const scrollerHeight = scroller.getBoundingClientRect().height;
+  // Only pin anchors that were actually inside the visible viewport before the click
+  if (scrollerHeight <= 0 || beforeRelTop < 0 || beforeRelTop > scrollerHeight) return 0;
+  const afterRelTop = measurePosRelTop(view, anchorPos, scroller);
+  if (afterRelTop === null) return 0;
+  const deltaY = afterRelTop - beforeRelTop;
+  if (Math.abs(deltaY) < 2) return 0;
+  const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  const nextScrollTop = Math.max(0, Math.min(maxScroll, scroller.scrollTop + deltaY));
+  if (Math.abs(nextScrollTop - scroller.scrollTop) >= 1) {
+    scroller.scrollTop = nextScrollTop;
+    if (shouldRequestMeasure) {
+      view.requestMeasure();
+    }
+  }
+  return deltaY;
+}
+
+/**
+ * Schedules a single guarded follow-up compensation on the next animation frame in case
+ * an upper refolded image or Mermaid card settles its height asynchronously.
+ * Immediately aborts if the user scrolled or moved selection in the meantime.
+ */
+export function scheduleAsyncAnchorStabilize(
+  view: EditorView,
+  anchorPos: number,
+  beforeRelTop: number,
+  scroller: HTMLElement
+): void {
+  const expectedScrollTop = scroller.scrollTop;
+  let cancelled = false;
+  const cancel = () => {
+    cancelled = true;
+  };
+  scroller.addEventListener('wheel', cancel, { once: true, passive: true });
+  window.requestAnimationFrame(() => {
+    scroller.removeEventListener('wheel', cancel);
+    if (cancelled || !scroller.isConnected) return;
+    if (Math.abs(scroller.scrollTop - expectedScrollTop) > 1) return;
+    if (view.state.selection.main.head !== anchorPos) return;
+    compensateAnchorScroll(view, anchorPos, beforeRelTop, scroller);
+  });
+}
+
+function isClickOnScrollbarTrack(
+  target: HTMLElement,
+  clientX: number,
+  clientY: number,
+  boundary: HTMLElement
+): boolean {
+  if (clientX <= 0 && clientY <= 0) return false;
+  let el: HTMLElement | null = target;
+  while (el) {
+    const hasHScroll = el.scrollWidth > el.clientWidth + 1 && el.offsetHeight > el.clientHeight + 2;
+    const hasVScroll = el.scrollHeight > el.clientHeight + 1 && el.offsetWidth > el.clientWidth + 2;
+    if (hasHScroll || hasVScroll) {
+      const rect = el.getBoundingClientRect();
+      if (hasHScroll && clientY >= rect.top + el.clientTop + el.clientHeight) {
+        return true;
+      }
+      if (hasVScroll && clientX >= rect.left + el.clientLeft + el.clientWidth) {
+        return true;
+      }
+    }
+    if (el === boundary) break;
+    el = el.parentElement;
+  }
+  return false;
+}
+
+function dedentRawLines(raw: string, indentCols: number): string {
+  if (indentCols <= 0) return raw;
+  return raw
+    .split('\n')
+    .map((line) => {
+      let cols = 0;
+      let idx = 0;
+      while (idx < line.length && cols < indentCols) {
+        const ch = line.charCodeAt(idx);
+        if (ch === 0x20) {
+          cols += 1;
+          idx += 1;
+        } else if (ch === 0x09) {
+          const step = 4 - (cols % 4);
+          if (cols + step > indentCols) {
+            return ' '.repeat(cols + step - indentCols) + line.slice(idx + 1);
+          }
+          cols += step;
+          idx += 1;
+        } else {
+          break;
+        }
+      }
+      return line.slice(idx);
+    })
+    .join('\n');
+}
+
 function resolveLiveWidgetStart(view: EditorView, dom: HTMLElement): number {
   try {
     const pos = view.posAtDOM(dom);
@@ -96,7 +297,14 @@ function resolveLiveWidgetStart(view: EditorView, dom: HTMLElement): number {
   }
 }
 
-function unfoldAtDom(view: EditorView, dom: HTMLElement, rawLength = 0, lineRatio = 0): void {
+function unfoldAtDom(
+  view: EditorView,
+  dom: HTMLElement,
+  rawLength = 0,
+  lineRatio = 0,
+  clickClientY?: number
+): void {
+  endActiveCompositionIfNeeded(view);
   const startPos = resolveLiveWidgetStart(view, dom);
   const startLine = view.state.doc.lineAt(startPos);
   let targetPos = startPos;
@@ -114,15 +322,34 @@ function unfoldAtDom(view: EditorView, dom: HTMLElement, rawLength = 0, lineRati
     }
   }
 
+  const scroller = view.dom.closest<HTMLElement>('.live-preview-scroll');
+  let beforeRelTop: number | null = null;
+  if (scroller) {
+    const scrollerTop = scroller.getBoundingClientRect().top;
+    const domRect = dom.getBoundingClientRect();
+    const anchorScreenY =
+      clickClientY !== undefined && clickClientY > 0
+        ? Math.max(domRect.top, Math.min(clickClientY, domRect.bottom))
+        : domRect.top + Math.max(0, Math.min(1, lineRatio)) * domRect.height;
+    beforeRelTop = anchorScreenY - scrollerTop;
+  }
+
   view.dispatch({
     selection: { anchor: targetPos },
+    scrollIntoView: true,
   });
+
+  if (scroller && beforeRelTop !== null) {
+    compensateAnchorScroll(view, targetPos, beforeRelTop, scroller);
+    scheduleAsyncAnchorStabilize(view, targetPos, beforeRelTop, scroller);
+  }
   view.focus();
 }
 
 /**
  * Shared link opener for Live Preview (inline links & links inside rendered block widgets).
- * Rejects non-file URI schemes before resolving relative paths against `dirPath`.
+ * Supports external URLs, intra-document `#heading` jumps, relative paths on saved tabs,
+ * and Windows/POSIX absolute local paths even on unsaved tabs, while blocking UNC & unsafe schemes.
  */
 export function openLivePreviewLink(
   rawHref: string,
@@ -135,15 +362,25 @@ export function openLivePreviewLink(
     callbacks.onOpenExternal?.(href);
     return true;
   }
-  if (href.startsWith('#')) return false;
+  if (href.startsWith('#')) {
+    const rawHash = href.slice(1).trim();
+    if (!rawHash) return false;
+    return Boolean(callbacks.onJumpToHeading?.(rawHash));
+  }
+  if (isUncPathLike(href)) return false;
+
   // Block non-file schemes (file:, blob:, data:, etc.) from being treated as relative paths
   const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(href);
   const hasDrive = /^[a-z]:(?:[/\\]|%5c)/i.test(href);
+  const isPosixAbs = /^\/(?!\/)/.test(href);
   if (hasScheme && !hasDrive) return false;
-  if (dirPath && callbacks.onOpenRelativeLink) {
+  if (callbacks.onOpenRelativeLink && (hasDrive || isPosixAbs || dirPath)) {
     const [pathPart, hashPart] = href.split('#');
     if (pathPart) {
-      const resolved = hasDrive ? resolveLocalPath('', pathPart) : resolveLocalPath(dirPath, pathPart);
+      const resolved =
+        hasDrive || isPosixAbs
+          ? resolveLocalPath('', pathPart)
+          : resolveLocalPath(dirPath!, pathPart);
       callbacks.onOpenRelativeLink(resolved, hashPart);
       return true;
     }
@@ -171,7 +408,8 @@ export class RenderedBlockWidget extends WidgetType {
     readonly language: Language,
     readonly mermaidTheme: ThemeId,
     readonly frontmatterKeys: readonly string[] | undefined,
-    readonly callbacks: LivePreviewWidgetCallbacks
+    readonly callbacks: LivePreviewWidgetCallbacks,
+    readonly fenceIndent = 0
   ) {
     super();
   }
@@ -183,6 +421,7 @@ export class RenderedBlockWidget extends WidgetType {
       other.raw === this.raw &&
       other.dirPath === this.dirPath &&
       other.language === this.language &&
+      other.fenceIndent === this.fenceIndent &&
       (!needsMermaidTheme || other.mermaidTheme === this.mermaidTheme) &&
       other.callbacks === this.callbacks
     );
@@ -210,16 +449,21 @@ export class RenderedBlockWidget extends WidgetType {
       if (keys.length > 0) {
         const list = document.createElement('span');
         list.className = 'cm-lp-frontmatter-keys';
-        list.textContent = keys.slice(0, 6).join(' · ') + (keys.length > 6 ? ` +${keys.length - 6}` : '');
+        list.textContent =
+          keys.slice(0, 6).join(' · ') + (keys.length > 6 ? ` +${keys.length - 6}` : '');
         card.appendChild(list);
       }
       wrap.appendChild(card);
     } else {
       const body = document.createElement('div');
       body.className = 'md-body cm-lp-rendered-body';
-      const rendered = renderMarkdown(this.raw, this.dirPath, this.language);
+      const sourceForRender =
+        this.kind === 'codeblock' && this.fenceIndent > 0
+          ? dedentRawLines(this.raw, this.fenceIndent)
+          : this.raw;
+      const rendered = renderMarkdown(sourceForRender, this.dirPath, this.language);
       body.innerHTML = rendered.html;
-      // Hide floating Pin buttons & table toolbars inside live preview editor widgets to keep editing chrome quiet
+      // Strip Read-mode floating Pin buttons & .table-toolbar inside Live Preview widgets
       body.querySelectorAll('.excerpt-pin-btn, .table-toolbar').forEach((el) => el.remove());
 
       // Render any nested Mermaid fences (for example inside a GitHub Callout)
@@ -261,7 +505,10 @@ export class RenderedBlockWidget extends WidgetType {
       wrap.appendChild(body);
     }
 
-    // Floating hover badge hinting click-to-edit (code blocks mount it cleanly inside .card-header-actions)
+    // Mount `</>` edit chip cleanly without overlapping content:
+    // - Code blocks: inline inside `.card-header-actions`
+    // - Tables: dedicated non-overlapping `.cm-lp-table-bar` above `<table>`
+    // - Other blocks: positioned hover badge (HR vertically centered within bounds)
     const editBtn = document.createElement('button');
     editBtn.type = 'button';
     editBtn.setAttribute('data-lp-edit-source', 'true');
@@ -272,6 +519,12 @@ export class RenderedBlockWidget extends WidgetType {
     if (codeHeaderActions) {
       editBtn.className = 'cm-lp-code-edit-btn';
       codeHeaderActions.prepend(editBtn);
+    } else if (this.kind === 'table') {
+      const tableBar = document.createElement('div');
+      tableBar.className = 'cm-lp-table-bar';
+      editBtn.className = 'cm-lp-table-edit-btn';
+      tableBar.appendChild(editBtn);
+      wrap.prepend(tableBar);
     } else {
       editBtn.className = 'cm-lp-edit-chip';
       wrap.appendChild(editBtn);
@@ -282,32 +535,42 @@ export class RenderedBlockWidget extends WidgetType {
       const target = e.target as HTMLElement | null;
       if (!target) return;
 
-      // Allow Copy button inside rendered code blocks without unfolding (skip mermaid zoom buttons)
+      // Allow dragging horizontal/vertical scrollbars on wide tables, code blocks, or display math
+      if (isClickOnScrollbarTrack(target, e.clientX, e.clientY, wrap)) {
+        e.stopPropagation();
+        return;
+      }
+
+      // Allow Copy button inside rendered code blocks without unfolding
       const copyBtn = target.closest<HTMLButtonElement>('.code-copy-btn[data-copy-b64]');
       if (copyBtn) {
         e.preventDefault();
         e.stopPropagation();
+        blurIfSelectionOffscreen(view);
         const b64 = copyBtn.getAttribute('data-copy-b64') || '';
         try {
           const text = fromBase64(b64);
-          navigator.clipboard?.writeText(text).then(() => {
-            if (!copyBtn.dataset.origLabel) {
-              copyBtn.dataset.origLabel = copyBtn.textContent || msg.common.copy;
-            }
-            if (copyBtn.dataset.copyTimer) {
-              window.clearTimeout(Number(copyBtn.dataset.copyTimer));
-            }
-            copyBtn.textContent = msg.common.copied;
-            copyBtn.classList.add('copied');
-            const id = window.setTimeout(() => {
-              if (copyBtn.isConnected) {
-                copyBtn.textContent = copyBtn.dataset.origLabel || msg.common.copy;
-                copyBtn.classList.remove('copied');
+          navigator.clipboard
+            ?.writeText(text)
+            .then(() => {
+              if (!copyBtn.dataset.origLabel) {
+                copyBtn.dataset.origLabel = copyBtn.textContent || msg.common.copy;
               }
-              delete copyBtn.dataset.copyTimer;
-            }, 1500);
-            copyBtn.dataset.copyTimer = String(id);
-          }).catch(() => {});
+              if (copyBtn.dataset.copyTimer) {
+                window.clearTimeout(Number(copyBtn.dataset.copyTimer));
+              }
+              copyBtn.textContent = msg.common.copied;
+              copyBtn.classList.add('copied');
+              const id = window.setTimeout(() => {
+                if (copyBtn.isConnected) {
+                  copyBtn.textContent = copyBtn.dataset.origLabel || msg.common.copy;
+                  copyBtn.classList.remove('copied');
+                }
+                delete copyBtn.dataset.copyTimer;
+              }, 1500);
+              copyBtn.dataset.copyTimer = String(id);
+            })
+            .catch(() => {});
         } catch {
           // Ignore malformed code payload
         }
@@ -321,6 +584,7 @@ export class RenderedBlockWidget extends WidgetType {
         if (svgEl) {
           e.preventDefault();
           e.stopPropagation();
+          blurIfSelectionOffscreen(view);
           this.callbacks.onOpenLightbox(
             prepareSvgForLightbox(svgEl, msg.preview.mermaidLightboxTitle)
           );
@@ -335,6 +599,7 @@ export class RenderedBlockWidget extends WidgetType {
         if (prepared) {
           e.preventDefault();
           e.stopPropagation();
+          blurIfSelectionOffscreen(view);
           this.callbacks.onOpenLightbox(prepared);
           return;
         }
@@ -345,6 +610,7 @@ export class RenderedBlockWidget extends WidgetType {
       if (anchor && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         e.stopPropagation();
+        blurIfSelectionOffscreen(view);
         openLivePreviewLink(anchor.getAttribute('href') || '', this.dirPath, this.callbacks);
         return;
       }
@@ -353,7 +619,8 @@ export class RenderedBlockWidget extends WidgetType {
       e.stopPropagation();
       const rect = wrap.getBoundingClientRect();
       const ratio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0;
-      unfoldAtDom(view, wrap, this.raw.length, target.closest('[data-lp-edit-source]') ? 0 : ratio);
+      const isEditBtn = Boolean(target.closest('[data-lp-edit-source]'));
+      unfoldAtDom(view, wrap, this.raw.length, isEditBtn ? 0 : ratio, isEditBtn ? undefined : e.clientY);
     });
 
     // Always block direct navigation on links inside rendered blocks
@@ -367,14 +634,14 @@ export class RenderedBlockWidget extends WidgetType {
     return wrap;
   }
 
-  ignoreEvent(): boolean {
-    return true;
+  ignoreEvent(event: Event): boolean {
+    return event.type !== 'dragover' && event.type !== 'drop';
   }
 }
 
 /**
- * Renders Mermaid diagrams inline in Live Preview.
- * Single-clicking the rendered diagram opens MediaLightbox; clicking the hover `</>` button
+ * Renders Mermaid diagrams inline in Live Preview with a non-overlapping header bar.
+ * Single-clicking the rendered diagram opens MediaLightbox; clicking `</>`
  * (or moving the cursor into the block with arrow keys) unfolds raw Mermaid source.
  */
 export class MermaidBlockWidget extends WidgetType {
@@ -402,8 +669,15 @@ export class MermaidBlockWidget extends WidgetType {
     wrap.className = 'cm-lp-block-widget cm-lp-kind-mermaid mermaid-card';
     wrap.setAttribute('data-lp-kind', 'mermaid');
 
-    const toolbar = document.createElement('div');
-    toolbar.className = 'cm-lp-media-actions';
+    const header = document.createElement('div');
+    header.className = 'mermaid-card-header cm-lp-mermaid-header';
+
+    const langLabel = document.createElement('span');
+    langLabel.className = 'code-block-lang';
+    langLabel.textContent = 'mermaid';
+
+    const actions = document.createElement('div');
+    actions.className = 'card-header-actions cm-lp-mermaid-actions';
 
     const zoomBtn = document.createElement('button');
     zoomBtn.type = 'button';
@@ -419,17 +693,19 @@ export class MermaidBlockWidget extends WidgetType {
     editBtn.title = msg.editor.editBlockSource;
     editBtn.textContent = '</>';
 
-    toolbar.append(zoomBtn, editBtn);
+    actions.append(zoomBtn, editBtn);
+    header.append(langLabel, actions);
 
     const canvas = document.createElement('div');
     canvas.className = 'mermaid-canvas cm-lp-mermaid-canvas';
     canvas.title = msg.preview.zoomDiagramTitle;
 
-    wrap.append(toolbar, canvas);
+    wrap.append(header, canvas);
 
     const openDiagramLightbox = () => {
       const svgEl = canvas.querySelector<SVGElement>('svg');
       if (svgEl && this.callbacks.onOpenLightbox) {
+        blurIfSelectionOffscreen(view);
         this.callbacks.onOpenLightbox(
           prepareSvgForLightbox(svgEl, msg.preview.mermaidLightboxTitle)
         );
@@ -455,12 +731,14 @@ export class MermaidBlockWidget extends WidgetType {
           const entry = { idPrefix: renderId, svg };
           setCachedMermaidSvg(cacheKey, entry);
           if (wrap.isConnected) {
+            canvas.classList.remove('is-error');
             canvas.innerHTML = instantiateUniqueMermaidSvg(entry);
             view.requestMeasure();
           }
         })
         .catch((err) => {
           if (!wrap.isConnected) return;
+          canvas.classList.add('is-error');
           canvas.innerHTML = '';
           const errBox = document.createElement('div');
           errBox.className = 'mermaid-error';
@@ -474,6 +752,13 @@ export class MermaidBlockWidget extends WidgetType {
       if (e.button !== 0) return;
       const target = e.target as HTMLElement | null;
       if (!target) return;
+
+      // Allow dragging horizontal scrollbar on wide diagrams without opening Lightbox or unfolding
+      if (isClickOnScrollbarTrack(target, e.clientX, e.clientY, wrap)) {
+        e.stopPropagation();
+        return;
+      }
+
       e.preventDefault();
       e.stopPropagation();
 
@@ -485,19 +770,19 @@ export class MermaidBlockWidget extends WidgetType {
       if (target.closest('[data-lp-zoom]') || target.closest('.cm-lp-mermaid-canvas')) {
         if (!openDiagramLightbox()) {
           // If diagram failed to parse or hasn't rendered an SVG, clicking unfolds source for editing
-          unfoldAtDom(view, wrap, 0, 0);
+          unfoldAtDom(view, wrap, 0, 0, e.clientY);
         }
         return;
       }
 
-      unfoldAtDom(view, wrap, 0, 0);
+      unfoldAtDom(view, wrap, 0, 0, e.clientY);
     });
 
     return wrap;
   }
 
-  ignoreEvent(): boolean {
-    return true;
+  ignoreEvent(event: Event): boolean {
+    return event.type !== 'dragover' && event.type !== 'drop';
   }
 }
 
@@ -545,6 +830,16 @@ export class ImageBlockWidget extends WidgetType {
     editBtn.textContent = '</>';
     wrap.appendChild(editBtn);
 
+    const mountBrokenFallback = () => {
+      wrap.classList.add('is-broken');
+      if (!wrap.querySelector('.cm-lp-broken-image')) {
+        const broken = document.createElement('div');
+        broken.className = 'cm-lp-broken-image';
+        broken.textContent = `![${this.alt}](${this.rawSrc})`;
+        wrap.appendChild(broken);
+      }
+    };
+
     if (resolvedSrc) {
       const img = document.createElement('img');
       img.className = 'cm-lp-block-img';
@@ -557,14 +852,12 @@ export class ImageBlockWidget extends WidgetType {
       });
       img.addEventListener('error', () => {
         img.classList.add('is-broken');
+        mountBrokenFallback();
         if (wrap.isConnected) view.requestMeasure();
       });
       wrap.appendChild(img);
     } else {
-      const broken = document.createElement('div');
-      broken.className = 'cm-lp-broken-image';
-      broken.textContent = `![${this.alt}](${this.rawSrc})`;
-      wrap.appendChild(broken);
+      mountBrokenFallback();
     }
 
     wrap.addEventListener('mousedown', (e) => {
@@ -583,25 +876,27 @@ export class ImageBlockWidget extends WidgetType {
       if (isUsableImageElement(imgEl) && this.callbacks.onOpenLightbox) {
         const prepared = prepareImageForLightbox(imgEl, msg.preview.imageLightboxTitle);
         if (prepared) {
+          blurIfSelectionOffscreen(view);
           this.callbacks.onOpenLightbox(prepared);
           return;
         }
       }
 
-      unfoldAtDom(view, wrap, 0, 0);
+      unfoldAtDom(view, wrap, 0, 0, e.clientY);
     });
 
     return wrap;
   }
 
-  ignoreEvent(): boolean {
-    return true;
+  ignoreEvent(event: Event): boolean {
+    return event.type !== 'dragover' && event.type !== 'drop';
   }
 }
 
 /**
- * Renders an inline image embedded inside a paragraph (`text ![alt](src) text`).
- * Single-clicking the image opens MediaLightbox.
+ * Renders an inline image embedded inside a paragraph (`text ![alt](src) text`)
+ * or a linked badge image (`[![Badge](img)](url)`).
+ * Single-clicking standalone inline images opens MediaLightbox; linked badges open their link on Ctrl/Cmd+Click.
  */
 export class InlineImageWidget extends WidgetType {
   constructor(
@@ -610,7 +905,8 @@ export class InlineImageWidget extends WidgetType {
     readonly title: string | undefined,
     readonly dirPath: string | null,
     readonly language: Language,
-    readonly callbacks: LivePreviewWidgetCallbacks
+    readonly callbacks: LivePreviewWidgetCallbacks,
+    readonly linkHref?: string
   ) {
     super();
   }
@@ -622,14 +918,30 @@ export class InlineImageWidget extends WidgetType {
       other.title === this.title &&
       other.dirPath === this.dirPath &&
       other.language === this.language &&
-      other.callbacks === this.callbacks
+      other.callbacks === this.callbacks &&
+      other.linkHref === this.linkHref
     );
   }
 
   toDOM(view: EditorView): HTMLElement {
     const msg = getMessages(this.language);
     const span = document.createElement('span');
-    span.className = 'cm-lp-inline-img-wrap';
+    span.className = this.linkHref
+      ? 'cm-lp-inline-img-wrap cm-lp-link cm-lp-linked-badge'
+      : 'cm-lp-inline-img-wrap';
+    if (this.linkHref) {
+      span.setAttribute('data-lp-href', this.linkHref);
+    }
+
+    const mountBrokenInline = () => {
+      span.classList.add('is-broken');
+      if (!span.querySelector('.cm-lp-broken-inline-image')) {
+        const fallback = document.createElement('span');
+        fallback.className = 'cm-lp-broken-inline-image';
+        fallback.textContent = `![${this.alt}](${this.rawSrc})`;
+        span.appendChild(fallback);
+      }
+    };
 
     const resolvedSrc = resolveLivePreviewImageSrc(this.rawSrc, this.dirPath);
     if (resolvedSrc) {
@@ -644,33 +956,47 @@ export class InlineImageWidget extends WidgetType {
       });
       img.addEventListener('error', () => {
         img.classList.add('is-broken');
+        mountBrokenInline();
         if (span.isConnected) view.requestMeasure();
       });
       span.appendChild(img);
     } else {
-      span.textContent = `![${this.alt}](${this.rawSrc})`;
+      mountBrokenInline();
     }
 
     span.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
+
+      if (this.linkHref) {
+        if (e.ctrlKey || e.metaKey) {
+          blurIfSelectionOffscreen(view);
+          openLivePreviewLink(this.linkHref, this.dirPath, this.callbacks);
+          return;
+        }
+        // Linked badge images do not open Lightbox on plain click; unfold for editing instead
+        unfoldAtDom(view, span, 0, 0, e.clientY);
+        return;
+      }
+
       const imgEl = span.querySelector<HTMLImageElement>('img.cm-lp-inline-img');
       if (isUsableImageElement(imgEl) && this.callbacks.onOpenLightbox) {
         const prepared = prepareImageForLightbox(imgEl, msg.preview.imageLightboxTitle);
         if (prepared) {
+          blurIfSelectionOffscreen(view);
           this.callbacks.onOpenLightbox(prepared);
           return;
         }
       }
-      unfoldAtDom(view, span, 0, 0);
+      unfoldAtDom(view, span, 0, 0, e.clientY);
     });
 
     return span;
   }
 
-  ignoreEvent(): boolean {
-    return true;
+  ignoreEvent(event: Event): boolean {
+    return event.type !== 'dragover' && event.type !== 'drop';
   }
 }
 
@@ -705,18 +1031,18 @@ export class InlineMathWidget extends WidgetType {
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
-      unfoldAtDom(view, span, 0);
+      unfoldAtDom(view, span, 0, 0, e.clientY);
     });
     return span;
   }
 
-  ignoreEvent(): boolean {
-    return true;
+  ignoreEvent(event: Event): boolean {
+    return event.type !== 'dragover' && event.type !== 'drop';
   }
 }
 
 /**
- * Interactive task checkbox widget (`- [ ]` / `- [x]`).
+ * Interactive task checkbox widget (`- [ ]` / `- [x]`, including inside blockquotes `> - [ ]`).
  * Clicking toggles `[ ]` <-> `[x]` directly in the live Markdown document without unfolding.
  */
 export class TaskCheckboxWidget extends WidgetType {
@@ -744,9 +1070,10 @@ export class TaskCheckboxWidget extends WidgetType {
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
+      blurIfSelectionOffscreen(view);
       const pos = resolveLiveWidgetStart(view, label);
       const line = view.state.doc.lineAt(pos);
-      const m = line.text.match(/^([ \t]*[-*+][ \t]+\[)([ xX])(\])/);
+      const m = line.text.match(/^((?: {0,3}>[ \t]?)*[ \t]*[-*+][ \t]+\[)([ xX])(\])/);
       if (!m) return;
       const bracketCharPos = line.from + m[1].length;
       const nextChar = m[2].toLowerCase() === 'x' ? ' ' : 'x';
@@ -758,8 +1085,8 @@ export class TaskCheckboxWidget extends WidgetType {
     return label;
   }
 
-  ignoreEvent(): boolean {
-    return true;
+  ignoreEvent(event: Event): boolean {
+    return event.type !== 'dragover' && event.type !== 'drop';
   }
 }
 
@@ -806,6 +1133,7 @@ export function createBlockWidget(
     language,
     mermaidTheme,
     block.meta?.frontmatterKeys,
-    callbacks
+    callbacks,
+    block.meta?.fenceIndent ?? 0
   );
 }

@@ -2279,6 +2279,7 @@ async function runTests() {
     await require('./test-wp6-font-chain.cjs')({ url, tmpDir });
     await require('./test-wp7-table-and-sync.cjs')({ url, tmpDir });
     await require('./test-s1-stability.cjs')({ url, tmpDir });
+    await require('./test-s2-live-preview.cjs')({ url, tmpDir });
     console.log('\nALL REGRESSION TESTS PASSED!');
   } finally {
     if (win && !win.isDestroyed()) win.destroy();

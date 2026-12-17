@@ -1,7 +1,15 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Annotation, Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
 import { EditorView, keymap, placeholder as cmPlaceholder } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from '@codemirror/commands';
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+  redo,
+  simplifySelection,
+  undo,
+} from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
@@ -33,13 +41,24 @@ import {
   type SavedEditorImage,
 } from '../lib/editorImages';
 import { registerTabCacheClear } from '../lib/editorCacheBridge';
+import { hasActiveEscapeLayer } from '../lib/escapeStack';
 import { getMessages } from '../lib/i18n';
+import { findHeadingLineForHash } from '../lib/livePreview/blockScanner';
+import { computeWrapSelectionEdit } from '../lib/livePreview/inlineScanner';
 import {
   createLivePreviewExtension,
+  liveBlocksField,
   liveFindField,
   setLivePreviewConfig,
 } from '../lib/livePreview/livePreviewExtension';
-import { openLivePreviewLink } from '../lib/livePreview/widgets';
+import {
+  blurIfSelectionOffscreen,
+  compensateAnchorScroll,
+  endActiveCompositionIfNeeded,
+  measurePosRelTop,
+  openLivePreviewLink,
+  scheduleAsyncAnchorStabilize,
+} from '../lib/livePreview/widgets';
 import {
   formatShortcutForDisplay,
   isEditorShortcutAction,
@@ -68,7 +87,11 @@ const liveTabStateCache = new Map<string, CachedLiveTabState>();
 const MAX_CACHED_LIVE_TABS = 32;
 const MAX_PENDING_EMITTED = 24;
 const hostHooksCompartment = new Compartment();
+const historyCompartment = new Compartment();
 const externalSyncAnnotation = Annotation.define<boolean>();
+const liveDefaultKeymap = defaultKeymap.filter(
+  (b) => b.key !== 'Escape' && b.mac !== 'Escape' && b.win !== 'Escape' && b.linux !== 'Escape'
+);
 
 function saveLiveTabState(tabId: string, entry: CachedLiveTabState): void {
   liveTabStateCache.delete(tabId);
@@ -211,6 +234,7 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
   const deferredExternalValueRef = useRef<string | null>(null);
   const lastFindScrollKeyRef = useRef<string>('');
   const lastHandledScrollTokenRef = useRef<number>(0);
+  const lastScrollTopRef = useRef<number>(0);
 
   const shortcutsRef = useRef(resolvedShortcuts);
   shortcutsRef.current = resolvedShortcuts;
@@ -245,6 +269,20 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
       },
       onOpenRelativeLink: (resolvedPath: string, hash?: string) =>
         onOpenRelativeLinkRef.current?.(resolvedPath, hash),
+      onJumpToHeading: (rawHash: string) => {
+        const view = viewRef.current;
+        if (!view) return false;
+        const targetLine = findHeadingLineForHash(view.state.doc.toString(), rawHash);
+        if (targetLine === null) return false;
+        const lineNo = Math.max(1, Math.min(targetLine + 1, view.state.doc.lines));
+        const line = view.state.doc.line(lineNo);
+        view.dispatch({
+          selection: { anchor: line.from },
+          effects: EditorView.scrollIntoView(line.from, { y: 'start', yMargin: 48 }),
+        });
+        view.focus();
+        return true;
+      },
     }),
     []
   );
@@ -277,12 +315,17 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
     const view = viewRef.current;
     if (!view) return;
     const { from, to } = view.state.selection.main;
-    const selected = view.state.sliceDoc(from, to) || placeholder;
-    const insert = `${before}${selected}${after}`;
-    const selStart = from + before.length;
+    const edit = computeWrapSelectionEdit(
+      view.state.doc.toString(),
+      from,
+      to,
+      before,
+      after,
+      placeholder
+    );
     view.dispatch({
-      changes: { from, to, insert },
-      selection: { anchor: selStart, head: selStart + selected.length },
+      changes: { from: edit.from, to: edit.to, insert: edit.insert },
+      selection: { anchor: edit.selectionAnchor, head: edit.selectionHead },
       scrollIntoView: true,
     });
     view.focus();
@@ -334,6 +377,57 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
     view.focus();
   };
 
+  const resolveImageDropPos = (view: EditorView, clientX: number, clientY: number): number => {
+    const host = hostRef.current;
+    const docLen = view.state.doc.length;
+    let x = clientX;
+    if (host) {
+      const hostRect = host.getBoundingClientRect();
+      if (clientY > hostRect.bottom) {
+        return docLen;
+      }
+      x = Math.max(hostRect.left + 2, Math.min(clientX, hostRect.right - 2));
+    }
+    let pos =
+      view.posAtCoords({ x, y: clientY }) ??
+      view.posAtCoords({ x, y: clientY }, false) ??
+      view.state.selection.main.from;
+    pos = Math.max(0, Math.min(pos, docLen));
+    // Avoid splitting inside a collapsed multi-line block widget when dropping on it
+    const blocks = view.state.field(liveBlocksField).collapsedBlocks;
+    for (const block of blocks) {
+      if (pos > block.from && pos < block.to) {
+        pos = block.to;
+        break;
+      }
+    }
+    return pos;
+  };
+
+  const handleImageDrop = (
+    dataTransfer: DataTransfer | null | undefined,
+    clientX: number,
+    clientY: number,
+    view: EditorView
+  ): boolean => {
+    const saveFn = onSaveImagesRef.current;
+    if (!saveFn) return false;
+    const totalFiles = dataTransfer?.files?.length || 0;
+    if (totalFiles === 0) return false;
+    const imageFiles = extractImageFilesFromDataTransfer(dataTransfer);
+    if (imageFiles.length === 0 || imageFiles.length !== totalFiles) return false;
+    onClearDragOverlayRef.current?.();
+    const originTabId = activeTabIdRef.current;
+    const insertAt = resolveImageDropPos(view, clientX, clientY);
+    void saveFn(imageFiles.map((file) => ({ file })))
+      .then((saved) => {
+        if (!mountedRef.current || activeTabIdRef.current !== originTabId) return;
+        insertSavedImages(saved, insertAt, insertAt);
+      })
+      .catch(() => {});
+    return true;
+  };
+
   const applyExternalDocumentSync = (view: EditorView, normalized: string) => {
     const currentDoc = view.state.doc.toString();
     if (normalized === currentDoc) return;
@@ -341,14 +435,21 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
     const prevSel = view.state.selection.main;
     const clampedAnchor = Math.min(prevSel.anchor, normalized.length);
     const clampedHead = Math.min(prevSel.head, normalized.length);
-    view.dispatch({
+    // Reset CM6 undo history atomically on external sync so Ctrl+Z never splices pre-reload text back
+    const trReset = view.state.update({
       changes: change,
       selection: { anchor: clampedAnchor, head: clampedHead },
+      effects: historyCompartment.reconfigure([]),
       annotations: [
         externalSyncAnnotation.of(true),
         Transaction.addToHistory.of(false),
       ],
     });
+    const trReattach = trReset.state.update({
+      effects: historyCompartment.reconfigure(history()),
+      annotations: [externalSyncAnnotation.of(true)],
+    });
+    view.dispatch([trReset, trReattach]);
   };
 
   const buildHostExtensions = () => [
@@ -409,23 +510,45 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
         key: 'Mod-Shift-z',
         run: redo,
       },
+      {
+        // Yield Escape to any active UI layer (Settings, FindBar, Focus Mode, Lightbox, Palette)
+        // instead of letting CM6 simplifySelection consume the keypress.
+        key: 'Escape',
+        run: (view) => {
+          if (hasActiveEscapeLayer()) return false;
+          return simplifySelection(view);
+        },
+      },
       indentWithTab,
       ...historyKeymap,
-      ...defaultKeymap,
+      ...liveDefaultKeymap,
     ]),
+    Prec.high(
+      EditorView.domEventHandlers({
+        mousedown: (event, view) => {
+          if (event.button !== 0) return false;
+          const target = event.target as HTMLElement | null;
+          // Ctrl/Cmd+Click on inline link text always intercepts to prevent stray selection changes
+          if (event.ctrlKey || event.metaKey) {
+            const linkEl = target?.closest<HTMLElement>('.cm-lp-link[data-lp-href]');
+            if (linkEl) {
+              event.preventDefault();
+              event.stopPropagation();
+              blurIfSelectionOffscreen(view);
+              const href = linkEl.getAttribute('data-lp-href') || '';
+              openLivePreviewLink(href, dirPathRef.current, widgetCallbacks);
+              return true;
+            }
+          }
+          // End active IME composition cleanly before CM6 relocates pointer selection
+          if (view.composing || view.compositionStarted) {
+            endActiveCompositionIfNeeded(view);
+          }
+          return false;
+        },
+      })
+    ),
     EditorView.domEventHandlers({
-      mousedown: (event) => {
-        // Ctrl/Cmd+Click on inline link text opens external or relative link cleanly
-        if (!(event.ctrlKey || event.metaKey) || event.button !== 0) return false;
-        const target = event.target as HTMLElement | null;
-        const linkEl = target?.closest<HTMLElement>('.cm-lp-link[data-lp-href]');
-        if (!linkEl) return false;
-        const href = linkEl.getAttribute('data-lp-href') || '';
-        if (!openLivePreviewLink(href, dirPathRef.current, widgetCallbacks)) return false;
-        event.preventDefault();
-        event.stopPropagation();
-        return true;
-      },
       compositionend: (_event, view) => {
         const pendingExternal = deferredExternalValueRef.current;
         if (pendingExternal !== null) {
@@ -454,24 +577,11 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
         return true;
       },
       drop: (event, view) => {
-        const saveFn = onSaveImagesRef.current;
-        if (!saveFn) return false;
-        const totalFiles = event.dataTransfer?.files?.length || 0;
-        if (totalFiles === 0) return false;
-        const imageFiles = extractImageFilesFromDataTransfer(event.dataTransfer);
-        if (imageFiles.length === 0 || imageFiles.length !== totalFiles) return false;
+        if (!handleImageDrop(event.dataTransfer, event.clientX, event.clientY, view)) {
+          return false;
+        }
         event.preventDefault();
         event.stopPropagation();
-        onClearDragOverlayRef.current?.();
-        const originTabId = activeTabIdRef.current;
-        const dropPos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-        const insertAt = dropPos ?? view.state.selection.main.from;
-        void saveFn(imageFiles.map((file) => ({ file })))
-          .then((saved) => {
-            if (!mountedRef.current || activeTabIdRef.current !== originTabId) return;
-            insertSavedImages(saved, insertAt, insertAt);
-          })
-          .catch(() => {});
         return true;
       },
     }),
@@ -499,7 +609,7 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
   ];
 
   const createExtensions = () => [
-    history(),
+    historyCompartment.of(history()),
     markdown(),
     syntaxHighlighting(liveHighlightStyle),
     EditorView.lineWrapping,
@@ -512,7 +622,6 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
       callbacks: widgetCallbacks,
     }),
     hostHooksCompartment.of(buildHostExtensions()),
-    EditorState.allowMultipleSelections.of(true),
   ];
 
   useEffect(() => {
@@ -523,28 +632,45 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
   }, []);
 
   // Expose synchronous cursor line & visual viewport offset so switching Live Preview -> Read/Split
-  // keeps the exact edited position in view without forcing React re-renders on every cursor move.
+  // keeps the exact edited position in view. When the caret is scrolled off-screen, fall back to the
+  // topmost visible line in `.live-preview-scroll` so wheel scrolling never snaps back to line 0.
   useEffect(() => {
     if (!cursorSnapshotGetterRef) return;
     const getter = (): LiveCursorSnapshot | null => {
       const view = viewRef.current;
       if (!view) return null;
       const head = view.state.selection.main.head;
-      const lineObj = view.state.doc.lineAt(head);
-      const line = lineObj.number - 1;
-      let viewportOffsetY: number | null = null;
       const scroller = scrollerRef.current;
       if (scroller) {
+        const scrollerRect = scroller.getBoundingClientRect();
         const coords = view.coordsAtPos(head);
-        if (coords) {
-          const scrollerRect = scroller.getBoundingClientRect();
+        const isHeadVisible =
+          coords !== null &&
+          coords.bottom >= scrollerRect.top &&
+          coords.top <= scrollerRect.bottom - 12;
+        if (isHeadVisible && coords) {
+          const line = view.state.doc.lineAt(head).number - 1;
           const relY = coords.top - scrollerRect.top;
-          if (relY >= 0 && relY <= scrollerRect.height - 20) {
-            viewportOffsetY = Math.round(relY);
-          }
+          const viewportOffsetY =
+            relY >= 0 && relY <= scrollerRect.height - 20 ? Math.round(relY) : 0;
+          return { tabId: activeTabIdRef.current, line, viewportOffsetY };
+        }
+        // Caret is off-screen: anchor Read mode to the topmost visible line in the viewport
+        try {
+          const topDocHeight = Math.max(0, scrollerRect.top + 8 - view.documentTop);
+          const topBlock = view.lineBlockAtHeight(topDocHeight);
+          const topPos = Math.max(0, Math.min(topBlock.from, view.state.doc.length));
+          const topLine = view.state.doc.lineAt(topPos).number - 1;
+          const relTopY = Math.round(view.documentTop + topBlock.top - scrollerRect.top);
+          const viewportOffsetY =
+            relTopY >= 0 && relTopY <= scrollerRect.height - 20 ? relTopY : 16;
+          return { tabId: activeTabIdRef.current, line: topLine, viewportOffsetY };
+        } catch {
+          // Fall through to caret line fallback
         }
       }
-      return { tabId: activeTabIdRef.current, line, viewportOffsetY };
+      const line = view.state.doc.lineAt(head).number - 1;
+      return { tabId: activeTabIdRef.current, line, viewportOffsetY: null };
     };
     cursorSnapshotGetterRef.current = getter;
     return () => {
@@ -553,6 +679,15 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
       }
     };
   }, [cursorSnapshotGetterRef]);
+
+  // Snapshot live scrollTop before React 19 detaches DOM refs ahead of passive useEffect cleanup
+  useLayoutEffect(() => {
+    return () => {
+      if (scrollerRef.current) {
+        lastScrollTopRef.current = scrollerRef.current.scrollTop;
+      }
+    };
+  }, [tabId]);
 
   // Mount a fresh EditorView per tabId so CM6 InputState (mouseSelection, IME, scrollTarget)
   // never leaks across tabs, while preserving per-tab undo history & cursor via liveTabStateCache.
@@ -595,14 +730,19 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
     pendingEmittedRef.current = [];
     deferredExternalValueRef.current = null;
 
+    const initialScrollTop = cached && cached.markdown === normalized ? cached.scrollTop : 0;
+    lastScrollTopRef.current = initialScrollTop;
     if (scrollerRef.current) {
-      scrollerRef.current.scrollTop = cached && cached.markdown === normalized ? cached.scrollTop : 0;
+      scrollerRef.current.scrollTop = initialScrollTop;
     }
 
     return () => {
+      const finalScrollTop = scrollerRef.current
+        ? scrollerRef.current.scrollTop
+        : lastScrollTopRef.current;
       saveLiveTabState(tabId, {
         state: view.state,
-        scrollTop: scrollerRef.current?.scrollTop ?? 0,
+        scrollTop: finalScrollTop,
         markdown: view.state.doc.toString(),
       });
       view.destroy();
@@ -668,9 +808,13 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
     const scrollKey = findQuery.trim() ? `${tabId}\0${findQuery}\0${findIndex}` : '';
     if (scrollKey && scrollKey !== lastFindScrollKeyRef.current && findState.activeMatch) {
       lastFindScrollKeyRef.current = scrollKey;
-      view.dispatch({
-        effects: EditorView.scrollIntoView(findState.activeMatch.from, { y: 'center' }),
-      });
+      // Do not yank viewport while user is actively typing inside CM6 (e.g. deleting the last match)
+      const isEditorFocused = view.hasFocus || view.root.activeElement === view.contentDOM;
+      if (!isEditorFocused) {
+        view.dispatch({
+          effects: EditorView.scrollIntoView(findState.activeMatch.from, { y: 'center' }),
+        });
+      }
     } else if (!scrollKey) {
       lastFindScrollKeyRef.current = '';
     }
@@ -919,6 +1063,17 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
       <div
         ref={scrollerRef}
         className="live-preview-scroll"
+        onScroll={(e) => {
+          lastScrollTopRef.current = e.currentTarget.scrollTop;
+        }}
+        onDrop={(e) => {
+          if (e.defaultPrevented) return;
+          const view = viewRef.current;
+          if (!view) return;
+          if (!handleImageDrop(e.dataTransfer, e.clientX, e.clientY, view)) return;
+          e.preventDefault();
+          e.stopPropagation();
+        }}
         onMouseDown={(e) => {
           if (e.button !== 0) return;
           const scroller = scrollerRef.current;
@@ -931,16 +1086,30 @@ export const LivePreviewPane: React.FC<LivePreviewPaneProps> = ({
           if (e.clientX >= scrollerRect.left + scroller.clientWidth) return;
 
           e.preventDefault();
+          endActiveCompositionIfNeeded(view);
           const hostRect = host.getBoundingClientRect();
           if (e.clientY > hostRect.bottom) {
-            view.dispatch({ selection: { anchor: view.state.doc.length } });
+            const endPos = view.state.doc.length;
+            const beforeRelTop = measurePosRelTop(view, endPos, scroller);
+            view.dispatch({ selection: { anchor: endPos }, scrollIntoView: true });
+            if (beforeRelTop !== null) {
+              compensateAnchorScroll(view, endPos, beforeRelTop, scroller);
+              scheduleAsyncAnchorStabilize(view, endPos, beforeRelTop, scroller);
+            }
             view.focus();
             return;
           }
           const clampedX = Math.max(hostRect.left + 2, Math.min(e.clientX, hostRect.right - 2));
-          const pos = view.posAtCoords({ x: clampedX, y: e.clientY });
+          const pos =
+            view.posAtCoords({ x: clampedX, y: e.clientY }) ??
+            view.posAtCoords({ x: clampedX, y: e.clientY }, false);
           if (pos !== null) {
-            view.dispatch({ selection: { anchor: pos } });
+            const beforeRelTop = measurePosRelTop(view, pos, scroller);
+            view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
+            if (beforeRelTop !== null) {
+              compensateAnchorScroll(view, pos, beforeRelTop, scroller);
+              scheduleAsyncAnchorStabilize(view, pos, beforeRelTop, scroller);
+            }
           }
           view.focus();
         }}

@@ -2,14 +2,15 @@ import { useEffect, useRef } from 'react';
 import {
   ESCAPE_PRIORITY,
   createEscapeStack,
+  globalEscapeStack,
+  hasActiveEscapeLayer,
   type EscapeHandler,
   type EscapePriority,
 } from './escapeStackCore';
 
-export { ESCAPE_PRIORITY, createEscapeStack };
+export { ESCAPE_PRIORITY, createEscapeStack, hasActiveEscapeLayer };
 export type { EscapeHandler, EscapePriority, EscapeStackController } from './escapeStackCore';
 
-const globalEscapeStack = createEscapeStack();
 let windowListenerAttached = false;
 
 function onWindowKeyDown(e: KeyboardEvent) {

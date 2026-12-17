@@ -25,6 +25,7 @@ export interface EscapeStackController {
   register: (handler: EscapeHandler, priority?: number) => () => void;
   dispatch: (e: KeyboardEvent) => boolean;
   size: () => number;
+  hasActive: () => boolean;
 }
 
 export function createEscapeStack(): EscapeStackController {
@@ -71,5 +72,16 @@ export function createEscapeStack(): EscapeStackController {
       return true;
     },
     size: () => entries.length,
+    hasActive: () => entries.length > 0,
   };
+}
+
+export const globalEscapeStack: EscapeStackController = createEscapeStack();
+
+/**
+ * Returns true when at least one UI Escape layer (modal, popover, FindBar, lightbox, focus mode)
+ * is currently active on the global stack so editor keymaps can yield `Escape` to it.
+ */
+export function hasActiveEscapeLayer(): boolean {
+  return globalEscapeStack.hasActive();
 }

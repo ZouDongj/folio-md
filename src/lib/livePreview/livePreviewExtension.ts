@@ -1,4 +1,5 @@
 import {
+  EditorSelection,
   Prec,
   Range,
   StateEffect,
@@ -18,6 +19,7 @@ import {
   collectTextMatches,
   scanLivePreviewDocument,
   selectionOverlapsRange,
+  type LinkReferenceDef,
   type LiveFindMatch,
   type LivePreviewBlock,
 } from './blockScanner';
@@ -30,6 +32,8 @@ import {
   InlineMathWidget,
   TaskCheckboxWidget,
   createBlockWidget,
+  measurePosRelTop,
+  scheduleAsyncAnchorStabilize,
   type LivePreviewWidgetCallbacks,
 } from './widgets';
 import type { Language, ThemeId } from '../../types';
@@ -115,6 +119,9 @@ interface LiveBlocksState {
   blocks: LivePreviewBlock[];
   collapsedBlocks: LivePreviewBlock[];
   unclosedFenceFrom: number | null;
+  indentedCodeLines: Set<number>;
+  linkDefs: Map<string, LinkReferenceDef>;
+  linkDefLines: Set<number>;
   decos: DecorationSet;
 }
 
@@ -184,7 +191,14 @@ export const liveBlocksField = StateField.define<LiveBlocksState>({
     const config = state.field(livePreviewConfigField);
     const findState = state.field(liveFindField);
     const built = buildBlockDecorations(state, scan.blocks, config, findState.activeMatch);
-    return { blocks: scan.blocks, unclosedFenceFrom: scan.unclosedFenceFrom, ...built };
+    return {
+      blocks: scan.blocks,
+      unclosedFenceFrom: scan.unclosedFenceFrom,
+      indentedCodeLines: scan.indentedCodeLines,
+      linkDefs: scan.linkDefs,
+      linkDefLines: scan.linkDefLines,
+      ...built,
+    };
   },
   update(prev, tr) {
     const prevCfg = tr.startState.field(livePreviewConfigField);
@@ -202,10 +216,23 @@ export const liveBlocksField = StateField.define<LiveBlocksState>({
     }
     const scan = tr.docChanged
       ? scanLivePreviewDocument(tr.state.doc.toString())
-      : { blocks: prev.blocks, unclosedFenceFrom: prev.unclosedFenceFrom };
+      : {
+          blocks: prev.blocks,
+          unclosedFenceFrom: prev.unclosedFenceFrom,
+          indentedCodeLines: prev.indentedCodeLines,
+          linkDefs: prev.linkDefs,
+          linkDefLines: prev.linkDefLines,
+        };
     const findState = tr.state.field(liveFindField);
     const built = buildBlockDecorations(tr.state, scan.blocks, nextCfg, findState.activeMatch);
-    return { blocks: scan.blocks, unclosedFenceFrom: scan.unclosedFenceFrom, ...built };
+    return {
+      blocks: scan.blocks,
+      unclosedFenceFrom: scan.unclosedFenceFrom,
+      indentedCodeLines: scan.indentedCodeLines,
+      linkDefs: scan.linkDefs,
+      linkDefLines: scan.linkDefLines,
+      ...built,
+    };
   },
   provide: (field) => EditorView.decorations.from(field, (s) => s.decos),
 });
@@ -230,6 +257,125 @@ function findBlockContainingOffset(
 function isOffsetInsideAnyBlock(blocks: readonly LivePreviewBlock[], offset: number): boolean {
   return findBlockContainingOffset(blocks, offset) !== null;
 }
+
+function didCollapsedBlocksChangeAbove(
+  prevCollapsed: readonly LivePreviewBlock[],
+  nextCollapsed: readonly LivePreviewBlock[],
+  pos: number
+): boolean {
+  let i = 0;
+  let j = 0;
+  while (i < prevCollapsed.length && prevCollapsed[i].from <= pos) {
+    if (j >= nextCollapsed.length || nextCollapsed[j].from > pos) return true;
+    if (
+      prevCollapsed[i].from !== nextCollapsed[j].from ||
+      prevCollapsed[i].to !== nextCollapsed[j].to
+    ) {
+      return true;
+    }
+    i += 1;
+    j += 1;
+  }
+  return j < nextCollapsed.length && nextCollapsed[j].from <= pos;
+}
+
+/**
+ * Pointer selection controller that:
+ * 1. Measures the clicked anchor's screen Y before CM6 dispatches the pointer selection
+ *    and immediately compensates `.live-preview-scroll` `scrollTop` if blocks above refold/unfold.
+ * 2. Suppresses accidental `< 4px` mouse jitter so a 2px hand tremor right after a click-induced
+ *    layout shift never drags the selection backward across lines.
+ * 3. Always emits a single selection range so stray Ctrl-clicks never create invisible cursors.
+ */
+const liveMouseSelectionStyle = EditorView.mouseSelectionStyle.of((view, startEvent) => {
+  if (startEvent.button !== 0 || startEvent.detail > 1) return null;
+  const target = startEvent.target as HTMLElement | null;
+  if (
+    target?.closest(
+      '.cm-lp-block-widget, .cm-lp-inline-img-wrap, .cm-lp-inline-math, .cm-lp-task-box-wrap'
+    )
+  ) {
+    return null;
+  }
+
+  const start = view.posAndSideAtCoords({ x: startEvent.clientX, y: startEvent.clientY }, false);
+  let startSel = view.state.selection;
+  const startX = startEvent.clientX;
+  const startY = startEvent.clientY;
+  const scroller = view.dom.closest<HTMLElement>('.live-preview-scroll');
+  const beforeScrollerHeight = scroller ? scroller.getBoundingClientRect().height : 0;
+  const beforeRelTop = scroller ? measurePosRelTop(view, start.pos, scroller) : null;
+
+  let initialSelection: EditorSelection | null = null;
+  let dragStarted = false;
+  let compensatedOnce = false;
+
+  return {
+    get(curEvent, extend) {
+      if (!initialSelection) {
+        initialSelection = extend
+          ? EditorSelection.single(startSel.main.anchor, start.pos)
+          : EditorSelection.create([EditorSelection.cursor(start.pos, start.assoc)]);
+      }
+      if (curEvent === startEvent) {
+        return initialSelection;
+      }
+      if (!dragStarted) {
+        const dist = Math.hypot(curEvent.clientX - startX, curEvent.clientY - startY);
+        if (dist < 4) {
+          return initialSelection;
+        }
+        dragStarted = true;
+      }
+      const cur = view.posAndSideAtCoords({ x: curEvent.clientX, y: curEvent.clientY }, false);
+      const anchor = extend ? startSel.main.anchor : start.pos;
+      return EditorSelection.single(anchor, cur.pos);
+    },
+    update(update) {
+      if (update.docChanged) {
+        start.pos = update.changes.mapPos(start.pos);
+        startSel = startSel.map(update.changes);
+        if (initialSelection) {
+          initialSelection = initialSelection.map(update.changes);
+        }
+      }
+      if (!compensatedOnce && update.selectionSet && scroller && beforeRelTop !== null) {
+        const prevCollapsed = update.startState.field(liveBlocksField).collapsedBlocks;
+        const nextCollapsed = update.state.field(liveBlocksField).collapsedBlocks;
+        if (didCollapsedBlocksChangeAbove(prevCollapsed, nextCollapsed, start.pos)) {
+          compensatedOnce = true;
+          const anchorPos = start.pos;
+          const targetRelTop = beforeRelTop;
+          if (targetRelTop >= 0 && targetRelTop <= beforeScrollerHeight) {
+            // Use CM6's requestMeasure read/write cycle (reading layout inside update() is disallowed)
+            view.requestMeasure({
+              read(v) {
+                return measurePosRelTop(v, anchorPos, scroller);
+              },
+              write(afterRelTop, v) {
+                if (afterRelTop !== null) {
+                  const deltaY = afterRelTop - targetRelTop;
+                  if (Math.abs(deltaY) >= 2) {
+                    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+                    const nextScrollTop = Math.max(
+                      0,
+                      Math.min(maxScroll, scroller.scrollTop + deltaY)
+                    );
+                    if (Math.abs(nextScrollTop - scroller.scrollTop) >= 1) {
+                      scroller.scrollTop = nextScrollTop;
+                    }
+                  }
+                }
+                // Always schedule next-frame stabilization so async-decoding upper images still stay pinned
+                scheduleAsyncAnchorStabilize(v, anchorPos, targetRelTop, scroller);
+              },
+            });
+          }
+        }
+      }
+    },
+  };
+});
 
 /**
  * Allows ArrowDown / ArrowUp to step cleanly into adjacent collapsed block widgets
@@ -286,6 +432,7 @@ const boldItalicMark = Decoration.mark({ class: 'cm-lp-bold cm-lp-italic' });
 const strikeMark = Decoration.mark({ class: 'cm-lp-strike' });
 const codeMark = Decoration.mark({ class: 'cm-lp-inline-code' });
 const orderedMark = Decoration.mark({ class: 'cm-lp-ordered-marker' });
+const indentedCodeLineDeco = Decoration.line({ class: 'cm-lp-indented-code-line' });
 
 function buildInlineDecorations(view: EditorView): DecorationSet {
   const { state } = view;
@@ -315,28 +462,63 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
         continue;
       }
 
+      const lineIndex = line.number - 1;
+      if (blocksState.indentedCodeLines.has(lineIndex)) {
+        decos.push(indentedCodeLineDeco.range(line.from));
+        pos = line.to + 1;
+        continue;
+      }
+
       const isActiveLine =
         selectionOverlapsRange(selRanges, line.from, line.to) ||
         (findState.activeMatch !== null &&
           findState.activeMatch.from <= line.to &&
           findState.activeMatch.to >= line.from);
 
-      const scan = scanInlineLine(line.text, line.from);
+      const isLinkDefLine = blocksState.linkDefLines.has(lineIndex);
+      if (isLinkDefLine) {
+        if (line.to > line.from) {
+          decos.push(syntaxMark.range(line.from, line.to));
+        }
+        pos = line.to + 1;
+        continue;
+      }
 
-      // 1. Line-level classes & prefix markers
-      if (scan.lineKind === 'heading' && scan.headingLevel) {
+      const scan = scanInlineLine(line.text, line.from, blocksState.linkDefs, {
+        isIndentedCode: false,
+        isLinkDefLine: false,
+      });
+
+      // 1a. Blockquote prefix (including nested `> >` blockquotes)
+      if (scan.blockquote) {
+        const depth = Math.min(4, Math.max(1, scan.blockquote.depth));
+        const cls =
+          depth > 1 ? `cm-lp-blockquote-line cm-lp-blockquote-d${depth}` : 'cm-lp-blockquote-line';
+        decos.push(Decoration.line({ class: cls }).range(line.from));
+        decos.push(
+          (isActiveLine ? syntaxMark : hiddenMark).range(
+            scan.blockquote.markerFrom,
+            scan.blockquote.markerTo
+          )
+        );
+      }
+
+      // 1b. Line-level structure (top-level or nested inside a blockquote)
+      if (
+        scan.headingLevel &&
+        scan.headingMarkerFrom !== undefined &&
+        scan.headingMarkerTo !== undefined
+      ) {
         decos.push(
           Decoration.line({ class: `cm-lp-heading cm-lp-h${scan.headingLevel}` }).range(line.from)
         );
-        if (scan.headingMarkerFrom !== undefined && scan.headingMarkerTo !== undefined) {
-          decos.push(
-            (isActiveLine ? syntaxMark : hiddenMark).range(
-              scan.headingMarkerFrom,
-              scan.headingMarkerTo
-            )
-          );
-        }
-      } else if (scan.lineKind === 'task' && scan.task) {
+        decos.push(
+          (isActiveLine ? syntaxMark : hiddenMark).range(
+            scan.headingMarkerFrom,
+            scan.headingMarkerTo
+          )
+        );
+      } else if (scan.task) {
         if (scan.task.checked) {
           decos.push(Decoration.line({ class: 'cm-lp-task-line is-checked' }).range(line.from));
         } else {
@@ -351,7 +533,7 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
             }).range(scan.task.markerFrom, scan.task.markerTo)
           );
         }
-      } else if (scan.lineKind === 'bullet' && scan.bullet) {
+      } else if (scan.bullet) {
         decos.push(Decoration.line({ class: 'cm-lp-list-line' }).range(line.from));
         if (isActiveLine) {
           decos.push(syntaxMark.range(scan.bullet.markerFrom, scan.bullet.markerTo));
@@ -362,21 +544,15 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
             }).range(scan.bullet.markerFrom, scan.bullet.markerTo)
           );
         }
-      } else if (scan.lineKind === 'ordered' && scan.ordered) {
+      } else if (scan.ordered) {
         decos.push(Decoration.line({ class: 'cm-lp-list-line' }).range(line.from));
         decos.push(orderedMark.range(scan.ordered.markerFrom, scan.ordered.markerTo));
-      } else if (scan.lineKind === 'blockquote' && scan.blockquote) {
-        decos.push(Decoration.line({ class: 'cm-lp-blockquote-line' }).range(line.from));
-        decos.push(
-          (isActiveLine ? syntaxMark : hiddenMark).range(
-            scan.blockquote.markerFrom,
-            scan.blockquote.markerTo
-          )
-        );
       }
 
-      // 2. Inline spans
-      for (const tok of scan.tokens) {
+      // 2. Inline spans (supports recursive nesting such as `[![Badge](img)](url)`, `**bold `code`**`, `[**bold**](url)`)
+      for (let tIdx = 0; tIdx < scan.tokens.length; tIdx++) {
+        const tok = scan.tokens[tIdx];
+
         if (tok.kind === 'math') {
           if (isActiveLine) {
             decos.push(syntaxMark.range(tok.from, tok.contentFrom));
@@ -404,7 +580,8 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
                   tok.title,
                   config.dirPath,
                   config.language,
-                  config.callbacks
+                  config.callbacks,
+                  tok.linkHref
                 ),
               }).range(tok.from, tok.to)
             );
@@ -417,13 +594,27 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
             class: 'cm-lp-link',
             attributes: tok.url ? { 'data-lp-href': tok.url } : undefined,
           });
+          // If the entire link label is a single image widget (e.g. `[![Badge](img)](url)`),
+          // skip emitting a redundant mark over the replaced widget on inactive lines.
+          const nextTok = scan.tokens[tIdx + 1];
+          const isSoleLinkedImage =
+            !isActiveLine &&
+            Boolean(
+              nextTok &&
+                nextTok.kind === 'image' &&
+                nextTok.from === tok.contentFrom &&
+                nextTok.to === tok.contentTo
+            );
+
           if (isActiveLine) {
             decos.push(syntaxMark.range(tok.from, tok.contentFrom));
             decos.push(linkMark.range(tok.contentFrom, tok.contentTo));
             decos.push(syntaxMark.range(tok.contentTo, tok.to));
           } else {
             decos.push(hiddenMark.range(tok.from, tok.contentFrom));
-            decos.push(linkMark.range(tok.contentFrom, tok.contentTo));
+            if (!isSoleLinkedImage) {
+              decos.push(linkMark.range(tok.contentFrom, tok.contentTo));
+            }
             decos.push(hiddenMark.range(tok.contentTo, tok.to));
           }
           continue;
@@ -497,5 +688,12 @@ export function createLivePreviewExtension(initialConfig?: Partial<LivePreviewCo
         callbacks: initialConfig.callbacks ?? {},
       }))
     : livePreviewConfigField;
-  return [configExt, liveFindField, liveBlocksField, blockNavigationKeymap, inlineDecorationsPlugin];
+  return [
+    configExt,
+    liveFindField,
+    liveBlocksField,
+    liveMouseSelectionStyle,
+    blockNavigationKeymap,
+    inlineDecorationsPlugin,
+  ];
 }
