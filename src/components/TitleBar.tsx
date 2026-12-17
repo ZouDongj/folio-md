@@ -167,7 +167,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const sidebarHidden = !settings.showLeftSidebar || settings.focusMode;
 
   return (
-    <header className={`topbar ${isScrolled && showSingleDocTitle ? 'scrolled' : ''}`}>
+    <header
+      className={`topbar ${isScrolled && showSingleDocTitle ? 'scrolled' : ''} ${
+        openMenu !== null ? 'menu-open' : ''
+      }`}
+    >
       <div className="topbar-left">
         {sidebarHidden && (
           <button
@@ -232,16 +236,16 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       <div className="topbar-right">
         <div className="topbar-right-actions no-drag" ref={menuRef}>
           {isDirty && (
-          <button
-            type="button"
-            className="icon-btn primary"
-            onClick={onSave}
-            title={`${msg.common.save} (${saveShortcut})`}
-          >
-            <Save size={13.5} strokeWidth={1.8} />
-            <span>{msg.common.save}</span>
-          </button>
-        )}
+            <button
+              type="button"
+              className="icon-btn primary topbar-save-btn"
+              onClick={onSave}
+              title={`${msg.common.save} (${saveShortcut})`}
+            >
+              <Save size={13.5} strokeWidth={1.8} />
+              <span className="topbar-save-label">{msg.common.save}</span>
+            </button>
+          )}
 
         <button
           type="button"

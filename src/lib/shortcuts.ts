@@ -522,6 +522,19 @@ export function isEditableTargetElement(target: EventTarget | null): boolean {
   );
 }
 
+export function isPaletteInputElement(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as {
+    classList?: { contains?: (cls: string) => boolean };
+    closest?: (selector: string) => unknown;
+  };
+  return Boolean(el.classList?.contains?.('palette-input') || el.closest?.('.palette-input'));
+}
+
+export interface MatchShortcutOptions {
+  allowModKInEditable?: boolean;
+}
+
 function matchesScope(def: ShortcutActionDef, scope: ShortcutMatchScope): boolean {
   if (scope === 'all') return true;
   if (scope === 'editor') return def.category === 'editor';
@@ -538,7 +551,8 @@ export function matchShortcutEvent(
   bindings: ResolvedShortcutBindings,
   isMac: boolean,
   inEditable: boolean,
-  scope: ShortcutMatchScope = 'all'
+  scope: ShortcutMatchScope = 'all',
+  options?: MatchShortcutOptions
 ): ShortcutActionId | null {
   const captured = acceleratorFromEvent(e, isMac);
   if (!captured.ok) return null;
@@ -550,7 +564,12 @@ export function matchShortcutEvent(
     if (!matchesScope(def, scope)) {
       return null;
     }
-    if (def.avoidEditableOnModK && bound === 'Mod+K' && inEditable) {
+    if (
+      def.avoidEditableOnModK &&
+      bound === 'Mod+K' &&
+      inEditable &&
+      !options?.allowModKInEditable
+    ) {
       return null;
     }
     return def.id;

@@ -287,7 +287,12 @@ export const App: React.FC = () => {
     line: number;
     token: number;
   } | null>(null);
-  const [previewScrollRequest, setPreviewScrollRequest] = useState<{ id: string; token: number; instant?: boolean } | null>(null);
+  const [previewScrollRequest, setPreviewScrollRequest] = useState<{
+    tabId: string;
+    id: string;
+    token: number;
+    instant?: boolean;
+  } | null>(null);
   const [sourceJumpRequest, setSourceJumpRequest] = useState<{
     tabId?: string;
     line: number;
@@ -296,6 +301,7 @@ export const App: React.FC = () => {
     token: number;
   } | null>(null);
   const [restoreScrollRequest, setRestoreScrollRequest] = useState<{
+    tabId: string;
     scrollTop: number;
     scrollRatio: number;
     token: number;
@@ -376,6 +382,7 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const stageBodyRef = useRef<HTMLDivElement>(null);
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const previewArticleRef = useRef<HTMLElement>(null);
   const dragCounterRef = useRef(0);
@@ -701,7 +708,14 @@ export const App: React.FC = () => {
         (res.mtimeMs !== undefined && res.mtimeMs !== current.mtimeMs) ||
         (res.lineEnding !== undefined && res.lineEnding !== current.lineEnding) ||
         (res.hasBom !== undefined && res.hasBom !== current.hasBom);
-      if (res.content === current.savedContent && !resEncodingChanged && !resMetaChanged) return;
+      if (
+        res.content === current.savedContent &&
+        !resEncodingChanged &&
+        !resMetaChanged &&
+        current.externalConflict == null
+      ) {
+        return;
+      }
       flushActiveRichEditor();
       setTabs((prev) =>
         prev.map((tab) => {
@@ -726,22 +740,35 @@ export const App: React.FC = () => {
               externalConflict: null,
               externalConflictMtimeMs: null,
               externalConflictEncoding: null,
+              externalConflictLineEnding: null,
+              externalConflictHasBom: null,
+            };
+          }
+
+          if (!contentChanged) {
+            return {
+              ...tab,
+              mtimeMs: res.mtimeMs ?? tab.mtimeMs,
+              sourceEncoding: nextEncoding,
+              lineEnding: nextLineEnding,
+              hasBom: nextHasBom,
+              encodingBannerDismissed:
+                encodingChanged && nextEncoding !== 'utf-8' ? false : tab.encodingBannerDismissed,
+              externalConflict: null,
+              externalConflictMtimeMs: null,
+              externalConflictEncoding: null,
+              externalConflictLineEnding: null,
+              externalConflictHasBom: null,
             };
           }
 
           return {
             ...tab,
-            sourceEncoding:
-              !contentChanged && encodingChanged ? nextEncoding : tab.sourceEncoding,
-            encodingBannerDismissed:
-              !contentChanged && encodingChanged && nextEncoding !== 'utf-8'
-                ? false
-                : tab.encodingBannerDismissed,
-            externalConflict: contentChanged ? res.content! : tab.externalConflict,
-            externalConflictMtimeMs: contentChanged
-              ? (res.mtimeMs ?? tab.externalConflictMtimeMs)
-              : tab.externalConflictMtimeMs,
-            externalConflictEncoding: contentChanged ? (nextEncoding ?? null) : tab.externalConflictEncoding,
+            externalConflict: res.content!,
+            externalConflictMtimeMs: res.mtimeMs ?? tab.externalConflictMtimeMs ?? null,
+            externalConflictEncoding: nextEncoding ?? null,
+            externalConflictLineEnding: nextLineEnding ?? null,
+            externalConflictHasBom: nextHasBom ?? null,
           };
         })
       );
@@ -1014,6 +1041,7 @@ export const App: React.FC = () => {
               : undefined;
             if (savedPos && (savedPos.scrollTop > 0 || savedPos.scrollRatio > 0)) {
               setRestoreScrollRequest({
+                tabId: targetTab.id,
                 scrollTop: savedPos.scrollTop,
                 scrollRatio: savedPos.scrollRatio,
                 token: Date.now() + Math.random(),
@@ -1080,6 +1108,7 @@ export const App: React.FC = () => {
             const nextLineEnding = lineEnding ?? tab.lineEnding;
             const nextHasBom = hasBom ?? tab.hasBom;
             const encodingChanged = Boolean(encoding && encoding !== tab.sourceEncoding);
+            const contentChanged = content !== tab.savedContent;
             if (
               tab.content === content &&
               tab.savedContent === content &&
@@ -1105,6 +1134,23 @@ export const App: React.FC = () => {
                 externalConflict: null,
                 externalConflictMtimeMs: null,
                 externalConflictEncoding: null,
+                externalConflictLineEnding: null,
+                externalConflictHasBom: null,
+              };
+            }
+            if (!contentChanged) {
+              return {
+                ...tab,
+                mtimeMs,
+                sourceEncoding: nextEncoding,
+                lineEnding: nextLineEnding,
+                hasBom: nextHasBom,
+                encodingBannerDismissed: encodingChanged && nextEncoding !== 'utf-8' ? false : tab.encodingBannerDismissed,
+                externalConflict: null,
+                externalConflictMtimeMs: null,
+                externalConflictEncoding: null,
+                externalConflictLineEnding: null,
+                externalConflictHasBom: null,
               };
             }
             return {
@@ -1112,6 +1158,8 @@ export const App: React.FC = () => {
               externalConflict: content,
               externalConflictMtimeMs: mtimeMs,
               externalConflictEncoding: nextEncoding ?? null,
+              externalConflictLineEnding: nextLineEnding ?? null,
+              externalConflictHasBom: nextHasBom ?? null,
             };
           })
         );
@@ -1229,6 +1277,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (suppressNextScrollRestoreRef.current) {
       suppressNextScrollRestoreRef.current = false;
+      setRestoreScrollRequest(null);
       return;
     }
     const current = tabsRef.current.find((t) => t.id === activeTab.id);
@@ -1237,13 +1286,17 @@ export const App: React.FC = () => {
       : undefined;
     if (saved && (saved.scrollTop > 0 || saved.scrollRatio > 0)) {
       setRestoreScrollRequest({
+        tabId: activeTab.id,
         scrollTop: saved.scrollTop,
         scrollRatio: saved.scrollRatio,
         token: Date.now() + Math.random(),
       });
-    } else if (previewScrollRef.current) {
-      previewScrollRef.current.scrollTo({ top: 0, behavior: 'instant' });
-      setIsScrolled(false);
+    } else {
+      setRestoreScrollRequest(null);
+      if (previewScrollRef.current) {
+        previewScrollRef.current.scrollTo({ top: 0, behavior: 'instant' });
+        setIsScrolled(false);
+      }
     }
   }, [activeTab.id]);
 
@@ -1440,6 +1493,8 @@ export const App: React.FC = () => {
               externalConflict: null,
               externalConflictMtimeMs: null,
               externalConflictEncoding: null,
+              externalConflictLineEnding: null,
+              externalConflictHasBom: null,
             }),
           } : t);
         }
@@ -1462,6 +1517,8 @@ export const App: React.FC = () => {
                   externalConflict: null,
                   externalConflictMtimeMs: null,
                   externalConflictEncoding: null,
+                  externalConflictLineEnding: null,
+                  externalConflictHasBom: null,
                 }
               : t
           );
@@ -1589,6 +1646,9 @@ export const App: React.FC = () => {
                     externalConflict: res.diskContent ?? t.externalConflict,
                     externalConflictMtimeMs: res.diskMtimeMs ?? t.externalConflictMtimeMs,
                     externalConflictEncoding: res.diskEncoding ?? t.externalConflictEncoding,
+                    externalConflictLineEnding: res.diskLineEnding ?? t.externalConflictLineEnding,
+                    externalConflictHasBom:
+                      res.diskHasBom !== undefined ? res.diskHasBom : t.externalConflictHasBom,
                   }
                 : t
             )
@@ -1622,6 +1682,8 @@ export const App: React.FC = () => {
                 externalConflict: null,
                 externalConflictMtimeMs: null,
                 externalConflictEncoding: null,
+                externalConflictLineEnding: null,
+                externalConflictHasBom: null,
               }
             : t
         )
@@ -2068,6 +2130,10 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const handleConsumePreviewScroll = useCallback((token: number) => {
+    setPreviewScrollRequest((curr) => (curr && curr.token === token ? null : curr));
+  }, []);
+
   const handleConsumeRestoreScroll = useCallback((token: number) => {
     setRestoreScrollRequest((curr) => (curr && curr.token === token ? null : curr));
   }, []);
@@ -2075,6 +2141,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     setEditorScrollRequest((curr) => (curr && curr.tabId && curr.tabId !== activeTab.id ? null : curr));
     setSourceJumpRequest((curr) => (curr && curr.tabId && curr.tabId !== activeTab.id ? null : curr));
+    setPreviewScrollRequest((curr) => (curr && curr.tabId !== activeTab.id ? null : curr));
+    setRestoreScrollRequest((curr) => (curr && curr.tabId !== activeTab.id ? null : curr));
   }, [activeTab.id]);
 
   const handleJumpToHeading = useCallback(
@@ -2093,15 +2161,15 @@ export const App: React.FC = () => {
           if (typeof targetLine === 'number') {
             setEditorScrollRequest({ tabId: activeTab.id, line: targetLine, token });
           }
-          setPreviewScrollRequest({ id, token, instant: true });
+          setPreviewScrollRequest({ tabId: activeTab.id, id, token, instant: true });
         }
       } else if (settings.viewMode === 'split') {
         if (typeof targetLine === 'number') {
           setEditorScrollRequest({ tabId: activeTab.id, line: targetLine, token });
         }
-        setPreviewScrollRequest({ id, token, instant: false });
+        setPreviewScrollRequest({ tabId: activeTab.id, id, token, instant: false });
       } else {
-        setPreviewScrollRequest({ id, token, instant: false });
+        setPreviewScrollRequest({ tabId: activeTab.id, id, token, instant: false });
       }
       setActiveHeadingId(id);
     },
@@ -2188,6 +2256,74 @@ export const App: React.FC = () => {
     setFindFocusToken((n) => n + 1);
   }, []);
 
+  const closeFind = useCallback(() => {
+    setFindOpen(false);
+    setFindQuery('');
+    setFindMatchCount(0);
+    setFindIndex(0);
+  }, []);
+
+  const toggleFind = useCallback(() => {
+    if (findOpen) {
+      closeFind();
+    } else {
+      openOrFocusFind();
+    }
+  }, [findOpen, closeFind, openOrFocusFind]);
+
+  // Keep floating FindBar positioned cleanly below .editor-toolbar at every width in edit mode (even when wrapped)
+  useEffect(() => {
+    const stageBody = stageBodyRef.current;
+    if (!stageBody) return;
+    if (!findOpen || settings.viewMode !== 'edit') {
+      stageBody.style.removeProperty('--editor-toolbar-offset');
+      return;
+    }
+
+    let resizeObserver: ResizeObserver | null = null;
+    let observedToolbar: HTMLElement | null = null;
+
+    const syncOffset = () => {
+      const toolbar = stageBody.querySelector<HTMLElement>('.editor-toolbar');
+      if (toolbar !== observedToolbar) {
+        if (observedToolbar && resizeObserver) {
+          resizeObserver.unobserve(observedToolbar);
+        }
+        observedToolbar = toolbar;
+        if (observedToolbar && resizeObserver) {
+          resizeObserver.observe(observedToolbar);
+        }
+      }
+      if (toolbar) {
+        const stageRect = stageBody.getBoundingClientRect();
+        const toolbarRect = toolbar.getBoundingClientRect();
+        const offset = Math.max(40, Math.ceil(toolbarRect.bottom - stageRect.top));
+        stageBody.style.setProperty('--editor-toolbar-offset', `${offset}px`);
+      } else {
+        stageBody.style.removeProperty('--editor-toolbar-offset');
+      }
+    };
+
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(syncOffset);
+      resizeObserver.observe(stageBody);
+    }
+    const mutationObserver =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            if (observedToolbar?.isConnected) return;
+            syncOffset();
+          })
+        : null;
+    mutationObserver?.observe(stageBody, { childList: true, subtree: true });
+    syncOffset();
+
+    return () => {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, [findOpen, settings.viewMode, settings.editorMode, activeTab.id]);
+
   const toggleReadLiveMode = useCallback(() => {
     const isVisualOrLive =
       settings.viewMode === 'edit' &&
@@ -2226,14 +2362,34 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || isShortcutCaptureActive()) return;
+      const inEditable = isEditableTargetElement(e.target);
+      const allowModKInEditable = paletteOpen;
       const actionId = matchShortcutEvent(
         e,
         resolvedShortcuts,
         isMac,
-        isEditableTargetElement(e.target),
-        'global'
+        inEditable,
+        'global',
+        allowModKInEditable ? { allowModKInEditable: true } : undefined
       );
       if (!actionId) return;
+
+      // Isolate modal dialogs from background global shortcuts.
+      // CommandPalette (z-index 280) sits above MediaLightbox (z-index 220), so nav.commandPalette
+      // remains allowed to toggle CommandPalette while all background shortcuts are blocked.
+      if (paletteOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (actionId === 'nav.commandPalette') {
+          setPaletteOpen(false);
+        }
+        return;
+      }
+      if (lightboxItem !== null && actionId !== 'nav.commandPalette') {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
 
       e.preventDefault();
       e.stopPropagation();
@@ -2295,6 +2451,8 @@ export const App: React.FC = () => {
   }, [
     activeTab.id,
     isMac,
+    lightboxItem,
+    paletteOpen,
     resolvedShortcuts,
     settings.showLeftSidebar,
     settings.focusMode,
@@ -2478,7 +2636,7 @@ export const App: React.FC = () => {
           onExportPdf={handleExportPdf}
           onExportHtml={handleExportHtml}
           onExportPng={handleExportPng}
-          onToggleFind={() => setFindOpen((v) => !v)}
+          onToggleFind={toggleFind}
           onToggleFocus={toggleFocusMode}
         />
 
@@ -2491,7 +2649,7 @@ export const App: React.FC = () => {
               return (
                 <div
                   key={tab.id}
-                  className={`doc-tab ${isActive ? 'active' : ''}`}
+                  className={`doc-tab no-drag ${isActive ? 'active' : ''}`}
                   onClick={() => setActiveTabId(tab.id)}
                   title={tab.filePath || tab.title}
                 >
@@ -2512,7 +2670,7 @@ export const App: React.FC = () => {
             })}
             <button
               type="button"
-              className="tab-add-btn"
+              className="tab-add-btn no-drag"
               onClick={handleNewBlankTab}
               title={`${msg.shortcuts.actions['file.newTab']} (${formatShortcutForDisplay(resolvedShortcuts['file.newTab'], isMac)})`}
             >
@@ -2533,6 +2691,8 @@ export const App: React.FC = () => {
                   const latest = activeTab.externalConflict!;
                   const latestMtime = activeTab.externalConflictMtimeMs ?? activeTab.mtimeMs;
                   const latestEncoding = activeTab.externalConflictEncoding ?? activeTab.sourceEncoding;
+                  const latestLineEnding = activeTab.externalConflictLineEnding ?? activeTab.lineEnding;
+                  const latestHasBom = activeTab.externalConflictHasBom ?? activeTab.hasBom;
                   setTabs((prev) =>
                     prev.map((t) =>
                       t.id === activeTab.id
@@ -2542,11 +2702,15 @@ export const App: React.FC = () => {
                             savedContent: latest,
                             mtimeMs: latestMtime,
                             sourceEncoding: latestEncoding,
+                            lineEnding: latestLineEnding,
+                            hasBom: latestHasBom,
                             encodingBannerDismissed:
                               latestEncoding && latestEncoding !== 'utf-8' ? false : t.encodingBannerDismissed,
                             externalConflict: null,
                             externalConflictMtimeMs: null,
                             externalConflictEncoding: null,
+                            externalConflictLineEnding: null,
+                            externalConflictHasBom: null,
                           }
                         : t
                     )
@@ -2561,9 +2725,30 @@ export const App: React.FC = () => {
                 className="icon-btn"
                 onClick={() => {
                   setTabs((prev) =>
-                    prev.map((t) =>
-                      t.id === activeTab.id ? { ...t, externalConflict: null } : t
-                    )
+                    prev.map((t) => {
+                      if (t.id !== activeTab.id) return t;
+                      const ackContent = t.externalConflict ?? t.savedContent;
+                      const ackMtime = t.externalConflictMtimeMs ?? t.mtimeMs;
+                      const ackEncoding = t.externalConflictEncoding ?? t.sourceEncoding;
+                      const ackLineEnding = t.externalConflictLineEnding ?? t.lineEnding;
+                      const ackHasBom = t.externalConflictHasBom ?? t.hasBom;
+                      const encodingChanged = Boolean(ackEncoding && ackEncoding !== t.sourceEncoding);
+                      return {
+                        ...t,
+                        savedContent: ackContent,
+                        mtimeMs: ackMtime,
+                        sourceEncoding: ackEncoding,
+                        lineEnding: ackLineEnding,
+                        hasBom: ackHasBom,
+                        encodingBannerDismissed:
+                          encodingChanged && ackEncoding !== 'utf-8' ? false : t.encodingBannerDismissed,
+                        externalConflict: null,
+                        externalConflictMtimeMs: null,
+                        externalConflictEncoding: null,
+                        externalConflictLineEnding: null,
+                        externalConflictHasBom: null,
+                      };
+                    })
                   );
                 }}
               >
@@ -2603,7 +2788,10 @@ export const App: React.FC = () => {
             </div>
           )}
 
-        <div className="stage-body">
+        <div
+          ref={stageBodyRef}
+          className={`stage-body ${settings.viewMode === 'edit' ? 'has-editor-toolbar' : ''}`}
+        >
           {findOpen && (
             <FindBar
               language={settings.language}
@@ -2623,10 +2811,7 @@ export const App: React.FC = () => {
                   findMatchCount > 0 ? (idx - 1 + findMatchCount) % findMatchCount : 0
                 )
               }
-              onClose={() => {
-                setFindOpen(false);
-                setFindQuery('');
-              }}
+              onClose={closeFind}
             />
           )}
 
@@ -2649,7 +2834,7 @@ export const App: React.FC = () => {
                     fontSize={settings.fontSize}
                     contentWidth={settings.contentWidth}
                     editorMode={settings.editorMode}
-                    findQuery={findQuery}
+                    findQuery={findOpen ? findQuery : ''}
                     findIndex={findIndex}
                     scrollToLineRequest={editorScrollRequest}
                     cursorSnapshotGetterRef={liveCursorGetterRef}
@@ -2679,7 +2864,7 @@ export const App: React.FC = () => {
                     dirPath={activeTab.dirPath}
                     fontSize={settings.fontSize}
                     editorMode={settings.editorMode}
-                    findQuery={findQuery}
+                    findQuery={findOpen ? findQuery : ''}
                     findIndex={findIndex}
                     onFindMatchCount={handleFindMatchCount}
                     onChangeEditorMode={(mode) => updateSettings({ editorMode: mode })}
@@ -2700,7 +2885,7 @@ export const App: React.FC = () => {
                   value={activeTab.content}
                   solo={settings.viewMode === 'edit'}
                   editorMode={settings.editorMode}
-                  findQuery={settings.viewMode === 'edit' ? findQuery : ''}
+                  findQuery={settings.viewMode === 'edit' && findOpen ? findQuery : ''}
                   findIndex={findIndex}
                   scrollToLineRequest={editorScrollRequest}
                   onConsumeScrollToLine={handleConsumeEditorScrollRequest}
@@ -2726,16 +2911,29 @@ export const App: React.FC = () => {
                 customFontFamily={settings.customFontFamily}
                 fontKey={getFontSettingsKey(settings)}
                 contentWidth={settings.contentWidth}
-                findQuery={findQuery}
+                findQuery={findOpen ? findQuery : ''}
                 findIndex={findIndex}
-                scrollToHeadingRequest={previewScrollRequest}
+                scrollToHeadingRequest={
+                  deferredContent === activeTab.content &&
+                  previewScrollRequest &&
+                  previewScrollRequest.tabId === activeTab.id
+                    ? previewScrollRequest
+                    : null
+                }
                 sourceJumpRequest={
                   deferredContent === activeTab.content &&
                   (!sourceJumpRequest?.tabId || sourceJumpRequest.tabId === activeTab.id)
                     ? sourceJumpRequest
                     : null
                 }
-                restoreScrollRequest={deferredContent === activeTab.content ? restoreScrollRequest : null}
+                restoreScrollRequest={
+                  deferredContent === activeTab.content &&
+                  restoreScrollRequest &&
+                  restoreScrollRequest.tabId === activeTab.id
+                    ? restoreScrollRequest
+                    : null
+                }
+                onConsumePreviewScroll={handleConsumePreviewScroll}
                 onConsumeSourceJump={handleConsumeSourceJump}
                 onSourceJumpSettled={handleSourceJumpSettled}
                 onConsumeRestoreScroll={handleConsumeRestoreScroll}

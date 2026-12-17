@@ -237,6 +237,8 @@ export interface DocTab {
   externalConflict?: string | null;
   externalConflictMtimeMs?: number | null;
   externalConflictEncoding?: FileEncoding | null;
+  externalConflictLineEnding?: LineEnding | null;
+  externalConflictHasBom?: boolean | null;
 }
 
 export interface RecentFile {

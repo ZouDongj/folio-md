@@ -135,7 +135,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     if (!open) return;
     setQuery('');
     setSelectedIndex(0);
-    window.setTimeout(() => inputRef.current?.focus(), 10);
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 10);
+    return () => window.clearTimeout(timer);
   }, [open]);
 
   const allItems = useMemo<PaletteItem[]>(() => {

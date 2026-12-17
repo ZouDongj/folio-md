@@ -100,6 +100,11 @@ let pinAppearance = {
 };
 let isAppQuitting = false;
 let isQuittingConfirmed = false;
+let mainWindowLoadFailed = false;
+let closeFallbackTimer = null;
+let closeGuardAcknowledged = false;
+let activeCloseDialogs = 0;
+let activeSaveWrites = 0;
 let isDestroyingPinWindow = false;
 let isUpdatingPinBounds = false;
 let fileWatcher = null;
@@ -479,14 +484,53 @@ function buildMacApplicationMenu() {
   ]);
 }
 
+function clearCloseFallbackTimer() {
+  if (closeFallbackTimer) {
+    clearTimeout(closeFallbackTimer);
+    closeFallbackTimer = null;
+  }
+}
+
+function acknowledgeCloseGuard() {
+  clearCloseFallbackTimer();
+  closeGuardAcknowledged = true;
+}
+
+function waitForDetachedChildSpawn(child) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const onSpawn = () => {
+      if (settled) return;
+      settled = true;
+      child.removeListener('error', onError);
+      // Keep a no-op error listener post-spawn so any late child process error never crashes main
+      child.on('error', () => {});
+      resolve({ ok: true });
+    };
+    const onError = (err) => {
+      if (settled) return;
+      settled = true;
+      child.removeListener('spawn', onSpawn);
+      resolve({ ok: false, error: (err && err.message) || 'Failed to launch installer' });
+    };
+    child.once('spawn', onSpawn);
+    child.once('error', onError);
+  });
+}
+
 function createWindow() {
   if (isMac) {
     Menu.setApplicationMenu(buildMacApplicationMenu());
   } else {
     Menu.setApplicationMenu(null);
   }
+  clearCloseFallbackTimer();
   isAppQuitting = false;
   isQuittingConfirmed = false;
+  mainWindowLoadFailed = false;
+  closeGuardAcknowledged = false;
+  activeCloseDialogs = 0;
+  activeSaveWrites = 0;
   rendererReadyForPaths = false;
 
   const windowOptions = {
@@ -526,15 +570,77 @@ function createWindow() {
 
   attachWindowNavigationGuards(mainWindow);
 
+  mainWindow.webContents.on('did-start-navigation', (event, _url, isInPlace, isMainFrame) => {
+    const mainFrame =
+      typeof isMainFrame === 'boolean' ? isMainFrame : Boolean(event && event.isMainFrame);
+    const sameDoc =
+      typeof isInPlace === 'boolean' ? isInPlace : Boolean(event && event.isSameDocument);
+    if (mainFrame && !sameDoc) {
+      mainWindowLoadFailed = false;
+      rendererReadyForPaths = false;
+      closeGuardAcknowledged = false;
+      clearCloseFallbackTimer();
+    }
+  });
+
+  mainWindow.webContents.on(
+    'did-fail-load',
+    (_event, errorCode, _errorDescription, _validatedURL, isMainFrame) => {
+      // Ignore ERR_ABORTED (-3) from cancelled/restarted navigations
+      if (isMainFrame && errorCode !== -3) {
+        mainWindowLoadFailed = true;
+        rendererReadyForPaths = false;
+        clearCloseFallbackTimer();
+      }
+    }
+  );
+
+  mainWindow.webContents.on('render-process-gone', () => {
+    mainWindowLoadFailed = true;
+    rendererReadyForPaths = false;
+    clearCloseFallbackTimer();
+  });
+
   mainWindow.on('close', (event) => {
     if (isQuittingConfirmed || !mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.webContents.isCrashed()) return;
+    if (mainWindow.webContents.isCrashed() || mainWindowLoadFailed || !rendererReadyForPaths) return;
     event.preventDefault();
-    mainWindow.webContents.send('app:request-close');
+    if (activeCloseDialogs > 0 || activeSaveWrites > 0 || closeFallbackTimer) return;
+    closeGuardAcknowledged = false;
+    const targetWin = mainWindow;
+    closeFallbackTimer = setTimeout(() => {
+      closeFallbackTimer = null;
+      if (
+        isQuittingConfirmed ||
+        closeGuardAcknowledged ||
+        activeCloseDialogs > 0 ||
+        activeSaveWrites > 0 ||
+        !targetWin ||
+        targetWin.isDestroyed()
+      ) {
+        return;
+      }
+      // Renderer never acknowledged app:request-close (e.g. unmounted App / hung renderer);
+      // release the close guard so the window never deadlocks.
+      isQuittingConfirmed = true;
+      targetWin.close();
+    }, 350);
+    try {
+      targetWin.webContents.send('app:request-close');
+    } catch {
+      clearCloseFallbackTimer();
+      isQuittingConfirmed = true;
+      targetWin.close();
+    }
   });
 
   mainWindow.on('closed', () => {
+    clearCloseFallbackTimer();
     isQuittingConfirmed = false;
+    mainWindowLoadFailed = false;
+    closeGuardAcknowledged = false;
+    activeCloseDialogs = 0;
+    activeSaveWrites = 0;
     rendererReadyForPaths = false;
     stopFileWatcher();
     stopFolderWatcher();
@@ -970,6 +1076,10 @@ function registerIpcHandlers() {
         detached: true,
         stdio: 'ignore',
       });
+      const spawned = await waitForDetachedChildSpawn(child);
+      if (!spawned.ok) {
+        return spawned;
+      }
       child.unref();
       isQuittingConfirmed = true;
       setTimeout(() => {
@@ -1058,90 +1168,115 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('app:confirm-close', () => {
+    acknowledgeCloseGuard();
     if (!mainWindow || mainWindow.isDestroyed()) return;
     isQuittingConfirmed = true;
     mainWindow.close();
   });
 
   ipcMain.handle('dialog:confirm-unsaved-close', async (_event, titles) => {
+    acknowledgeCloseGuard();
     if (!mainWindow || mainWindow.isDestroyed()) return 'cancel';
-    const t = getMainStrings();
-    const list = Array.isArray(titles) ? titles : [];
-    const detail =
-      list.length > 0
-        ? list.slice(0, 8).map((name) => `• ${name}`).join('\n') + (list.length > 8 ? '\n…' : '')
-        : '';
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      title: t.unsavedCloseTitle,
-      message: t.unsavedCloseMessage(list.length || 1),
-      detail,
-      buttons: [t.btnSaveAndClose, t.btnDiscardAndClose, t.btnCancel],
-      defaultId: 0,
-      cancelId: 2,
-      noLink: true,
-    });
-    if (response === 0) return 'save';
-    if (response === 1) return 'discard';
-    return 'cancel';
+    activeCloseDialogs += 1;
+    try {
+      const t = getMainStrings();
+      const list = Array.isArray(titles) ? titles : [];
+      const detail =
+        list.length > 0
+          ? list.slice(0, 8).map((name) => `• ${name}`).join('\n') + (list.length > 8 ? '\n…' : '')
+          : '';
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: t.unsavedCloseTitle,
+        message: t.unsavedCloseMessage(list.length || 1),
+        detail,
+        buttons: [t.btnSaveAndClose, t.btnDiscardAndClose, t.btnCancel],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true,
+      });
+      if (response === 0) return 'save';
+      if (response === 1) return 'discard';
+      return 'cancel';
+    } finally {
+      activeCloseDialogs = Math.max(0, activeCloseDialogs - 1);
+    }
   });
 
   ipcMain.handle('dialog:confirm-overwrite-conflict', async (_event, title) => {
+    acknowledgeCloseGuard();
     if (!mainWindow || mainWindow.isDestroyed()) return false;
-    const t = getMainStrings();
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      title: t.conflictOverwriteTitle,
-      message: t.conflictOverwriteMessage(String(title || 'document')),
-      detail: t.conflictOverwriteDetail,
-      buttons: [t.btnCancel, t.btnOverwrite],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-    });
-    return response === 1;
+    activeCloseDialogs += 1;
+    try {
+      const t = getMainStrings();
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: t.conflictOverwriteTitle,
+        message: t.conflictOverwriteMessage(String(title || 'document')),
+        detail: t.conflictOverwriteDetail,
+        buttons: [t.btnCancel, t.btnOverwrite],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      return response === 1;
+    } finally {
+      activeCloseDialogs = Math.max(0, activeCloseDialogs - 1);
+    }
   });
 
   ipcMain.handle('dialog:confirm-encoding-save', async (_event, { title, encoding }) => {
+    acknowledgeCloseGuard();
     if (!mainWindow || mainWindow.isDestroyed()) return 'cancel';
-    const t = getMainStrings();
-    const label =
-      encoding === 'gb18030'
-        ? 'GBK / GB18030'
-        : encoding === 'utf-16le'
-          ? 'UTF-16 LE'
-          : encoding === 'utf-16be'
-            ? 'UTF-16 BE'
-            : String(encoding || 'non-UTF-8');
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      title: t.encodingSaveTitle,
-      message: t.encodingSaveMessage(String(title || 'document'), label),
-      detail: t.encodingSaveDetail,
-      buttons: [t.btnSaveAsUtf8, t.btnConvertAndSave, t.btnCancel],
-      defaultId: 0,
-      cancelId: 2,
-      noLink: true,
-    });
-    if (response === 0) return 'save-as';
-    if (response === 1) return 'utf8';
-    return 'cancel';
+    activeCloseDialogs += 1;
+    try {
+      const t = getMainStrings();
+      const label =
+        encoding === 'gb18030'
+          ? 'GBK / GB18030'
+          : encoding === 'utf-16le'
+            ? 'UTF-16 LE'
+            : encoding === 'utf-16be'
+              ? 'UTF-16 BE'
+              : String(encoding || 'non-UTF-8');
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: t.encodingSaveTitle,
+        message: t.encodingSaveMessage(String(title || 'document'), label),
+        detail: t.encodingSaveDetail,
+        buttons: [t.btnSaveAsUtf8, t.btnConvertAndSave, t.btnCancel],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true,
+      });
+      if (response === 0) return 'save-as';
+      if (response === 1) return 'utf8';
+      return 'cancel';
+    } finally {
+      activeCloseDialogs = Math.max(0, activeCloseDialogs - 1);
+    }
   });
 
   ipcMain.handle('dialog:confirm-missing-file', async (_event, title) => {
+    acknowledgeCloseGuard();
     if (!mainWindow || mainWindow.isDestroyed()) return false;
-    const t = getMainStrings();
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      title: t.missingFileTitle,
-      message: t.missingFileMessage(String(title || 'document')),
-      detail: t.missingFileDetail,
-      buttons: [t.btnCancel, t.btnRecreate],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-    });
-    return response === 1;
+    activeCloseDialogs += 1;
+    try {
+      const t = getMainStrings();
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: t.missingFileTitle,
+        message: t.missingFileMessage(String(title || 'document')),
+        detail: t.missingFileDetail,
+        buttons: [t.btnCancel, t.btnRecreate],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      return response === 1;
+    } finally {
+      activeCloseDialogs = Math.max(0, activeCloseDialogs - 1);
+    }
   });
 
   ipcMain.handle('dialog:confirm-save-before-image', async () => {
@@ -1336,6 +1471,8 @@ function registerIpcHandlers() {
         force,
       }
     ) => {
+      acknowledgeCloseGuard();
+      activeSaveWrites += 1;
       try {
         const normalizedContent = String(content ?? '').replace(/\r\n/g, '\n');
         const normalizedExpected =
@@ -1433,30 +1570,38 @@ function registerIpcHandlers() {
         return { ok: true, filePath, mtimeMs: stat.mtimeMs };
       } catch (err) {
         return { ok: false, error: err.message || getMainStrings().writeFailed };
+      } finally {
+        activeSaveWrites = Math.max(0, activeSaveWrites - 1);
       }
     }
   );
 
   ipcMain.handle('file:save-as-dialog', async (_event, defaultName) => {
+    acknowledgeCloseGuard();
     if (!mainWindow) return { ok: false, canceled: true };
-    const t = getMainStrings();
-    const result = await dialog.showSaveDialog(mainWindow, {
-      title: t.saveAsTitle,
-      defaultPath: defaultName || 'untitled.md',
-      filters: [
-        { name: t.markdownFilter, extensions: ['md'] },
-        { name: t.allFilesFilter, extensions: ['*'] },
-      ],
-    });
-    if (result.canceled || !result.filePath) {
-      return { ok: false, canceled: true };
+    activeCloseDialogs += 1;
+    try {
+      const t = getMainStrings();
+      const result = await dialog.showSaveDialog(mainWindow, {
+        title: t.saveAsTitle,
+        defaultPath: defaultName || 'untitled.md',
+        filters: [
+          { name: t.markdownFilter, extensions: ['md'] },
+          { name: t.allFilesFilter, extensions: ['*'] },
+        ],
+      });
+      if (result.canceled || !result.filePath) {
+        return { ok: false, canceled: true };
+      }
+      return {
+        ok: true,
+        filePath: result.filePath,
+        name: path.basename(result.filePath),
+        dir: path.dirname(result.filePath),
+      };
+    } finally {
+      activeCloseDialogs = Math.max(0, activeCloseDialogs - 1);
     }
-    return {
-      ok: true,
-      filePath: result.filePath,
-      name: path.basename(result.filePath),
-      dir: path.dirname(result.filePath),
-    };
   });
 
   ipcMain.handle('file:create-in-folder', async (_event, { folderPath, fileName, initialContent }) => {

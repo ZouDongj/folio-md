@@ -446,17 +446,28 @@
 
 /* Borderless quiet topbar */
 .topbar {
+  --titlebar-overlay-width: clamp(
+    138px,
+    calc(100vw - env(titlebar-area-width, calc(100vw - 138px)) - env(titlebar-area-x, 0px)),
+    180px
+  );
+  --titlebar-drag-shoulder: 36px;
+  position: relative;
   height: var(--topbar-height);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 144px 0 14px; /* Reserve space for native Windows overlay buttons */
+  gap: 6px;
+  /* Reserve space for native Windows overlay buttons plus a clear >=32px draggable right shoulder */
+  padding: 0 calc(var(--titlebar-overlay-width) + var(--titlebar-drag-shoulder)) 0 14px;
   background: var(--bg-canvas);
   -webkit-app-region: drag;
   user-select: none;
   flex-shrink: 0;
-  z-index: 30;
+  z-index: 80;
   border-bottom: 1px solid transparent;
+  container-type: inline-size;
+  container-name: topbar;
 }
 
 .topbar.scrolled {
@@ -485,25 +496,37 @@
 }
 
 .topbar-left {
-  flex: 1;
+  flex: 1 1 0%;
   min-width: 0;
 }
 
+.topbar-center {
+  flex: 0 0 auto;
+}
+
 .topbar-right {
-  flex: 1;
+  flex: 1 1 0%;
   justify-content: flex-end;
+  min-width: max-content;
+  padding-left: 24px;
 }
 
 .topbar-right-actions {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
+}
+
+.topbar-right-actions > * {
+  flex-shrink: 0;
 }
 
 .doc-title-crumb {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
   font-size: 13px;
   font-weight: 480;
   color: var(--text-secondary);
@@ -514,11 +537,15 @@
   max-width: 280px;
 }
 
+.doc-title-crumb strong,
+.doc-title-crumb > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .doc-title-crumb strong {
   color: var(--text-primary);
   font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* Quiet monochrome icon buttons */
@@ -537,6 +564,8 @@
   font-family: var(--font-sans);
   font-size: 12.5px;
   font-weight: 480;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -581,6 +610,7 @@
   background: var(--bg-pill-track);
   border-radius: var(--radius-sm);
   gap: 1px;
+  flex-shrink: 0;
 }
 
 .mode-pill-btn {
@@ -596,6 +626,8 @@
   font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 480;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -609,18 +641,56 @@
   box-shadow: var(--shadow-subtle);
 }
 
+@container topbar (max-width: 680px) {
+  .topbar-right-actions .icon-btn.primary.topbar-save-btn {
+    padding: 0 7px;
+  }
+
+  .topbar-save-label {
+    display: none;
+  }
+}
+
+@container topbar (max-width: 600px) {
+  .topbar-left,
+  .topbar-center,
+  .topbar-right {
+    gap: 2px;
+  }
+
+  .topbar-right-actions {
+    gap: 2px;
+  }
+
+  .topbar-right-actions .icon-btn,
+  .topbar-right-actions .icon-btn.primary.topbar-save-btn {
+    min-width: 24px;
+    padding: 0 4px;
+  }
+
+  .topbar-center .mode-pill-btn {
+    padding: 0 7px;
+  }
+
+  .doc-title-crumb {
+    padding: 0 2px;
+    font-size: 12px;
+  }
+}
+
 /* Multi-tab bar — exact 36px height aligned with sidebar nav tabs, unified underline style */
 .tabbar {
   height: var(--subbar-height);
   display: flex;
   align-items: stretch;
   gap: 18px;
-  padding: 0 20px;
+  padding: 0 0 0 20px;
   background: var(--bg-canvas);
   border-bottom: 1px solid var(--border-subtle);
   overflow-x: auto;
   overflow-y: hidden;
   flex-shrink: 0;
+  -webkit-app-region: drag;
 }
 .tabbar::-webkit-scrollbar {
   height: 2px;
@@ -640,6 +710,7 @@
   font-weight: 450;
   cursor: pointer;
   flex-shrink: 0;
+  -webkit-app-region: no-drag;
 }
 
 .doc-tab:hover {
@@ -716,6 +787,7 @@
   color: var(--text-muted);
   cursor: pointer;
   flex-shrink: 0;
+  -webkit-app-region: no-drag;
 }
 .tab-add-btn:hover {
   background: var(--bg-hover);
@@ -724,7 +796,7 @@
 
 .tabbar-drag-spacer {
   flex: 1;
-  min-width: 16px;
+  min-width: 24px;
   align-self: stretch;
   -webkit-app-region: drag;
 }
@@ -1594,6 +1666,10 @@ select.local-font-control::picker(select) {
   animation: popIn 130ms ease-out;
 }
 
+.stage-body.has-editor-toolbar .find-bar {
+  top: calc(var(--editor-toolbar-offset, 40px) + 10px);
+}
+
 .find-input {
   width: 204px;
   border: none;
@@ -1717,12 +1793,12 @@ select.local-font-control::picker(select) {
   vertical-align: middle;
 }
 
-/* Focus / Zen Mode: vanish chrome until hovered */
+/* Focus / Zen Mode: vanish chrome until hovered, focused, or hosting an open menu */
 .app-shell.focus-mode .topbar {
   opacity: 0.08;
   transition: opacity var(--transition-med);
 }
-.app-shell.focus-mode .topbar:hover {
+.app-shell.focus-mode .topbar:is(:hover, :focus-within, .menu-open) {
   opacity: 1;
 }
 .app-shell.focus-mode .quiet-footer {

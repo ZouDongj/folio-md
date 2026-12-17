@@ -20,6 +20,8 @@ class RootErrorBoundary extends React.Component<
   { children: React.ReactNode },
   { hasError: boolean; message: string }
 > {
+  private unsubClose?: () => void;
+
   constructor(props: { children: React.ReactNode }) {
     super(props);
     this.state = { hasError: false, message: '' };
@@ -30,6 +32,28 @@ class RootErrorBoundary extends React.Component<
       hasError: true,
       message: error instanceof Error ? error.message : String(error),
     };
+  }
+
+  componentDidCatch() {
+    this.attachErrorCloseFallback();
+  }
+
+  componentDidUpdate() {
+    if (this.state.hasError) {
+      this.attachErrorCloseFallback();
+    }
+  }
+
+  componentWillUnmount() {
+    this.unsubClose?.();
+    this.unsubClose = undefined;
+  }
+
+  private attachErrorCloseFallback() {
+    if (this.unsubClose || !window.folioAPI?.onRequestClose) return;
+    this.unsubClose = window.folioAPI.onRequestClose(() => {
+      void window.folioAPI?.confirmClose?.();
+    });
   }
 
   render() {

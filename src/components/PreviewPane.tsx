@@ -35,7 +35,7 @@ interface PreviewPaneProps {
   contentWidth: ContentWidth;
   findQuery: string;
   findIndex: number;
-  scrollToHeadingRequest?: { id: string; token: number; instant?: boolean } | null;
+  scrollToHeadingRequest?: { tabId?: string; id: string; token: number; instant?: boolean } | null;
   sourceJumpRequest?: {
     tabId?: string;
     line: number;
@@ -43,7 +43,8 @@ interface PreviewPaneProps {
     highlight?: boolean;
     token: number;
   } | null;
-  restoreScrollRequest?: { scrollTop: number; scrollRatio: number; token: number } | null;
+  restoreScrollRequest?: { tabId?: string; scrollTop: number; scrollRatio: number; token: number } | null;
+  onConsumePreviewScroll?: (token: number) => void;
   onConsumeSourceJump?: (token: number, appliedScrollTop?: number) => void;
   onSourceJumpSettled?: (scrollTop: number) => void;
   onConsumeRestoreScroll?: (token: number) => void;
@@ -270,6 +271,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   scrollToHeadingRequest = null,
   sourceJumpRequest = null,
   restoreScrollRequest = null,
+  onConsumePreviewScroll,
   onConsumeSourceJump,
   onSourceJumpSettled,
   onConsumeRestoreScroll,
@@ -318,6 +320,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     }
   }, []);
   useEffect(() => clearPendingSync, [clearPendingSync]);
+  const onConsumePreviewScrollRef = useRef(onConsumePreviewScroll);
+  onConsumePreviewScrollRef.current = onConsumePreviewScroll;
   const onConsumeSourceJumpRef = useRef(onConsumeSourceJump);
   onConsumeSourceJumpRef.current = onConsumeSourceJump;
   const onSourceJumpSettledRef = useRef(onSourceJumpSettled);
@@ -418,7 +422,11 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (!article || !container) return;
 
     const target = article.querySelector<HTMLElement>(`[id="${CSS.escape(scrollToHeadingRequest.id)}"]`);
-    if (!target) return;
+    if (!target) {
+      lastHandledHeadingTokenRef.current = scrollToHeadingRequest.token;
+      onConsumePreviewScrollRef.current?.(scrollToHeadingRequest.token);
+      return;
+    }
 
     lastHandledHeadingTokenRef.current = scrollToHeadingRequest.token;
     clearPendingSync();
@@ -429,6 +437,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     } else {
       container.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
     }
+    onConsumePreviewScrollRef.current?.(scrollToHeadingRequest.token);
   }, [scrollToHeadingRequest, html, articleRef, scrollContainerRef]);
 
   // Lazy-load & render Mermaid diagrams only when the document actually contains Mermaid blocks
