@@ -210,8 +210,14 @@ const FontComboInput: React.FC<FontComboInputProps> = ({
           onCompositionStart={() => {
             composingRef.current = true;
           }}
-          onCompositionEnd={() => {
+          onCompositionEnd={(e) => {
             composingRef.current = false;
+            const committedVal = e.currentTarget.value;
+            onChange(committedVal);
+            if (hasFonts && committedVal.trim().length > 0) {
+              setIsFiltering(true);
+              setOpen(true);
+            }
           }}
           onChange={(e) => {
             const nextVal = e.target.value;

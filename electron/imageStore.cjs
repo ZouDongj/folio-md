@@ -15,7 +15,7 @@ const MAX_IMAGE_BYTES = 25 * 1024 * 1024; // 25 MB
 const ALLOWED_IMAGE_EXTS = IMAGE_UPLOAD_EXTENSIONS;
 const MIME_TO_EXT = MIME_TO_IMAGE_EXT;
 
-const WINDOWS_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const WINDOWS_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const GENERIC_CLIPBOARD_NAME_RE = /^(?:image|blob|paste|pasted(?:[-_\s]?image)?|screenshot)$/i;
 
 function sanitizePathSegment(raw, fallback = 'image') {
@@ -112,7 +112,9 @@ function writeUniqueImageFile(targetDir, baseName, ext, buf) {
 function isSameDir(dirA, dirB) {
   const a = path.resolve(dirA);
   const b = path.resolve(dirB);
-  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? a.toLowerCase() === b.toLowerCase()
+    : a === b;
 }
 
 function decodeInputBuffer(payload) {
@@ -196,7 +198,9 @@ function saveImageAsset(payload) {
         if (!fs.statSync(targetDir).isDirectory()) {
           return { ok: false, error: 'Custom attachment path is not a directory' };
         }
-        const realTarget = fs.realpathSync(targetDir);
+        const realpathSyncFn =
+          typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native : fs.realpathSync;
+        const realTarget = realpathSyncFn(targetDir);
         if (!realTarget || isUncPath(realTarget)) {
           return { ok: false, error: 'Custom attachment directory must be a valid local absolute path' };
         }

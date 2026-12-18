@@ -6,7 +6,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { pathToFileURL, fileURLToPath } = require('url');
 const { checkForUpdate, downloadUpdateAsset } = require('./updates.cjs');
-const { searchFolderContent } = require('./folderSearch.cjs');
+const { buildFolderTree: buildWorkspaceFolderTree, searchFolderContent } = require('./folderSearch.cjs');
 const { isAllowedExportUrl, hardenExportHtmlForWindow } = require('./exportSecurity.cjs');
 const { saveImageAsset } = require('./imageStore.cjs');
 const {
@@ -33,9 +33,10 @@ const {
   resolveContainedPath,
 } = require('./mediaTypes.cjs');
 const {
+  isAllowedExternalUrl,
   createMediaAuthorizer,
   isAllowedAppNavigationUrl: checkAllowedAppNavigationUrl,
-  extractPathFromArgv: extractCliPathFromArgv,
+  extractPathsFromArgv: extractCliPathsFromArgv,
   validateCreateFileInFolder,
   shouldIgnoreFolderWatchEvent: checkIgnoreFolderWatchEvent,
 } = require('./mainSecurity.cjs');
@@ -58,6 +59,8 @@ const {
 
 const isDev = !app.isPackaged && (process.env.FOLIO_DEV || '').trim() === '1';
 const isMac = process.platform === 'darwin';
+const realpathSyncNative =
+  typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native : fs.realpathSync;
 
 // Isolate dev userData before acquiring the single-instance lock so local dev sessions
 // never collide with or mutate the user's installed Folio instance and profile.
@@ -301,8 +304,8 @@ function isAllowedAppNavigationUrl(rawUrl) {
 
 function attachWindowNavigationGuards(win) {
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) {
-      shell.openExternal(url);
+    if (isAllowedExternalUrl(url)) {
+      Promise.resolve(shell.openExternal(url.trim())).catch(() => {});
     }
     return { action: 'deny' };
   });
@@ -325,8 +328,8 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-function extractPathFromArgv(argv, cwd = process.cwd()) {
-  return extractCliPathFromArgv(argv, cwd, {
+function extractPathsFromArgv(argv, cwd = process.cwd()) {
+  return extractCliPathsFromArgv(argv, cwd, {
     isPackaged: app.isPackaged,
     mdExtensions: MD_EXTENSIONS,
     isThemePackagePath,
@@ -354,58 +357,13 @@ function queueOrDeliverPath(targetPath) {
   pendingInitialPaths.push(resolved);
 }
 
-const ZH_COLLATOR = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
-
 async function buildFolderTree(dirPath, depth = 0, maxDepth = 16) {
-  if (depth > maxDepth) return [];
-  let entries;
-  try {
-    entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-
-  const folderEntries = [];
-  const files = [];
-
-  for (const entry of entries) {
-    if (entry.name.startsWith('.') && entry.isDirectory()) continue;
-    if (entry.isDirectory() && IGNORED_DIRS.has(entry.name)) continue;
-
-    const fullPath = path.join(dirPath, entry.name);
-    if (entry.isDirectory()) {
-      folderEntries.push({ name: entry.name, fullPath });
-    } else if (entry.isFile()) {
-      const ext = path.extname(entry.name).toLowerCase();
-      if (MD_EXTENSIONS.has(ext)) {
-        files.push({
-          name: entry.name,
-          path: fullPath,
-          type: 'file',
-          ext,
-        });
-      }
-    }
-  }
-
-  const resolvedFolders = await Promise.all(
-    folderEntries.map(async ({ name, fullPath }) => {
-      const children = await buildFolderTree(fullPath, depth + 1, maxDepth);
-      if (children.length === 0) return null;
-      return {
-        name,
-        path: fullPath,
-        type: 'folder',
-        children,
-      };
-    })
-  );
-
-  const folders = resolvedFolders.filter(Boolean);
-  folders.sort((a, b) => ZH_COLLATOR.compare(a.name, b.name));
-  files.sort((a, b) => ZH_COLLATOR.compare(a.name, b.name));
-
-  return [...folders, ...files];
+  return buildWorkspaceFolderTree(dirPath, {
+    depth,
+    maxDepth,
+    ignoredDirs: IGNORED_DIRS,
+    mdExtensions: MD_EXTENSIONS,
+  });
 }
 
 function stopFileWatcher() {
@@ -636,6 +594,8 @@ function createWindow() {
 
   mainWindow.on('closed', () => {
     clearCloseFallbackTimer();
+    const shouldResumeQuit = isAppQuitting;
+    isAppQuitting = false;
     isQuittingConfirmed = false;
     mainWindowLoadFailed = false;
     closeGuardAcknowledged = false;
@@ -646,6 +606,9 @@ function createWindow() {
     stopFolderWatcher();
     destroyPinWindow();
     mainWindow = null;
+    if (shouldResumeQuit && process.platform === 'darwin') {
+      app.quit();
+    }
   });
 }
 
@@ -670,7 +633,9 @@ function getPinState() {
 
 function getPinStateWithVisibility() {
   const state = getPinState();
-  const visible = Boolean(pinWindow && !pinWindow.isDestroyed() && pinWindow.isVisible());
+  const visible = Boolean(
+    pinWindow && !pinWindow.isDestroyed() && pinWindow.isVisible() && !pinWindow.isMinimized()
+  );
   return { ...state, visible };
 }
 
@@ -681,9 +646,10 @@ function persistPinState(immediate = false, { sync = false } = {}) {
       const storePath = getPinStorePath();
       const data = JSON.stringify(getPinState(), null, 2);
       if (sync) {
+        fs.mkdirSync(path.dirname(storePath), { recursive: true });
         const tmpPath = path.join(
           path.dirname(storePath),
-          `.${path.basename(storePath)}.folio-tmp-${process.pid}-${Date.now()}`
+          `.folio-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`
         );
         try {
           fs.writeFileSync(tmpPath, data, 'utf-8');
@@ -836,11 +802,15 @@ function ensurePinWindow() {
   pinWindow.on('resize', syncBoundsFromWindow);
   pinWindow.on('show', () => broadcastPinState());
   pinWindow.on('hide', () => broadcastPinState());
+  pinWindow.on('minimize', () => broadcastPinState());
+  pinWindow.on('restore', () => broadcastPinState());
 
   pinWindow.on('close', (event) => {
-    if (isAppQuitting || isDestroyingPinWindow || !mainWindow || mainWindow.isDestroyed()) return;
+    if (isDestroyingPinWindow || isQuittingConfirmed || !mainWindow || mainWindow.isDestroyed()) return;
     event.preventDefault();
-    pinWindow.hide();
+    if (!isAppQuitting) {
+      pinWindow.hide();
+    }
   });
 
   pinWindow.on('closed', () => {
@@ -858,6 +828,9 @@ function showPinWindowInactive() {
   const safe = getClampedPinBounds(state.bounds);
   state.bounds = safe;
 
+  if (win.isMinimized()) {
+    win.restore();
+  }
   applyPinWindowBounds(win, safe);
   win.setAlwaysOnTop(safe.alwaysOnTop !== false, 'floating');
   if (typeof win.setOpacity === 'function') {
@@ -867,11 +840,14 @@ function showPinWindowInactive() {
   if (!win.isVisible()) {
     win.showInactive();
   }
+  if (typeof win.moveTop === 'function') {
+    win.moveTop();
+  }
   broadcastPinState();
 }
 
 function togglePinWindowVisibility() {
-  if (pinWindow && !pinWindow.isDestroyed() && pinWindow.isVisible()) {
+  if (pinWindow && !pinWindow.isDestroyed() && pinWindow.isVisible() && !pinWindow.isMinimized()) {
     hidePinWindow();
   } else {
     showPinWindowInactive();
@@ -965,6 +941,43 @@ function createHardenedExportWindow({ width, height, useContentSize = false }) {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   return win;
+}
+
+async function waitForExportMediaReady(
+  exportWin,
+  { fontTimeoutMs = 5000, imageTimeoutMs = 10000, settleMs = 200 } = {}
+) {
+  await exportWin.webContents.executeJavaScript(`
+    (async () => {
+      if (document.fonts && document.fonts.ready) {
+        await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, ${Number(fontTimeoutMs) || 5000}))]);
+      }
+      const imgs = Array.from(document.images);
+      for (const img of imgs) {
+        if (img.loading === 'lazy' || img.getAttribute('loading') === 'lazy') {
+          img.loading = 'eager';
+          img.removeAttribute('loading');
+        }
+      }
+      const waitImages = Promise.all(
+        imgs.map(async (img) => {
+          if (!img.complete) {
+            await new Promise((resolve) => {
+              img.addEventListener('load', resolve, { once: true });
+              img.addEventListener('error', resolve, { once: true });
+            });
+          }
+          if (img.naturalWidth > 0 && typeof img.decode === 'function') {
+            await img.decode().catch(() => {});
+          }
+        })
+      );
+      await Promise.race([waitImages, new Promise((r) => setTimeout(r, ${Number(imageTimeoutMs) || 10000}))]);
+    })()
+  `);
+  if (settleMs > 0) {
+    await new Promise((r) => setTimeout(r, settleMs));
+  }
 }
 
 async function withExportWindow(html, { width, height, useContentSize = false, prefix }, callback) {
@@ -1112,11 +1125,13 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('shell:open-external', async (_event, url) => {
-    if (typeof url === 'string' && /^(?:https?:\/\/|mailto:)/i.test(url)) {
-      await shell.openExternal(url);
+    if (!isAllowedExternalUrl(url)) return false;
+    try {
+      await shell.openExternal(url.trim());
       return true;
+    } catch {
+      return false;
     }
-    return false;
   });
 
   ipcMain.handle('shell:open-path', async (_event, targetPath) => {
@@ -1197,6 +1212,7 @@ function registerIpcHandlers() {
       });
       if (response === 0) return 'save';
       if (response === 1) return 'discard';
+      isAppQuitting = false;
       return 'cancel';
     } finally {
       activeCloseDialogs = Math.max(0, activeCloseDialogs - 1);
@@ -1219,6 +1235,7 @@ function registerIpcHandlers() {
         cancelId: 0,
         noLink: true,
       });
+      if (response !== 1) isAppQuitting = false;
       return response === 1;
     } finally {
       activeCloseDialogs = Math.max(0, activeCloseDialogs - 1);
@@ -1251,6 +1268,7 @@ function registerIpcHandlers() {
       });
       if (response === 0) return 'save-as';
       if (response === 1) return 'utf8';
+      isAppQuitting = false;
       return 'cancel';
     } finally {
       activeCloseDialogs = Math.max(0, activeCloseDialogs - 1);
@@ -1273,6 +1291,7 @@ function registerIpcHandlers() {
         cancelId: 0,
         noLink: true,
       });
+      if (response !== 1) isAppQuitting = false;
       return response === 1;
     } finally {
       activeCloseDialogs = Math.max(0, activeCloseDialogs - 1);
@@ -1569,6 +1588,7 @@ function registerIpcHandlers() {
         const stat = await fs.promises.stat(filePath);
         return { ok: true, filePath, mtimeMs: stat.mtimeMs };
       } catch (err) {
+        isAppQuitting = false;
         return { ok: false, error: err.message || getMainStrings().writeFailed };
       } finally {
         activeSaveWrites = Math.max(0, activeSaveWrites - 1);
@@ -1591,6 +1611,7 @@ function registerIpcHandlers() {
         ],
       });
       if (result.canceled || !result.filePath) {
+        isAppQuitting = false;
         return { ok: false, canceled: true };
       }
       return {
@@ -1691,10 +1712,22 @@ function registerIpcHandlers() {
   ipcMain.handle('watch:file', async (_event, filePath) => {
     if (watchedFilePath === filePath && fileWatcher) return true;
     stopFileWatcher();
-    if (!filePath || !fs.existsSync(filePath)) return false;
+    if (!filePath || isUncPath(filePath) || !fs.existsSync(filePath)) return false;
 
-    const dirPath = path.dirname(filePath);
-    const targetBase = path.basename(filePath);
+    let watchTarget = filePath;
+    try {
+      const resolvedReal = realpathSyncNative(filePath);
+      if (resolvedReal) {
+        if (isUncPath(resolvedReal)) return false;
+        watchTarget = resolvedReal;
+      }
+    } catch {
+      watchTarget = filePath;
+    }
+    if (isUncPath(watchTarget)) return false;
+
+    const dirPath = path.dirname(watchTarget);
+    const targetBase = path.basename(watchTarget);
     const targetBaseCmp = process.platform === 'win32' || isMac ? targetBase.toLowerCase() : targetBase;
     watchedFilePath = filePath;
 
@@ -1820,8 +1853,7 @@ function registerIpcHandlers() {
           height: useLandscape ? 794 : 1200,
         },
         async (printWin) => {
-          await printWin.webContents.executeJavaScript('document.fonts ? document.fonts.ready : Promise.resolve()');
-          await new Promise((r) => setTimeout(r, 250));
+          await waitForExportMediaReady(printWin, { settleMs: 250 });
           return printWin.webContents.printToPDF({
             printBackground: true,
             pageSize: 'A4',
@@ -1863,31 +1895,7 @@ function registerIpcHandlers() {
         async (captureWin) => {
           let attached = false;
           try {
-            await captureWin.webContents.executeJavaScript(`
-              (async () => {
-                if (document.fonts && document.fonts.ready) {
-                  await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 5000))]);
-                }
-                const imgs = Array.from(document.images);
-                for (const img of imgs) {
-                  if (img.loading === 'lazy') {
-                    img.loading = 'eager';
-                  }
-                }
-                const waitImages = Promise.all(
-                  imgs.map((img) =>
-                    img.complete
-                      ? Promise.resolve()
-                      : new Promise((resolve) => {
-                          img.addEventListener('load', resolve, { once: true });
-                          img.addEventListener('error', resolve, { once: true });
-                        })
-                  )
-                );
-                await Promise.race([waitImages, new Promise((r) => setTimeout(r, 10000))]);
-              })()
-            `);
-            await new Promise((r) => setTimeout(r, 200));
+            await waitForExportMediaReady(captureWin, { settleMs: 200 });
 
             const contentHeight = await captureWin.webContents.executeJavaScript(
               'Math.max(200, Math.ceil(Math.max(document.documentElement.scrollHeight, document.body.scrollHeight)))'
@@ -2162,9 +2170,9 @@ function registerIpcHandlers() {
 }
 
 function bootstrapPrimaryInstance() {
-  const initialArgPath = extractPathFromArgv(process.argv, process.cwd());
-  if (initialArgPath) {
-    queueOrDeliverPath(initialArgPath);
+  const initialArgPaths = extractPathsFromArgv(process.argv, process.cwd());
+  for (const argPath of initialArgPaths) {
+    queueOrDeliverPath(argPath);
   }
 
   // Handle Finder double-click / "Open With" / Dock drag on macOS
@@ -2178,15 +2186,17 @@ function bootstrapPrimaryInstance() {
   });
 
   app.on('second-instance', (_event, argv, workingDirectory) => {
-    const target = extractPathFromArgv(argv, workingDirectory);
+    const targets = extractPathsFromArgv(argv, workingDirectory);
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
-      if (target) {
+      for (const target of targets) {
         queueOrDeliverPath(target);
       }
     } else {
-      if (target) queueOrDeliverPath(target);
+      for (const target of targets) {
+        queueOrDeliverPath(target);
+      }
       if (app.isReady()) createWindow();
     }
   });
@@ -2197,10 +2207,10 @@ function bootstrapPrimaryInstance() {
 
   app.on('before-quit', () => {
     isAppQuitting = true;
-    destroyPinWindow();
   });
 
   app.on('will-quit', () => {
+    destroyPinWindow();
     try {
       globalShortcut.unregisterAll();
     } catch {
@@ -2261,7 +2271,7 @@ function bootstrapPrimaryInstance() {
     // so untrusted Markdown (<img src="file://..."> or CSS url(file://...)) cannot bypass folio-file:// scoping or leak SMB.
     if (!isDev) {
       const realDistDir = fs.existsSync(APP_DIST_DIR)
-        ? fs.realpathSync(APP_DIST_DIR)
+        ? realpathSyncNative(APP_DIST_DIR)
         : APP_DIST_DIR;
       session.defaultSession.protocol.handle('file', async (request) => {
         try {

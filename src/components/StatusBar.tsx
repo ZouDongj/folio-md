@@ -102,7 +102,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
   return (
     <footer className="quiet-footer">
-      <div className="status-group">
+      <div className="status-group status-group-left">
         {tab.filePath ? (
           <span
             className="status-path"
@@ -113,12 +113,12 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             {tab.filePath}
           </span>
         ) : (
-          <span>{tab.isWelcome ? msg.status.sampleDoc : msg.status.draft}</span>
+          <span className="status-doc-label">{tab.isWelcome ? msg.status.sampleDoc : msg.status.draft}</span>
         )}
-        {isDirty && <span style={{ color: 'var(--accent)' }}>{msg.common.unsaved}</span>}
+        {isDirty && <span className="status-unsaved" style={{ color: 'var(--accent)' }}>{msg.common.unsaved}</span>}
       </div>
 
-      <div className="status-group">
+      <div className="status-group status-group-right">
         <span>{msg.status.wordCount(wordCount)}</span>
         <span>·</span>
         <span>{msg.status.readingTime(readingMinutes)}</span>

@@ -47,6 +47,51 @@ const MAX_ZIP_ENTRIES = 64;
 const MAX_ZIP_TOTAL_BYTES = 25 * 1024 * 1024;
 const MAX_SINGLE_FILE_BYTES = 20 * 1024 * 1024;
 
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+let GB18030_FATAL_DECODER = null;
+let GB18030_LOOSE_DECODER = null;
+try {
+  GB18030_FATAL_DECODER = new TextDecoder('gb18030', { fatal: true });
+  GB18030_LOOSE_DECODER = new TextDecoder('gb18030', { fatal: false });
+} catch {
+  // Fallback if ICU lacks gb18030
+}
+
+function parseJsonText(rawText) {
+  const clean = typeof rawText === 'string' ? rawText.replace(/^\uFEFF/, '') : '';
+  return JSON.parse(clean);
+}
+
+function decodeZipEntryName(nameBuf, flags) {
+  if ((flags & 0x0800) !== 0) {
+    return nameBuf.toString('utf8');
+  }
+  try {
+    return UTF8_FATAL_DECODER.decode(nameBuf);
+  } catch {
+    if (GB18030_FATAL_DECODER) {
+      try {
+        return GB18030_FATAL_DECODER.decode(nameBuf);
+      } catch {
+        // Fall through to loose decoder
+      }
+    }
+    if (GB18030_LOOSE_DECODER) {
+      return GB18030_LOOSE_DECODER.decode(nameBuf);
+    }
+    return nameBuf.toString('utf8');
+  }
+}
+
+function normalizeRelativeAssetPath(rel) {
+  if (typeof rel !== 'string') return '';
+  let normalized = rel.trim().replace(/\\/g, '/');
+  while (normalized.startsWith('./')) {
+    normalized = normalized.slice(2);
+  }
+  return normalized;
+}
+
 const SAFE_COLOR_RE =
   /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|rgba?\(\s*\d{1,3}(?:\.\d+)?\s*,\s*\d{1,3}(?:\.\d+)?\s*,\s*\d{1,3}(?:\.\d+)?(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)|hsla?\(\s*\d{1,3}(?:\.\d+)?(?:deg)?\s*,\s*\d{1,3}(?:\.\d+)?%\s*,\s*\d{1,3}(?:\.\d+)?%(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$/i;
 
@@ -73,12 +118,16 @@ function slugifyThemeId(rawId, fallbackName) {
 
 function isSafeRelativeAssetPath(rel) {
   if (typeof rel !== 'string' || !rel.trim()) return false;
-  if (rel.includes('\0') || rel.startsWith('/') || rel.startsWith('\\') || /^[a-zA-Z]:/.test(rel)) {
+  const trimmed = rel.trim();
+  if (trimmed.includes('\0') || trimmed.startsWith('/') || trimmed.startsWith('\\') || /^[a-zA-Z]:/.test(trimmed)) {
     return false;
   }
-  const normalized = rel.replace(/\\/g, '/');
+  const normalized = normalizeRelativeAssetPath(trimmed);
+  if (!normalized || normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) {
+    return false;
+  }
   const parts = normalized.split('/');
-  if (parts.some((p) => p === '..' || p === '')) return false;
+  if (parts.some((p) => p === '..' || p === '.' || p === '')) return false;
   return true;
 }
 
@@ -204,7 +253,7 @@ function validateThemeManifest(raw) {
         if (!allowed.has(ext)) {
           return { ok: false, error: `Unsupported ${type} asset extension: ${ext}` };
         }
-        background.asset = rawAsset.replace(/\\/g, '/');
+        background.asset = normalizeRelativeAssetPath(rawAsset);
       } else {
         return { ok: false, error: 'Invalid or unsafe background.asset path' };
       }
@@ -217,7 +266,7 @@ function validateThemeManifest(raw) {
         if (!ALLOWED_IMAGE_EXTS.has(ext)) {
           return { ok: false, error: `Unsupported backdrop asset extension: ${ext}` };
         }
-        background.asset = rawAsset.replace(/\\/g, '/');
+        background.asset = normalizeRelativeAssetPath(rawAsset);
       } else {
         return { ok: false, error: 'Invalid or unsafe background.asset path' };
       }
@@ -286,6 +335,7 @@ function extractZipBuffer(zipBuf) {
       throw new Error('Invalid ZIP Central Directory header');
     }
 
+    const flags = zipBuf.readUInt16LE(ptr + 8);
     const method = zipBuf.readUInt16LE(ptr + 10);
     const compSize = zipBuf.readUInt32LE(ptr + 20);
     const uncompSize = zipBuf.readUInt32LE(ptr + 24);
@@ -294,11 +344,14 @@ function extractZipBuffer(zipBuf) {
     const commentLen = zipBuf.readUInt16LE(ptr + 32);
     const localHeaderOffset = zipBuf.readUInt32LE(ptr + 42);
 
-    const rawName = zipBuf.subarray(ptr + 46, ptr + 46 + nameLen).toString('utf8');
+    const rawName = decodeZipEntryName(zipBuf.subarray(ptr + 46, ptr + 46 + nameLen), flags);
     ptr += 46 + nameLen + extraLen + commentLen;
 
-    const normalizedName = rawName.replace(/\\/g, '/');
-    if (normalizedName.endsWith('/')) continue; // directory entry
+    let normalizedName = rawName.replace(/\\/g, '/');
+    while (normalizedName.startsWith('./')) {
+      normalizedName = normalizedName.slice(2);
+    }
+    if (!normalizedName || normalizedName.endsWith('/')) continue; // directory entry
     if (normalizedName.startsWith('__MACOSX/') || path.basename(normalizedName) === '.DS_Store') {
       continue;
     }
@@ -397,7 +450,7 @@ function resolveInstalledThemeEntry(themeDir) {
   const manifestPath = path.join(themeDir, 'theme.json');
   if (!fs.existsSync(manifestPath)) return null;
   try {
-    const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const raw = parseJsonText(fs.readFileSync(manifestPath, 'utf8'));
     const checked = validateThemeManifest(raw);
     if (!checked.ok) return null;
 
@@ -405,7 +458,7 @@ function resolveInstalledThemeEntry(themeDir) {
     const metaPath = path.join(themeDir, 'meta.json');
     if (fs.existsSync(metaPath)) {
       try {
-        installedAt = Number(JSON.parse(fs.readFileSync(metaPath, 'utf8')).installedAt) || 0;
+        installedAt = Number(parseJsonText(fs.readFileSync(metaPath, 'utf8')).installedAt) || 0;
       } catch {}
     }
 
@@ -495,9 +548,9 @@ function installThemeFromFile(sourcePath, themesRootDir) {
       if (!manifestEntry) {
         return { ok: false, error: 'Theme ZIP must contain theme.json' };
       }
-      rawManifest = JSON.parse(manifestEntry.data.toString('utf8'));
+      rawManifest = parseJsonText(manifestEntry.data.toString('utf8'));
     } else {
-      rawManifest = JSON.parse(fileBuf.toString('utf8'));
+      rawManifest = parseJsonText(fileBuf.toString('utf8'));
     }
   } catch (err) {
     return { ok: false, error: err.message || 'Invalid theme package format' };
@@ -516,7 +569,7 @@ function installThemeFromFile(sourcePath, themesRootDir) {
     manifest.background.asset &&
     !manifest.background.asset.startsWith('data:')
   ) {
-    const wanted = manifest.background.asset.replace(/\\/g, '/');
+    const wanted = normalizeRelativeAssetPath(manifest.background.asset);
     const foundAsset = extractedFiles.some((f) => f.relPath === wanted);
     if (!foundAsset) {
       return { ok: false, error: `Missing bundled asset in ZIP: ${wanted}` };

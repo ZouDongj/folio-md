@@ -274,16 +274,24 @@ function normalizeKeyToken(rawKey: string): string | null {
   return null;
 }
 
-export function normalizeEventKey(e: Pick<KeyboardEvent, 'key' | 'code'>): string | null {
+export function normalizeEventKey(
+  e: Pick<KeyboardEvent, 'key' | 'code'> & { shiftKey?: boolean }
+): string | null {
   const key = e.key || '';
   if (MODIFIER_ONLY_KEYS.has(key) || key === 'Escape') return null;
+
+  const code = e.code || '';
+  // On ISO European (DE/ES/IT/Nordic/PT/TR) and JIS layouts, Shift+Digit0..9 yields ASCII punctuation
+  // such as '/' or "'" that would otherwise hit VALID_SINGLE_KEYS instead of resolving to the digit key.
+  if (e.shiftKey && /^Digit[0-9]$/.test(code) && !/^[0-9]$/.test(key)) {
+    return code.slice(5);
+  }
 
   // Prefer logical e.key first so non-QWERTY layouts (AZERTY/QWERTZ/Dvorak) stay accurate;
   // fall back to physical e.code for shifted symbols ('!' -> Digit1), macOS Option/Dead keys, or non-Latin layouts.
   const fromKey = normalizeKeyToken(key);
   if (fromKey) return fromKey;
 
-  const code = e.code || '';
   if (code) {
     if (/^Key[A-Z]$/.test(code)) return code.slice(3);
     if (/^Digit[0-9]$/.test(code)) return code.slice(5);
@@ -386,11 +394,31 @@ export function acceleratorFromEvent(
   if (!isMac && e.metaKey) {
     return { ok: false, reason: 'unsupported' };
   }
-  if (!isMac && e.ctrlKey && e.altKey && Boolean(e.getModifierState?.('AltGraph'))) {
-    return { ok: false, reason: 'altgr' };
+  if (!isMac && e.ctrlKey && e.altKey) {
+    if (Boolean(e.getModifierState?.('AltGraph'))) {
+      return { ok: false, reason: 'altgr' };
+    }
+    const rawKey = e.key || '';
+    const code = e.code || '';
+    if (rawKey.length === 1 && !/[\x00-\x1f\x7f]/.test(rawKey)) {
+      // Protect European LeftCtrl+LeftAlt character composition (Polish 'ć', German '€'/'@'/'{', etc.)
+      if (rawKey.charCodeAt(0) > 0x7f) {
+        return { ok: false, reason: 'altgr' };
+      }
+      if (/^Key[A-Z]$/.test(code) && !/^[a-zA-Z]$/.test(rawKey)) {
+        return { ok: false, reason: 'altgr' };
+      }
+      if (/^Digit[0-9]$/.test(code) && !e.shiftKey && rawKey !== code.slice(5)) {
+        return { ok: false, reason: 'altgr' };
+      }
+    }
   }
 
-  const keyToken = normalizeEventKey({ key: e.key || '', code: e.code || '' });
+  const keyToken = normalizeEventKey({
+    key: e.key || '',
+    code: e.code || '',
+    shiftKey: Boolean(e.shiftKey),
+  });
   if (!keyToken) {
     return { ok: false, reason: 'unsupported' };
   }

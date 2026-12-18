@@ -120,10 +120,10 @@ async function atomicWriteFile(filePath, data, { maxRetries = 5, retryDelayMs = 
   const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf-8');
   const { targetPath, existingMode } = await resolveAtomicWriteTarget(filePath);
   const dir = path.dirname(targetPath);
-  const base = path.basename(targetPath);
+  await fs.promises.mkdir(dir, { recursive: true });
   const tmpPath = path.join(
     dir,
-    `.${base}.folio-tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    `.folio-tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`
   );
   let handle = null;
   try {

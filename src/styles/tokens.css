@@ -274,12 +274,12 @@
 [data-font='system'] {
   --font-sans: var(--user-font-sans, system-ui, sans-serif);
   --font-serif: var(--font-sans);
-  --source-font: var(--font-sans);
+  --source-font: var(--user-font-mono, var(--font-sans));
 }
 [data-font='custom'] {
   --font-sans: var(--custom-font-family, system-ui), system-ui, sans-serif;
   --font-serif: var(--font-sans);
-  --source-font: var(--font-sans);
+  --source-font: var(--user-font-mono, var(--font-sans));
 }
 
 /* Reading measure */

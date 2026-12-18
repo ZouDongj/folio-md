@@ -153,15 +153,25 @@ function isExecutableOrScriptPath(filePath) {
  * Resolves `targetPath` relative to `rootDir` and returns the normalized path only if it stays
  * strictly inside `rootDir` (or equals `rootDir` when `allowSelf` is true); otherwise returns null.
  */
-function resolveContainedPath(rootDir, targetPath, { allowSelf = false } = {}) {
+function resolveContainedPath(rootDir, targetPath, { allowSelf = false, platform = process.platform } = {}) {
   if (typeof rootDir !== 'string' || !rootDir.trim()) return null;
   if (typeof targetPath !== 'string' || !targetPath.trim()) return null;
   const root = path.resolve(rootDir);
   const candidate = path.resolve(root, targetPath);
-  const rel = path.relative(root, candidate);
-  if (!rel) return allowSelf ? candidate : null;
+  const caseInsensitive = platform === 'win32' || platform === 'darwin';
+  const cmpRoot = caseInsensitive ? root.toLowerCase() : root;
+  const cmpCandidate = caseInsensitive ? candidate.toLowerCase() : candidate;
+  const rel = path.relative(cmpRoot, cmpCandidate);
+  if (!rel) {
+    if (!caseInsensitive && candidate !== root) return null;
+    return allowSelf ? candidate : null;
+  }
   if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     return null;
+  }
+  if (!caseInsensitive) {
+    const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+    if (!candidate.startsWith(prefix)) return null;
   }
   return candidate;
 }

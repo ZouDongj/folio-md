@@ -65,10 +65,30 @@ export function prepareSvgForLightbox(svgEl: SVGElement, title: string): MediaLi
   };
 }
 
+export function scaleLightboxPanForStep(
+  oldZoom: number,
+  oldPan: LightboxPan,
+  delta: number
+): { zoom: number; pan: LightboxPan } {
+  const nextZoom = clampLightboxZoom(oldZoom + delta);
+  if (nextZoom === oldZoom || oldZoom <= 0) {
+    return { zoom: oldZoom, pan: oldPan };
+  }
+  const ratio = nextZoom / oldZoom;
+  return {
+    zoom: nextZoom,
+    pan: {
+      x: Math.round(oldPan.x * ratio * 100) / 100,
+      y: Math.round(oldPan.y * ratio * 100) / 100,
+    },
+  };
+}
+
 export function prepareImageForLightbox(
   imgEl: HTMLImageElement,
   fallbackTitle: string
 ): MediaLightboxItem | null {
+  if (imgEl.complete && imgEl.naturalWidth === 0) return null;
   const src = imgEl.currentSrc || imgEl.getAttribute('src') || '';
   if (!src) return null;
   const rect = imgEl.getBoundingClientRect();
@@ -96,6 +116,9 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
   );
 }
 
+const LIGHTBOX_FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 interface LightboxViewState {
   zoom: number;
   pan: LightboxPan;
@@ -119,6 +142,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({ item, language, on
   });
   const [isPanning, setIsPanning] = useState(false);
   const [measuredDims, setMeasuredDims] = useState<{ w: number; h: number } | null>(null);
+  const [imageLoadFailed, setImageLoadFailed] = useState(false);
 
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -152,6 +176,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({ item, language, on
   useLayoutEffect(() => {
     if (!item) {
       setMeasuredDims(null);
+      setImageLoadFailed(false);
       setIsPanning(false);
       panOriginRef.current = null;
       draggedRef.current = false;
@@ -161,7 +186,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({ item, language, on
       const prevFocus = previousFocusRef.current;
       previousFocusRef.current = null;
       if (prevFocus && prevFocus.isConnected) {
-        prevFocus.focus();
+        prevFocus.focus({ preventScroll: true });
       }
       return;
     }
@@ -170,6 +195,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({ item, language, on
       previousFocusRef.current = document.activeElement;
     }
     setMeasuredDims(null);
+    setImageLoadFailed(false);
     setIsPanning(false);
     userZoomedRef.current = false;
     draggedRef.current = false;
@@ -205,23 +231,53 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({ item, language, on
 
   const stepZoom = useCallback((delta: number) => {
     userZoomedRef.current = true;
-    setView((prev) => ({
-      zoom: clampLightboxZoom(prev.zoom + delta),
-      pan: prev.pan,
-      animate: true,
-    }));
+    setView((prev) => {
+      const next = scaleLightboxPanForStep(prev.zoom, prev.pan, delta);
+      if (next.zoom === prev.zoom) {
+        return prev;
+      }
+      return {
+        zoom: next.zoom,
+        pan: next.pan,
+        animate: true,
+      };
+    });
   }, []);
 
   // Register at MODAL tier so opening CommandPalette above Lightbox dismisses in strict LIFO order.
   useEscapeLayer(Boolean(item), onClose, ESCAPE_PRIORITY.MODAL);
 
-  // Keyboard zoom shortcuts while lightbox is open (never intercepting typing in overlays like CommandPalette)
+  // Keyboard zoom shortcuts and Tab/Shift+Tab focus trap while lightbox is open
   useEffect(() => {
     if (!item) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (document.querySelector('.palette-modal')) return;
+        const modal = modalRef.current;
+        if (!modal) return;
+        const focusables = Array.from(
+          modal.querySelectorAll<HTMLElement>(LIGHTBOX_FOCUSABLE_SELECTOR)
+        ).filter((el) => el.offsetParent !== null);
+        e.preventDefault();
+        if (focusables.length === 0) {
+          modal.focus({ preventScroll: true });
+          return;
+        }
+        const activeIdx = focusables.indexOf(document.activeElement as HTMLElement);
+        const nextEl = e.shiftKey
+          ? activeIdx <= 0
+            ? focusables[focusables.length - 1]
+            : focusables[activeIdx - 1]
+          : activeIdx === -1 || activeIdx >= focusables.length - 1
+            ? focusables[0]
+            : focusables[activeIdx + 1];
+        nextEl.focus({ preventScroll: true });
+        return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isEditableEventTarget(e.target)) return;
+      if (imageLoadFailed) return;
       if (e.key === '+' || e.key === '=') {
         e.preventDefault();
         stepZoom(LIGHTBOX_ZOOM_STEP);
@@ -238,7 +294,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({ item, language, on
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [item, stepZoom, handleFit, handleActual]);
+  }, [item, imageLoadFailed, stepZoom, handleFit, handleActual]);
 
   // Attach non-passive wheel listener so mouse-wheel zooming never scrolls the background document,
   // and update combined { zoom, pan } functionally so rapid wheel ticks never overwrite each other.
@@ -247,7 +303,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({ item, language, on
     if (!item || !body) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      if (e.deltaY === 0) return;
+      if (imageLoadFailed || e.deltaY === 0) return;
       userZoomedRef.current = true;
       const rect = body.getBoundingClientRect();
       const cursorX = e.clientX - (rect.left + rect.width / 2);
@@ -259,7 +315,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({ item, language, on
     };
     body.addEventListener('wheel', onWheel, { passive: false });
     return () => body.removeEventListener('wheel', onWheel);
-  }, [item]);
+  }, [item, imageLoadFailed]);
 
   // Guarantee drag state cleans up even if pointer is released outside `.lightbox-body` pre-threshold or window blurs
   useEffect(() => {
@@ -400,7 +456,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({ item, language, on
               onClick={() => stepZoom(-LIGHTBOX_ZOOM_STEP)}
               title={msg.preview.zoomOutTitle}
               aria-label={msg.preview.zoomOutTitle}
-              disabled={view.zoom <= MIN_LIGHTBOX_ZOOM}
+              disabled={imageLoadFailed || view.zoom <= MIN_LIGHTBOX_ZOOM}
             >
               <Minus size={14} />
             </button>
@@ -410,6 +466,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({ item, language, on
               data-lightbox-action="zoom-reset"
               onClick={handleFit}
               title={msg.preview.zoomFit}
+              disabled={imageLoadFailed}
             >
               {Math.round(view.zoom * 100)}%
             </button>
@@ -420,7 +477,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({ item, language, on
               onClick={() => stepZoom(LIGHTBOX_ZOOM_STEP)}
               title={msg.preview.zoomInTitle}
               aria-label={msg.preview.zoomInTitle}
-              disabled={view.zoom >= MAX_LIGHTBOX_ZOOM}
+              disabled={imageLoadFailed || view.zoom >= MAX_LIGHTBOX_ZOOM}
             >
               <Plus size={14} />
             </button>
@@ -429,6 +486,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({ item, language, on
               className="lightbox-action-btn"
               data-lightbox-action="zoom-fit"
               onClick={handleFit}
+              disabled={imageLoadFailed}
             >
               {msg.preview.zoomFit}
             </button>
@@ -437,6 +495,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({ item, language, on
               className="lightbox-action-btn"
               data-lightbox-action="zoom-actual"
               onClick={handleActual}
+              disabled={imageLoadFailed}
             >
               {msg.preview.zoomActual}
             </button>
@@ -475,6 +534,13 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({ item, language, on
               onDoubleClick={handleMediaDoubleClick}
               dangerouslySetInnerHTML={{ __html: item.svgHtml }}
             />
+          ) : imageLoadFailed ? (
+            <div className="lightbox-error" role="status" data-lightbox-error="true">
+              <div className="lightbox-error-title">
+                {language === 'zh-CN' ? '图片加载失败' : 'Failed to load image'}
+              </div>
+              {item.alt && <div className="lightbox-error-sub">{item.alt}</div>}
+            </div>
           ) : (
             <div
               className={stageClass}
@@ -488,9 +554,13 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({ item, language, on
                 alt={item.alt}
                 draggable={false}
                 className="lightbox-image"
+                onError={() => {
+                  setImageLoadFailed(true);
+                }}
                 onLoad={(e) => {
                   const img = e.currentTarget;
                   if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    setImageLoadFailed(false);
                     const dims = { w: img.naturalWidth, h: img.naturalHeight };
                     setMeasuredDims(dims);
                     if (!userZoomedRef.current) {

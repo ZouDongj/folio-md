@@ -180,7 +180,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             data-action="expand-sidebar"
             onClick={() =>
               settings.focusMode
-                ? onToggleFocus()
+                ? onUpdateSettings({ focusMode: false, showLeftSidebar: true })
                 : onUpdateSettings({ showLeftSidebar: true })
             }
             title={`${msg.topbar.expandSidebar} (${sidebarShortcut})`}

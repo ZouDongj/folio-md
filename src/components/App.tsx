@@ -852,8 +852,8 @@ export const App: React.FC = () => {
   }, [settings.language, pushToast, msg]);
 
   const loadFolder = useCallback(
-    async (targetFolderPath: string) => {
-      if (!window.folioAPI) return;
+    async (targetFolderPath: string): Promise<boolean> => {
+      if (!window.folioAPI) return false;
       const res = await window.folioAPI.readFolderTree(targetFolderPath);
       if (res.ok && res.folderPath && res.tree) {
         setFolderPath(res.folderPath);
@@ -866,9 +866,11 @@ export const App: React.FC = () => {
           focusMode: false,
         });
         window.folioAPI.watchFolder(res.folderPath);
+        return true;
       } else if (res.error) {
         pushToast(res.error, true);
       }
+      return false;
     },
     [updateSettings, pushToast]
   );
@@ -1340,8 +1342,10 @@ export const App: React.FC = () => {
 
   const handleRefreshFolder = useCallback(async () => {
     if (folderPath) {
-      await loadFolder(folderPath);
-      pushToast(msg.toasts.folderRefreshed);
+      const ok = await loadFolder(folderPath);
+      if (ok) {
+        pushToast(msg.toasts.folderRefreshed);
+      }
     }
   }, [folderPath, loadFolder, pushToast, msg]);
 
@@ -1355,7 +1359,9 @@ export const App: React.FC = () => {
       }
       await loadFolder(folderPath);
       await openFilePath(res.filePath);
-      updateSettings({ viewMode: 'split' });
+      if (settingsRef.current.viewMode === 'read') {
+        updateSettings({ viewMode: 'split' });
+      }
       pushToast(msg.toasts.createdFile(res.name || fileName));
       return true;
     },
@@ -2198,19 +2204,72 @@ export const App: React.FC = () => {
           }
           return;
         }
-        await openFilePath(resolvedPath);
-        if (hash) {
-          setTimeout(() => {
-            try {
-              const targetId = decodeURIComponent(hash);
-              const dest = previewArticleRef.current?.querySelector(
-                `[id="${CSS.escape(targetId)}"]`
-              );
-              dest?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            } catch {
-              // ignore invalid hash
+        const trimmedHash = (hash || '').trim().replace(/^#/, '');
+        const currentTab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+        const switchingTab =
+          !currentTab?.filePath ||
+          normalizePathKey(currentTab.filePath) !== normalizePathKey(resolvedPath);
+        if (switchingTab && trimmedHash) {
+          suppressNextScrollRestoreRef.current = true;
+        }
+        const opened = await openFilePath(resolvedPath);
+        if (!opened) {
+          suppressNextScrollRestoreRef.current = false;
+          return;
+        }
+        if (trimmedHash) {
+          setRestoreScrollRequest(null);
+          let decodedHash = trimmedHash;
+          try {
+            decodedHash = decodeURIComponent(trimmedHash);
+          } catch {
+            // Keep raw hash if percent-encoding is malformed
+          }
+          const targetTab = tabsRef.current.find(
+            (t) => t.filePath && normalizePathKey(t.filePath) === normalizePathKey(resolvedPath)
+          );
+          if (targetTab) {
+            const { toc } = renderMarkdown(
+              targetTab.content,
+              targetTab.dirPath,
+              settingsRef.current.language
+            );
+            const normalizedHash = decodedHash.trim().toLowerCase();
+            const slugCandidate = normalizedHash.replace(/\s+/g, '-');
+            const matchedToc =
+              toc.find((item) => item.id === decodedHash) ||
+              toc.find((item) => item.id.toLowerCase() === normalizedHash) ||
+              toc.find((item) => item.id.toLowerCase() === slugCandidate) ||
+              toc.find((item) => item.text.trim().toLowerCase() === normalizedHash);
+            const resolvedId = matchedToc ? matchedToc.id : decodedHash;
+            const token = Date.now() + Math.random();
+            const currentView = settingsRef.current.viewMode;
+            const currentEditor = settingsRef.current.editorMode;
+            if (currentView === 'read' || currentView === 'split') {
+              setPreviewScrollRequest({
+                tabId: targetTab.id,
+                id: resolvedId,
+                token,
+                instant: false,
+              });
             }
-          }, 120);
+            if (
+              (currentView === 'split' ||
+                (currentView === 'edit' &&
+                  (currentEditor === 'live' || currentEditor === 'source'))) &&
+              matchedToc &&
+              typeof matchedToc.line === 'number'
+            ) {
+              setEditorScrollRequest({
+                tabId: targetTab.id,
+                line: matchedToc.line,
+                token,
+              });
+            }
+            if (matchedToc) {
+              setActiveHeadingId(matchedToc.id);
+            }
+          }
         }
       } else {
         pushToast(msg.toasts.cannotOpenFile, true);
@@ -2232,7 +2291,10 @@ export const App: React.FC = () => {
     if (!preview) return;
     const maxScroll = preview.scrollHeight - preview.clientHeight;
     if (maxScroll > 0) {
-      preview.scrollTop = ratio * maxScroll;
+      preview.scrollTo({
+        top: ratio * maxScroll,
+        behavior: 'instant' as ScrollBehavior,
+      });
     }
   }, []);
 
@@ -2803,14 +2865,32 @@ export const App: React.FC = () => {
                 setFindQuery(q);
                 setFindIndex(0);
               }}
-              onNext={() =>
-                setFindIndex((idx) => (findMatchCount > 0 ? (idx + 1) % findMatchCount : 0))
-              }
-              onPrev={() =>
+              onNext={() => {
+                if (findMatchCount === 1) {
+                  const target =
+                    previewArticleRef.current?.querySelector<HTMLElement>(
+                      'mark.folio-find-hit.current'
+                    ) ||
+                    stageBodyRef.current?.querySelector<HTMLElement>('.folio-find-hit.current');
+                  target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  return;
+                }
+                setFindIndex((idx) => (findMatchCount > 0 ? (idx + 1) % findMatchCount : 0));
+              }}
+              onPrev={() => {
+                if (findMatchCount === 1) {
+                  const target =
+                    previewArticleRef.current?.querySelector<HTMLElement>(
+                      'mark.folio-find-hit.current'
+                    ) ||
+                    stageBodyRef.current?.querySelector<HTMLElement>('.folio-find-hit.current');
+                  target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  return;
+                }
                 setFindIndex((idx) =>
                   findMatchCount > 0 ? (idx - 1 + findMatchCount) % findMatchCount : 0
-                )
-              }
+                );
+              }}
               onClose={closeFind}
             />
           )}

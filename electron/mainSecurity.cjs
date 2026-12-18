@@ -23,9 +23,32 @@ const CLI_VALUE_FLAGS = new Set([
   '--crash-dumps-dir',
 ]);
 
+const DEFAULT_REALPATH_SYNC =
+  typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native : fs.realpathSync;
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
+const INVALID_FILENAME_CHARS_RE = /[\x00-\x1f\x7f*?"<>|]/;
+const WINDOWS_RESERVED_FILENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
 function normalizeComparablePath(p, platform = process.platform) {
   const resolved = path.resolve(p);
   return platform === 'win32' || platform === 'darwin' ? resolved.toLowerCase() : resolved;
+}
+
+function isAllowedExternalUrl(rawUrl, { allowMailto = true } = {}) {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (!ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol)) return false;
+    if (parsed.protocol === 'mailto:') {
+      if (!allowMailto) return false;
+      return trimmed.slice('mailto:'.length).trim().length > 0;
+    }
+    return Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -37,7 +60,7 @@ function createMediaAuthorizer({
   platform = process.platform,
   homedir = () => os.homedir(),
   tmpdir = () => os.tmpdir(),
-  realpathSync = fs.realpathSync,
+  realpathSync = DEFAULT_REALPATH_SYNC,
 } = {}) {
   const roots = new Set();
   const attachmentRoots = new Set();
@@ -153,12 +176,12 @@ function createMediaAuthorizer({
     const normalized = path.resolve(candidatePath);
     if (isUncPath(normalized)) return false;
     for (const root of roots) {
-      if (resolveContainedPath(root, normalized, { allowSelf: false })) {
+      if (resolveContainedPath(root, normalized, { allowSelf: false, platform })) {
         return true;
       }
     }
     for (const root of attachmentRoots) {
-      if (resolveContainedPath(root, normalized, { allowSelf: false })) {
+      if (resolveContainedPath(root, normalized, { allowSelf: false, platform })) {
         return true;
       }
     }
@@ -202,7 +225,7 @@ function isAllowedAppNavigationUrl(
   }
 }
 
-function extractPathFromArgv(
+function extractPathsFromArgv(
   argv,
   cwd = process.cwd(),
   {
@@ -211,10 +234,14 @@ function extractPathFromArgv(
     isThemePackagePath = () => false,
     existsSync = fs.existsSync,
     statSync = fs.statSync,
+    platform = process.platform,
   } = {}
 ) {
   const args = isPackaged ? argv.slice(1) : argv.slice(2);
   const baseDir = typeof cwd === 'string' && cwd.trim() ? cwd : process.cwd();
+  const results = [];
+  const seen = new Set();
+
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (!arg) continue;
@@ -231,31 +258,45 @@ function extractPathFromArgv(
       if (isUncPath(resolved)) continue;
       if (existsSync(resolved)) {
         const stat = statSync(resolved);
-        if (stat.isDirectory()) return resolved;
-        if (
-          stat.isFile() &&
-          (mdExtensions.has(path.extname(resolved).toLowerCase()) || isThemePackagePath(resolved))
-        ) {
-          return resolved;
+        const accepted =
+          stat.isDirectory() ||
+          (stat.isFile() &&
+            (mdExtensions.has(path.extname(resolved).toLowerCase()) || isThemePackagePath(resolved)));
+        if (accepted) {
+          const key = normalizeComparablePath(resolved, platform);
+          if (!seen.has(key)) {
+            seen.add(key);
+            results.push(resolved);
+          }
         }
       }
     } catch {
       // ignore invalid paths
     }
   }
-  return null;
+  return results;
+}
+
+function extractPathFromArgv(argv, cwd = process.cwd(), options = {}) {
+  return extractPathsFromArgv(argv, cwd, options)[0] || null;
 }
 
 function validateCreateFileInFolder(folderPath, fileName) {
   if (typeof folderPath !== 'string' || !folderPath.trim() || isUncPath(folderPath)) {
     return { ok: false, reason: 'invalid' };
   }
-  const trimmed = typeof fileName === 'string' ? fileName.trim() : '';
+  if (typeof fileName !== 'string') {
+    return { ok: false, reason: 'invalid' };
+  }
+  // Reject control characters and trailing dots/spaces before trimming
+  if (INVALID_FILENAME_CHARS_RE.test(fileName) || /[. ]$/.test(fileName)) {
+    return { ok: false, reason: 'invalid' };
+  }
+  const trimmed = fileName.trim();
   if (
     !trimmed ||
     trimmed === '.' ||
     trimmed === '..' ||
-    trimmed.includes('\0') ||
     trimmed.includes('/') ||
     trimmed.includes('\\') ||
     trimmed.includes(':')
@@ -263,6 +304,9 @@ function validateCreateFileInFolder(folderPath, fileName) {
     return { ok: false, reason: 'invalid' };
   }
   const cleanName = /\.md$/i.test(trimmed) ? trimmed : `${trimmed}.md`;
+  if (WINDOWS_RESERVED_FILENAME_RE.test(cleanName)) {
+    return { ok: false, reason: 'invalid' };
+  }
   const targetPath = resolveContainedPath(folderPath, cleanName);
   if (!targetPath || path.dirname(targetPath) !== path.resolve(folderPath)) {
     return { ok: false, reason: 'invalid' };
@@ -286,8 +330,10 @@ function shouldIgnoreFolderWatchEvent(changedName, ignoredDirs) {
 module.exports = {
   CLI_VALUE_FLAGS,
   normalizeComparablePath,
+  isAllowedExternalUrl,
   createMediaAuthorizer,
   isAllowedAppNavigationUrl,
+  extractPathsFromArgv,
   extractPathFromArgv,
   validateCreateFileInFolder,
   shouldIgnoreFolderWatchEvent,

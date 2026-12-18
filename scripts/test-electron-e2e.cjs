@@ -1,4 +1,4 @@
-const { app, BrowserWindow, session } = require('electron');
+const { app, BrowserWindow, net, protocol, session } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -40,6 +40,19 @@ const {
   inlineLocalImagesInHtml,
   inlineExportFontsInHtml,
 } = require('../electron/exportAssets.cjs');
+
+const { resolveContainedPath } = require('../electron/mediaTypes.cjs');
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'folio-file',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+    },
+  },
+]);
 
 const REPO_DIR = path.join(__dirname, '..');
 const DIST_DIR = path.join(REPO_DIR, 'dist');
@@ -2278,10 +2291,35 @@ async function runTests() {
     await require('./test-wp5-attachment-dir.cjs')({ url, tmpDir });
     await require('./test-wp6-font-chain.cjs')({ url, tmpDir });
     await require('./test-wp7-table-and-sync.cjs')({ url, tmpDir });
-    await require('./test-s1-stability.cjs')({ url, tmpDir });
+    // Serve tmpDir media over folio-file:// for S1's real on-disk diagram.png fixture (matching main.cjs)
+    const attachTmpFolioFileHandler = (ses) => {
+      if (ses.protocol.isProtocolHandled('folio-file')) return;
+      ses.protocol.handle('folio-file', async (request) => {
+        try {
+          const parsed = new URL(request.url);
+          const rawPath = parsed.searchParams.get('path');
+          if (!rawPath) return new Response('Not found', { status: 404 });
+          const realPath = await fs.promises.realpath(path.normalize(rawPath));
+          const realTmp = await fs.promises.realpath(tmpDir);
+          if (!resolveContainedPath(realTmp, realPath, { allowSelf: false })) {
+            return new Response('Forbidden', { status: 403 });
+          }
+          return net.fetch(pathToFileURL(realPath).href, { bypassCustomProtocolHandlers: true });
+        } catch {
+          return new Response('Not found', { status: 404 });
+        }
+      });
+    };
+    app.on('session-created', attachTmpFolioFileHandler);
+    try {
+      await require('./test-s1-stability.cjs')({ url, tmpDir });
+    } finally {
+      app.off('session-created', attachTmpFolioFileHandler);
+    }
     await require('./test-s2-live-preview.cjs')({ url, tmpDir });
     await require('./test-s3-preview-export.cjs')({ url, tmpDir });
     await require('./test-s4-editors.cjs')({ url, tmpDir });
+    await require('./test-s5-main-ux.cjs')({ url, tmpDir });
     console.log('\nALL REGRESSION TESTS PASSED!');
   } finally {
     if (win && !win.isDestroyed()) win.destroy();
