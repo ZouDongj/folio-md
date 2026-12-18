@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Bold,
   CheckSquare,
@@ -138,6 +138,11 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const pendingSelectionRef = useRef<{ start: number; end: number; focus?: boolean } | null>(null);
+  const [selectionReqTick, setSelectionReqTick] = useState(0);
+  const scheduleSelection = (start: number, end: number, focus = false) => {
+    pendingSelectionRef.current = { start, end, focus };
+    setSelectionReqTick((t) => t + 1);
+  };
   const suppressScrollSyncUntilRef = useRef<number>(0);
   const lastHandledScrollTokenRef = useRef<number>(0);
   const isComposingRef = useRef<boolean>(false);
@@ -242,7 +247,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     entry.lastPushAt = 0;
     entry.lastDelta = 0;
     const snap = entry.stack[nextIdx];
-    pendingSelectionRef.current = { start: snap.start, end: snap.end, focus: true };
+    scheduleSelection(snap.start, snap.end, true);
     onChange(snap.text);
     return true;
   };
@@ -254,11 +259,15 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     const el = textareaRef.current;
     if (!el) return;
     if (pending.focus) el.focus();
-    el.setSelectionRange(pending.start, pending.end);
-  }, [normalizedValue]);
+    const len = el.value.length;
+    const start = Math.max(0, Math.min(pending.start, len));
+    const end = Math.max(start, Math.min(pending.end, len));
+    el.setSelectionRange(start, end);
+  }, [normalizedValue, selectionReqTick]);
 
   useEffect(() => {
     isComposingRef.current = false;
+    pendingSelectionRef.current = null;
   }, [tabId]);
 
   useEffect(() => {
@@ -267,17 +276,23 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabId, normalizedValue]);
 
-  // In pure Source Edit mode (solo=true), provide full Ctrl+F match count & jump-to-selection
+  // In pure Source Edit mode (solo=true), provide full Ctrl+F match count & jump-to-selection.
+  // Use an escaped case-insensitive RegExp directly on normalizedValue so Unicode length-expanding
+  // characters (e.g. Turkish U+0130) never shift or drop match offsets.
   const findMatches = useMemo(() => {
     if (!solo) return [] as Array<{ start: number; end: number }>;
-    const q = findQuery.trim().toLowerCase();
+    const q = findQuery.trim();
     if (!q) return [] as Array<{ start: number; end: number }>;
-    const lower = normalizedValue.toLowerCase();
+    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(escaped, 'gi');
     const hits: Array<{ start: number; end: number }> = [];
-    let pos = lower.indexOf(q);
-    while (pos !== -1) {
-      hits.push({ start: pos, end: pos + q.length });
-      pos = lower.indexOf(q, pos + q.length);
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(normalizedValue)) !== null) {
+      if (match[0].length === 0) {
+        re.lastIndex += 1;
+        continue;
+      }
+      hits.push({ start: match.index, end: match.index + match[0].length });
     }
     return hits;
   }, [solo, normalizedValue, findQuery]);
@@ -315,7 +330,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     const next = current.slice(0, start) + before + selected + after + current.slice(end);
     const selStart = start + before.length;
     const selEnd = selStart + selected.length;
-    pendingSelectionRef.current = { start: selStart, end: selEnd, focus: true };
+    scheduleSelection(selStart, selEnd, true);
     commitChange(next, selStart, selEnd, true);
   };
 
@@ -337,7 +352,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     const next = current.slice(0, blockStart) + updated + current.slice(blockEnd);
     const nextStart = start + prefix.length;
     const nextEnd = end === start ? nextStart : end + prefix.length * lines.length;
-    pendingSelectionRef.current = { start: nextStart, end: nextEnd, focus: true };
+    scheduleSelection(nextStart, nextEnd, true);
     commitChange(next, nextStart, nextEnd, true);
   };
 
@@ -371,11 +386,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       commandId,
       insertLabels
     );
-    pendingSelectionRef.current = {
-      start: result.selectionStart,
-      end: result.selectionEnd,
-      focus: true,
-    };
+    scheduleSelection(result.selectionStart, result.selectionEnd, true);
     commitChange(result.text, result.selectionStart, result.selectionEnd, true);
   };
 
@@ -413,7 +424,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
 
       if (!isBlockMode) {
         const next = current.slice(0, start) + '  ' + current.slice(end);
-        pendingSelectionRef.current = { start: start + 2, end: start + 2 };
+        scheduleSelection(start + 2, start + 2);
         commitChange(next, start + 2, start + 2, true);
         return;
       }
@@ -428,7 +439,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         const next = current.slice(0, lineStart) + indented + current.slice(blockEnd);
         const nextStart = start + 2;
         const nextEnd = end + 2 * lines.length;
-        pendingSelectionRef.current = { start: nextStart, end: nextEnd };
+        scheduleSelection(nextStart, nextEnd);
         commitChange(next, nextStart, nextEnd, true);
       } else {
         let removedFirst = 0;
@@ -444,8 +455,20 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         if (totalRemoved === 0) return;
         const next = current.slice(0, lineStart) + outdented.join('\n') + current.slice(blockEnd);
         const nextStart = Math.max(lineStart, start - removedFirst);
-        const nextEnd = Math.max(nextStart, end - totalRemoved);
-        pendingSelectionRef.current = { start: nextStart, end: nextEnd };
+        // Track the start offset of the last affected line so outdenting a selection that ends
+        // inside the last line's leading whitespace never pulls selectionEnd backward across `\n`.
+        let newLastLineStart = lineStart;
+        for (let i = 0; i < outdented.length - 1; i++) {
+          newLastLineStart += outdented[i].length + 1;
+        }
+        const shiftedEnd = Math.min(next.length, end - totalRemoved);
+        const nextEnd =
+          end === start
+            ? nextStart
+            : end > blockEnd
+              ? Math.max(nextStart, shiftedEnd)
+              : Math.max(nextStart, newLastLineStart, shiftedEnd);
+        scheduleSelection(nextStart, nextEnd);
         commitChange(next, nextStart, nextEnd, true);
       }
       return;
@@ -526,7 +549,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     const snippet = images.map((img) => formatMarkdownImage(img.relativePath, img.alt)).join('\n');
     const next = current.slice(0, start) + snippet + current.slice(end);
     const nextPos = start + snippet.length;
-    pendingSelectionRef.current = { start: nextPos, end: nextPos, focus: true };
+    scheduleSelection(nextPos, nextPos, true);
     commitChange(next, nextPos, nextPos, true);
   };
 
@@ -770,6 +793,15 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         onKeyDown={handleKeyDown}
         onPaste={handlePaste}
         onScroll={handleScroll}
+        onMouseDown={() => {
+          pendingSelectionRef.current = null;
+        }}
+        onSelect={() => {
+          pendingSelectionRef.current = null;
+        }}
+        onBlur={() => {
+          pendingSelectionRef.current = null;
+        }}
         placeholder={msg.editor.sourcePlaceholder}
       />
     </section>

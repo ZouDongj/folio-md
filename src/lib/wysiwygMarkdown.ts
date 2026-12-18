@@ -2,6 +2,7 @@ import MarkdownIt from 'markdown-it';
 import taskLists from 'markdown-it-task-lists';
 import DOMPurify from 'dompurify';
 import TurndownService from 'turndown';
+import { escapeMarkdownImageAlt } from './editorImages';
 import { SAFE_URI_REGEXP, mathPlugin, resolveLocalPath } from './markdown';
 
 interface EditorParseEnv {
@@ -97,19 +98,21 @@ function createEditorMarkdownParser(): InstanceType<typeof MarkdownIt> {
     const token = tokens[idx];
     const rawSrc = token.attrGet('src');
     const src = rawSrc != null ? String(rawSrc) : null;
-    if (src && !/^(https?:|data:|blob:|folio-file:|file:)/i.test(src) && !/^[\\/]{2}/.test(src)) {
+    if (
+      src &&
+      !/^(https?:|data:|blob:|folio-file:|file:)/i.test(src) &&
+      !/^(?:[\\/]{2}|%5c%5c)/i.test(src)
+    ) {
       const isWinDrive = /^[a-zA-Z]:(?:[/\\]|%5c)/i.test(src);
       const isPosixAbs = /^\/(?!\/)/.test(src);
+      let origSrc = src;
+      try {
+        origSrc = decodeURIComponent(src);
+      } catch {
+        origSrc = src.replace(/%5c/gi, '\\');
+      }
+      token.attrSet('data-orig-src', origSrc);
       if (isWinDrive || isPosixAbs || parseEnv?.dirPath) {
-        let origSrc = src;
-        if (isWinDrive || isPosixAbs) {
-          try {
-            origSrc = decodeURIComponent(src);
-          } catch {
-            origSrc = src.replace(/%5c/gi, '\\');
-          }
-        }
-        token.attrSet('data-orig-src', origSrc);
         const abs =
           isWinDrive || isPosixAbs
             ? resolveLocalPath('', src)
@@ -268,13 +271,13 @@ function createMarkdownSerializer(): TurndownService {
     filter: 'img',
     replacement: (_content, node) => {
       const el = node as HTMLImageElement;
-      const alt = (el.getAttribute('alt') || '').replace(/\]/g, '\\]');
+      const alt = escapeMarkdownImageAlt(el.getAttribute('alt') || '');
       const src = el.getAttribute('data-orig-src') || el.getAttribute('src') || '';
       const title = el.getAttribute('title');
       if (!src) return '';
-      const formattedSrc = /[\s()]/.test(src) ? `<${src}>` : src;
+      const formattedSrc = /[\s()<>]/.test(src) ? `<${src}>` : src;
       return title
-        ? `![${alt}](${formattedSrc} "${title.replace(/"/g, '\\"')}")`
+        ? `![${alt}](${formattedSrc} "${title.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}")`
         : `![${alt}](${formattedSrc})`;
     },
   });
@@ -288,12 +291,59 @@ function createMarkdownSerializer(): TurndownService {
     replacement: (_content, node) => serializeFencedCodeBlock(node as Element),
   });
 
-  // TipTap TaskList container
+  const isInsideListItemContainer = (node: Node): boolean => {
+    const parent = node.parentNode as Element | null;
+    if (!parent) return false;
+    if (parent.nodeName === 'LI') return true;
+    return (
+      parent.nodeName === 'DIV' &&
+      parent.parentNode !== null &&
+      parent.parentNode.nodeName === 'LI' &&
+      ((parent.parentNode as Element).getAttribute('data-type') === 'taskItem' ||
+        (parent.parentNode as Element).hasAttribute('data-checked'))
+    );
+  };
+
+  const nextSignificantSibling = (node: Node): Node | null => {
+    let sib = node.nextSibling;
+    while (sib && sib.nodeType === 3 && !String(sib.nodeValue || '').trim()) {
+      sib = sib.nextSibling;
+    }
+    return sib;
+  };
+
+  // Keep tight list items tight when a paragraph is immediately followed by a nested list
+  td.addRule('tightListParagraph', {
+    filter: (node) => {
+      if (node.nodeName !== 'P' || !isInsideListItemContainer(node)) return false;
+      const next = nextSignificantSibling(node);
+      return Boolean(next && (next.nodeName === 'UL' || next.nodeName === 'OL'));
+    },
+    replacement: (content) => `\n\n${content}\n`,
+  });
+
+  // Nested bullet/ordered lists inside <li> or TipTap taskItem > <div> stay tightly attached
+  td.addRule('nestedList', {
+    filter: (node) =>
+      (node.nodeName === 'UL' || node.nodeName === 'OL') &&
+      (node as HTMLElement).getAttribute('data-type') !== 'taskList' &&
+      isInsideListItemContainer(node),
+    replacement: (content) => {
+      const trimmed = content.replace(/^\n+|\n+$/g, '');
+      return trimmed ? `\n${trimmed}\n` : '';
+    },
+  });
+
+  // TipTap TaskList container (single newline when nested inside a list/task item)
   td.addRule('taskList', {
     filter: (node) =>
       node.nodeName === 'UL' &&
       (node as HTMLElement).getAttribute('data-type') === 'taskList',
-    replacement: (content) => `\n\n${content.replace(/^\n+|\n+$/g, '')}\n\n`,
+    replacement: (content, node) => {
+      const trimmed = content.replace(/^\n+|\n+$/g, '');
+      if (!trimmed) return '';
+      return isInsideListItemContainer(node) ? `\n${trimmed}\n` : `\n\n${trimmed}\n\n`;
+    },
   });
 
   // TipTap TaskItem -> `- [x] ...` / `- [ ] ...`
@@ -335,7 +385,23 @@ function createMarkdownSerializer(): TurndownService {
     filter: 'table',
     replacement: (_content, node) => {
       const table = node as HTMLTableElement;
-      const rows = Array.from(table.querySelectorAll('tr'));
+      // Only collect direct child rows so any nested <table> inside a cell never duplicates rows
+      const rows: Element[] = [];
+      for (const child of Array.from(table.children)) {
+        if (child.nodeName === 'TR') {
+          rows.push(child);
+        } else if (
+          child.nodeName === 'THEAD' ||
+          child.nodeName === 'TBODY' ||
+          child.nodeName === 'TFOOT'
+        ) {
+          for (const row of Array.from(child.children)) {
+            if (row.nodeName === 'TR') {
+              rows.push(row);
+            }
+          }
+        }
+      }
       if (rows.length === 0) return '';
 
       const serializeCell = (cell: Element): string => {
@@ -452,6 +518,19 @@ export function splitYamlFrontmatter(source: string): { frontmatter: string; bod
     frontmatter: match[0],
     body: source.slice(match[0].length),
   };
+}
+
+/**
+ * Joins preserved leading YAML frontmatter with serialized Markdown body, ensuring a blank-line
+ * separator when a frontmatter-only document lacked a trailing newline so text is never glued to `---`.
+ */
+export function joinYamlFrontmatter(frontmatter: string, bodyMd: string): string {
+  if (!frontmatter) return bodyMd;
+  if (!bodyMd) return frontmatter;
+  if (!/\r?\n$/.test(frontmatter)) {
+    return `${frontmatter}\n\n${bodyMd}`;
+  }
+  return `${frontmatter}${bodyMd}`;
 }
 
 /**

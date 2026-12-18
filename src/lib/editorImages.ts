@@ -58,10 +58,18 @@ export function extractImageFilesFromDataTransfer(
 }
 
 /**
+ * Escapes `\`, `[`, and `]` in Markdown image alt text in exact order so filenames or alt strings
+ * containing square brackets or trailing backslashes never break Markdown image syntax.
+ */
+export function escapeMarkdownImageAlt(alt: string): string {
+  return alt.replace(/\\/g, '\\\\').replace(/\[/g, '\\[').replace(/\]/g, '\\]');
+}
+
+/**
  * Formats a Markdown image snippet, wrapping paths with spaces/parentheses in `<...>` per CommonMark.
  */
 export function formatMarkdownImage(relativePath: string, alt = ''): string {
-  const safeAlt = alt.replace(/[\r\n]+/g, ' ').replace(/\]/g, '\\]').trim();
+  const safeAlt = escapeMarkdownImageAlt(alt.replace(/[\r\n]+/g, ' ').trim());
   const formattedSrc = /[\s()<>]/.test(relativePath) ? `<${relativePath}>` : relativePath;
   return `![${safeAlt}](${formattedSrc})`;
 }

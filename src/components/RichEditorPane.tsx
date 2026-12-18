@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { EditorContent, Extension, Node as EditorNode, useEditor } from '@tiptap/react';
-import { DOMParser as ProseMirrorDOMParser } from '@tiptap/pm/model';
-import { EditorState, Plugin, PluginKey } from '@tiptap/pm/state';
+import { DOMParser as ProseMirrorDOMParser, type Node as ProseMirrorNode, type NodeType } from '@tiptap/pm/model';
+import { EditorState, Plugin, PluginKey, TextSelection, type Selection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import StarterKit from '@tiptap/starter-kit';
+import CodeMark from '@tiptap/extension-code';
+import CodeBlock from '@tiptap/extension-code-block';
 import { BulletList, OrderedList } from '@tiptap/extension-list';
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
 import TaskList from '@tiptap/extension-task-list';
@@ -38,7 +40,11 @@ import {
 import { getMessages } from '../lib/i18n';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../lib/escapeStack';
 import type { EditorInsertLabels } from '../lib/editorCommands';
-import { applyRichInsertCommand } from '../lib/richEditorCommands';
+import {
+  applyRichInsertCommand,
+  convertTextblocksToCodeBlockInTr,
+  selectionTouchesSourceBlock,
+} from '../lib/richEditorCommands';
 import {
   acceleratorFromEvent,
   formatShortcutForDisplay,
@@ -59,6 +65,7 @@ import { registerTabCacheClear, setActiveRichEditorFlusher } from '../lib/editor
 import { SAFE_URI_REGEXP } from '../lib/markdown';
 import {
   editorHtmlToMarkdown,
+  joinYamlFrontmatter,
   markdownToEditorHtml,
   splitYamlFrontmatter,
 } from '../lib/wysiwygMarkdown';
@@ -80,6 +87,49 @@ interface CachedTabEditorState {
   dirPath: string | null;
 }
 
+const MAX_PENDING_EMITTED = 24;
+const IMAGE_ESCAPE_BLOCK_TYPES = new Set<string>(['codeBlock', 'markdownSourceBlock']);
+
+function findSafeBlockInsertPos(
+  doc: ProseMirrorNode,
+  pos: number,
+  nodeType: NodeType
+): number | null {
+  const clamped = Math.max(0, Math.min(pos, doc.content.size));
+  const $pos = doc.resolve(clamped);
+  for (let depth = $pos.depth; depth >= 0; depth--) {
+    const parent = $pos.node(depth);
+    const insertPos = depth === $pos.depth ? clamped : $pos.after(depth + 1);
+    const $at = doc.resolve(insertPos);
+    const index = $at.index(depth);
+    if (parent.canReplaceWith(index, index, nodeType)) {
+      return insertPos;
+    }
+  }
+  return null;
+}
+
+function docHasRelativeImages(doc: ProseMirrorNode): boolean {
+  let hasRelative = false;
+  doc.descendants((node) => {
+    if (hasRelative) return false;
+    if (node.type.name === 'image') {
+      const orig = String(node.attrs.origSrc || node.attrs.src || '');
+      if (
+        orig &&
+        !/^(https?:|data:|blob:|folio-file:|file:)/i.test(orig) &&
+        !/^[a-zA-Z]:[/\\]/.test(orig) &&
+        !/^\/(?!\/)/.test(orig)
+      ) {
+        hasRelative = true;
+        return false;
+      }
+    }
+    return true;
+  });
+  return hasRelative;
+}
+
 function insertImagesIntoProseMirror(
   view: EditorView,
   insertAt: number,
@@ -87,9 +137,13 @@ function insertImagesIntoProseMirror(
   replaceTo?: number
 ): void {
   if (saved.length === 0 || view.isDestroyed) return;
-  const imageType = view.state.schema.nodes.image;
+  const schema = view.state.schema;
+  const imageType = schema.nodes.image;
+  const paragraphType = schema.nodes.paragraph;
   if (!imageType) return;
-  const docSize = view.state.doc.content.size;
+
+  const doc = view.state.doc;
+  const docSize = doc.content.size;
   const from = Math.max(0, Math.min(insertAt, docSize));
   const to = replaceTo !== undefined ? Math.max(from, Math.min(replaceTo, docSize)) : from;
   const nodes = saved.map((img) =>
@@ -99,10 +153,85 @@ function insertImagesIntoProseMirror(
       origSrc: img.relativePath,
     })
   );
-  const tr =
-    to > from
-      ? view.state.tr.replaceWith(from, to, nodes)
-      : view.state.tr.insert(from, nodes);
+  const nodesSize = nodes.reduce((sum, n) => sum + n.nodeSize, 0);
+
+  const $from = doc.resolve(from);
+  const $to = doc.resolve(to);
+
+  // Escape enclosing codeBlock or markdownSourceBlock (e.g. $$...$$) so inserting images never splits them
+  let blockEscapePos: number | null = null;
+  for (let d = 1; d <= $to.depth; d++) {
+    if (IMAGE_ESCAPE_BLOCK_TYPES.has($to.node(d).type.name)) {
+      blockEscapePos = $to.after(d);
+      break;
+    }
+  }
+  if (blockEscapePos === null) {
+    for (let d = 1; d <= $from.depth; d++) {
+      if (IMAGE_ESCAPE_BLOCK_TYPES.has($from.node(d).type.name)) {
+        blockEscapePos = Math.max($from.after(d), $to.depth >= 1 ? $to.after(1) : to);
+        break;
+      }
+    }
+  }
+
+  const tr = view.state.tr;
+  let targetPosAfterImages: number;
+
+  if (blockEscapePos !== null && paragraphType) {
+    const safePos = findSafeBlockInsertPos(tr.doc, blockEscapePos, paragraphType);
+    if (safePos === null) return;
+    const paraNode = paragraphType.create(null, nodes);
+    tr.insert(safePos, paraNode);
+    targetPosAfterImages = safePos + 1 + nodesSize;
+  } else {
+    // Escape enclosing markdownSourceInline (inline math, callout tag, footnote, inline HTML)
+    let toInlineDepth: number | null = null;
+    for (let d = $to.depth; d >= 1; d--) {
+      if ($to.node(d).type.name === 'markdownSourceInline') {
+        toInlineDepth = d;
+        break;
+      }
+    }
+    let fromInlineDepth: number | null = null;
+    for (let d = $from.depth; d >= 1; d--) {
+      if ($from.node(d).type.name === 'markdownSourceInline') {
+        fromInlineDepth = d;
+        break;
+      }
+    }
+
+    if (toInlineDepth !== null || fromInlineDepth !== null) {
+      const insertPos =
+        toInlineDepth !== null
+          ? $to.after(toInlineDepth)
+          : Math.max($from.after(fromInlineDepth!), to);
+      tr.insert(insertPos, nodes);
+      targetPosAfterImages = insertPos + nodesSize;
+    } else if (
+      $from.parent.isTextblock &&
+      $from.parent.canReplaceWith($from.index(), $from.index(), imageType)
+    ) {
+      if (to > from) {
+        tr.replaceWith(from, to, nodes);
+        targetPosAfterImages = tr.mapping.map(to, 1);
+      } else {
+        tr.insert(from, nodes);
+        targetPosAfterImages = tr.mapping.map(from, 1);
+      }
+    } else if (paragraphType) {
+      const safePos = findSafeBlockInsertPos(tr.doc, to, paragraphType);
+      if (safePos === null) return;
+      const paraNode = paragraphType.create(null, nodes);
+      tr.insert(safePos, paraNode);
+      targetPosAfterImages = safePos + 1 + nodesSize;
+    } else {
+      return;
+    }
+  }
+
+  const clampedTarget = Math.max(0, Math.min(targetPosAfterImages, tr.doc.content.size));
+  tr.setSelection(TextSelection.near(tr.doc.resolve(clampedTarget)));
   view.dispatch(tr.scrollIntoView());
   view.focus();
 }
@@ -142,15 +271,18 @@ function normalizeLinkHref(raw: string): string {
 }
 
 /**
- * Finds all case-insensitive phrase matches across formatting boundaries (e.g. `alpha **beta**`)
- * by concatenating each textblock's inline text and mapping character offsets to exact ProseMirror positions.
+ * Finds all case-insensitive phrase matches across formatting and `markdownSourceInline` boundaries
+ * by concatenating each textblock's inline text and matching with an escaped RegExp so Unicode
+ * case-folding length expansions (e.g. Turkish U+0130) never shift or drop ProseMirror offsets.
  */
 function collectDocMatches(
   doc: Parameters<typeof DecorationSet.create>[0],
   rawQuery: string
 ): Array<{ from: number; to: number }> {
-  const q = rawQuery.trim().toLowerCase();
+  const q = rawQuery.trim();
   if (!q) return [];
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(escaped, 'gi');
   const matches: Array<{ from: number; to: number }> = [];
 
   doc.descendants((node, pos) => {
@@ -166,6 +298,17 @@ function collectDocMatches(
           blockText += child.text[i];
           posMap.push(offset + i);
         }
+      } else if (child.type.name === 'markdownSourceInline') {
+        // Recurse into markdownSourceInline (math, callout tags, footnotes, inline HTML, escapes)
+        // mapping each inner UTF-16 code unit to its exact ProseMirror offset (`offset + 1 + innerRel + i`).
+        child.forEach((grandChild, innerRel) => {
+          if (grandChild.isText && grandChild.text) {
+            for (let i = 0; i < grandChild.text.length; i++) {
+              blockText += grandChild.text[i];
+              posMap.push(offset + 1 + innerRel + i);
+            }
+          }
+        });
       } else {
         // Non-text inline leaf (e.g. hardBreak or inline image) acts as a boundary separator
         blockText += '\u0000';
@@ -174,15 +317,18 @@ function collectDocMatches(
       offset += child.nodeSize;
     });
 
-    const lower = blockText.toLowerCase();
-    let idx = lower.indexOf(q);
-    while (idx !== -1) {
-      const from = posMap[idx];
-      const to = posMap[idx + q.length - 1] + 1;
-      if (from !== undefined && to !== undefined && to > from) {
-        matches.push({ from, to });
+    re.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(blockText)) !== null) {
+      if (match[0].length === 0) {
+        re.lastIndex += 1;
+        continue;
       }
-      idx = lower.indexOf(q, idx + q.length);
+      const from = posMap[match.index];
+      const toBase = posMap[match.index + match[0].length - 1];
+      if (from !== undefined && toBase !== undefined && toBase + 1 > from) {
+        matches.push({ from, to: toBase + 1 });
+      }
     }
 
     return false;
@@ -250,6 +396,144 @@ function markdownSourceNode(inline: boolean) {
 
 const MarkdownSourceBlock = markdownSourceNode(false);
 const MarkdownSourceInline = markdownSourceNode(true);
+
+// Allow links and emphasis marks (bold/italic/strike) to coexist around inline `code`
+// with lower mark priority so outer `<a>`/`<strong>`/`<em>`/`<s>` tags always wrap `<code>`.
+const FolioCode = CodeMark.extend({
+  priority: 50,
+  excludes: '',
+});
+
+const FolioCodeBlock = CodeBlock.extend({
+  addCommands() {
+    return {
+      ...this.parent?.(),
+      setCodeBlock:
+        (attributes) =>
+        ({ tr, dispatch, commands, can }) => {
+          // Never flatten markdownSourceBlock ($$...$$, raw HTML, footnotes) via clearNodes()
+          if (selectionTouchesSourceBlock(tr)) {
+            return false;
+          }
+          if (!dispatch) {
+            if (convertTextblocksToCodeBlockInTr(tr, attributes, true)) {
+              return true;
+            }
+            const { $from } = tr.selection;
+            if ($from.parent.type.name === this.name) {
+              return false;
+            }
+            return can().clearNodes();
+          }
+          if (convertTextblocksToCodeBlockInTr(tr, attributes)) {
+            dispatch(tr);
+            return true;
+          }
+          if (commands.clearNodes() && convertTextblocksToCodeBlockInTr(tr, attributes)) {
+            dispatch(tr);
+            return true;
+          }
+          return false;
+        },
+      toggleCodeBlock:
+        (attributes) =>
+        ({ editor: ed, commands }) => {
+          if (ed.isActive(this.name, attributes)) {
+            return commands.setNode('paragraph');
+          }
+          return commands.setCodeBlock(attributes);
+        },
+    };
+  },
+});
+
+const VISUALLY_HIDDEN_STYLE =
+  'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0';
+
+const FolioTaskItem = TaskItem.extend({
+  addNodeView() {
+    return ({ node, HTMLAttributes, getPos, editor }) => {
+      const listItem = document.createElement('li');
+      const checkboxWrapper = document.createElement('label');
+      const checkboxStyler = document.createElement('span');
+      const checkbox = document.createElement('input');
+      const content = document.createElement('div');
+      checkboxStyler.style.cssText = VISUALLY_HIDDEN_STYLE;
+
+      const updateA11Y = (currentNode: ProseMirrorNode) => {
+        const label = `Task item checkbox for ${currentNode.textContent || 'empty task item'}`;
+        checkbox.setAttribute('aria-label', label);
+        checkboxStyler.textContent = label;
+      };
+      updateA11Y(node);
+
+      checkboxWrapper.contentEditable = 'false';
+      checkbox.type = 'checkbox';
+      checkbox.addEventListener('mousedown', (event) => event.preventDefault());
+      checkbox.addEventListener('change', (event) => {
+        if (!editor.isEditable) {
+          checkbox.checked = !checkbox.checked;
+          return;
+        }
+        const { checked } = event.target as HTMLInputElement;
+        if (typeof getPos !== 'function') return;
+        const position = getPos();
+        if (typeof position !== 'number') return;
+
+        const tr = editor.state.tr;
+        const currentNode = tr.doc.nodeAt(position);
+        if (!currentNode) return;
+        tr.setNodeMarkup(position, undefined, {
+          ...currentNode.attrs,
+          checked,
+        });
+        // When clicking a checkbox outside the current selection (e.g. after scrolling far away
+        // from an off-screen caret), move selection into the clicked task item so subsequent typing
+        // never jumps back up to the stale off-screen caret.
+        const itemEnd = position + currentNode.nodeSize;
+        const { from, to } = tr.selection;
+        if (from < position || to > itemEnd) {
+          const firstChild = currentNode.firstChild;
+          const targetPos =
+            firstChild && firstChild.isTextblock
+              ? position + 1 + firstChild.nodeSize - 1
+              : position + 1;
+          tr.setSelection(
+            TextSelection.near(tr.doc.resolve(Math.min(targetPos, tr.doc.content.size)), -1)
+          );
+        }
+        editor.view.dispatch(tr);
+        editor.view.dom.focus({ preventScroll: true });
+      });
+
+      Object.entries(this.options.HTMLAttributes).forEach(([key, val]) => {
+        listItem.setAttribute(key, String(val));
+      });
+      listItem.setAttribute('data-type', this.name);
+      listItem.dataset.checked = String(Boolean(node.attrs.checked));
+      checkbox.checked = Boolean(node.attrs.checked);
+      checkboxWrapper.append(checkbox, checkboxStyler);
+      listItem.append(checkboxWrapper, content);
+      Object.entries(HTMLAttributes).forEach(([key, val]) => {
+        if (val !== null && val !== undefined) {
+          listItem.setAttribute(key, String(val));
+        }
+      });
+
+      return {
+        dom: listItem,
+        contentDOM: content,
+        update: (updatedNode) => {
+          if (updatedNode.type !== this.type) return false;
+          listItem.dataset.checked = String(Boolean(updatedNode.attrs.checked));
+          checkbox.checked = Boolean(updatedNode.attrs.checked);
+          updateA11Y(updatedNode);
+          return true;
+        },
+      };
+    };
+  },
+});
 
 const FolioImage = Image.extend({
   addAttributes() {
@@ -397,7 +681,8 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
   const lastTabIdRef = useRef<string>(tabId);
   const lastDirPathRef = useRef<string | null>(dirPath);
   const frontmatterRef = useRef<string>(initialContent.frontmatter);
-  const lastEmittedRef = useRef<string>(value);
+  const lastSerializedRef = useRef<string>(value);
+  const pendingEmittedRef = useRef<string[]>([]);
   const lastFindScrollKeyRef = useRef<string>('');
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -427,15 +712,21 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
         heading: { levels: [1, 2, 3, 4, 5, 6] },
         orderedList: false,
         bulletList: false,
+        code: false,
+        codeBlock: false,
         link: {
           openOnClick: false,
           autolink: true,
+          defaultProtocol: 'https',
+          shouldAutoLink: (url) => /^(?:https?:\/\/|mailto:|www\.)/i.test(url),
           isAllowedUri: (url) => SAFE_URI_REGEXP.test(url),
           HTMLAttributes: {
             rel: 'noopener noreferrer',
           },
         },
       }),
+      FolioCode,
+      FolioCodeBlock,
       Table.configure({
         resizable: false,
       }),
@@ -443,7 +734,7 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       FolioTableHeader,
       FolioTableCell,
       TaskList,
-      TaskItem.configure({
+      FolioTaskItem.configure({
         nested: true,
       }),
       FolioImage.configure({
@@ -547,10 +838,11 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
         if (imageFiles.length === 0) return false;
         event.preventDefault();
         const originTabId = lastTabIdRef.current;
-        const insertAt = view.state.selection.from;
+        const insertFrom = view.state.selection.from;
+        const insertTo = view.state.selection.to;
         void saveFn(imageFiles.map((file) => ({ file }))).then((saved) => {
           if (lastTabIdRef.current !== originTabId) return;
-          insertImagesIntoProseMirror(view, insertAt, saved);
+          insertImagesIntoProseMirror(view, insertFrom, saved, insertTo);
         });
         return true;
       },
@@ -588,7 +880,7 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
         if (ed.isDestroyed) return;
         hasPendingSyncRef.current = false;
         const bodyMd = editorHtmlToMarkdown(ed.getHTML());
-        const nextMd = frontmatterRef.current ? `${frontmatterRef.current}${bodyMd}` : bodyMd;
+        const nextMd = joinYamlFrontmatter(frontmatterRef.current, bodyMd);
         tabEditorStateCache.set(lastTabIdRef.current, {
           editor: ed,
           state: ed.state,
@@ -596,8 +888,13 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
           frontmatter: frontmatterRef.current,
           dirPath: lastDirPathRef.current,
         });
-        if (nextMd !== lastEmittedRef.current) {
-          lastEmittedRef.current = nextMd;
+        if (nextMd !== lastSerializedRef.current) {
+          lastSerializedRef.current = nextMd;
+          const pending = pendingEmittedRef.current;
+          pending.push(nextMd);
+          if (pending.length > MAX_PENDING_EMITTED) {
+            pending.splice(0, pending.length - MAX_PENDING_EMITTED);
+          }
           onChangeRef.current(lastTabIdRef.current, nextMd);
         }
       }, delay);
@@ -613,7 +910,7 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
     if (!editor || editor.isDestroyed || !hasPendingSyncRef.current) return;
     hasPendingSyncRef.current = false;
     const bodyMd = editorHtmlToMarkdown(editor.getHTML());
-    const nextMd = frontmatterRef.current ? `${frontmatterRef.current}${bodyMd}` : bodyMd;
+    const nextMd = joinYamlFrontmatter(frontmatterRef.current, bodyMd);
     tabEditorStateCache.set(lastTabIdRef.current, {
       editor,
       state: editor.state,
@@ -621,8 +918,13 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       frontmatter: frontmatterRef.current,
       dirPath: lastDirPathRef.current,
     });
-    if (nextMd !== lastEmittedRef.current) {
-      lastEmittedRef.current = nextMd;
+    if (nextMd !== lastSerializedRef.current) {
+      lastSerializedRef.current = nextMd;
+      const pending = pendingEmittedRef.current;
+      pending.push(nextMd);
+      if (pending.length > MAX_PENDING_EMITTED) {
+        pending.splice(0, pending.length - MAX_PENDING_EMITTED);
+      }
       onChangeRef.current(lastTabIdRef.current, nextMd);
     }
   }, [editor]);
@@ -640,7 +942,8 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       cached.dirPath === dirPath
     ) {
       frontmatterRef.current = cached.frontmatter;
-      lastEmittedRef.current = cached.markdown;
+      lastSerializedRef.current = cached.markdown;
+      pendingEmittedRef.current = [];
       editor.view.updateState(cached.state);
       forceToolbarSync((v) => v + 1);
     }
@@ -668,8 +971,40 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
     if (!editor) return;
     const prevTabId = lastTabIdRef.current;
     const prevDirPath = lastDirPathRef.current;
-    if (tabId === prevTabId && value === lastEmittedRef.current && dirPath === prevDirPath) {
-      return;
+
+    let isOwnDirChangeContent = false;
+    if (tabId === prevTabId) {
+      // Drop acknowledged React round-trips from our own emissions (FIFO queue prevents fast typing +
+      // Ctrl+S flush from misclassifying an earlier self-emission as an external reload).
+      const pending = pendingEmittedRef.current;
+      const matchIdx = pending.indexOf(value);
+      const isSelfEcho = matchIdx !== -1;
+      if (isSelfEcho) {
+        pending.splice(0, matchIdx + 1);
+      }
+
+      if (dirPath === prevDirPath) {
+        if (isSelfEcho || value === lastSerializedRef.current) {
+          return;
+        }
+      } else {
+        // In-place dirPath change (e.g. Save As)
+        flushSyncNow();
+        lastDirPathRef.current = dirPath;
+        isOwnDirChangeContent =
+          isSelfEcho || value === lastSerializedRef.current || pendingEmittedRef.current.length > 0;
+        if (isOwnDirChangeContent && !docHasRelativeImages(editor.state.doc)) {
+          // No relative image URLs need re-resolving: preserve live EditorState, undo stack, and caret!
+          tabEditorStateCache.set(tabId, {
+            editor,
+            state: editor.state,
+            markdown: lastSerializedRef.current,
+            frontmatter: frontmatterRef.current,
+            dirPath,
+          });
+          return;
+        }
+      }
     }
 
     // Flush any pending debounced edits & save outgoing tab's EditorState (preserving its undo/redo stack)
@@ -679,13 +1014,12 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       tabEditorStateCache.set(prevTabId, {
         editor,
         state: editor.state,
-        markdown: lastEmittedRef.current,
+        markdown: lastSerializedRef.current,
         frontmatter: frontmatterRef.current,
         dirPath: prevDirPath,
       });
-    } else if (dirPath !== prevDirPath) {
-      flushSyncNow();
-    } else if (syncTimerRef.current !== null) {
+      pendingEmittedRef.current = [];
+    } else if (dirPath === prevDirPath && syncTimerRef.current !== null) {
       window.clearTimeout(syncTimerRef.current);
       syncTimerRef.current = null;
       hasPendingSyncRef.current = false;
@@ -706,7 +1040,8 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
       cached.dirPath === dirPath
     ) {
       frontmatterRef.current = cached.frontmatter;
-      lastEmittedRef.current = cached.markdown;
+      lastSerializedRef.current = cached.markdown;
+      pendingEmittedRef.current = [];
       editor.view.updateState(cached.state);
       forceToolbarSync((v) => v + 1);
       return;
@@ -715,19 +1050,39 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
     // Otherwise create a brand-new ProseMirror EditorState with an isolated fresh history stack.
     // On an in-place dirPath change (e.g. Save As) with just-flushed edits, rebuild from the flushed markdown.
     const effectiveValue =
-      tabId === prevTabId && dirPath !== prevDirPath && value !== lastEmittedRef.current
-        ? lastEmittedRef.current
+      tabId === prevTabId && dirPath !== prevDirPath && isOwnDirChangeContent
+        ? lastSerializedRef.current
         : value;
     const { frontmatter, body } = splitYamlFrontmatter(effectiveValue);
     frontmatterRef.current = frontmatter;
-    lastEmittedRef.current = effectiveValue;
+    lastSerializedRef.current = effectiveValue;
+    if (tabId !== prevTabId || dirPath === prevDirPath) {
+      pendingEmittedRef.current = [];
+    }
+
+    const prevSelection = editor.state.selection;
+    const prevAnchor = prevSelection.anchor;
+    const prevHead = prevSelection.head;
 
     const html = markdownToEditorHtml(body, dirPath);
     const dom = document.createElement('div');
     dom.innerHTML = html;
     const newDoc = ProseMirrorDOMParser.fromSchema(editor.schema).parse(dom);
+
+    let preservedSelection: Selection | undefined;
+    if (tabId === prevTabId) {
+      const maxPos = newDoc.content.size;
+      const clampedHead = Math.max(0, Math.min(prevHead, maxPos));
+      const clampedAnchor = Math.max(0, Math.min(prevAnchor, maxPos));
+      preservedSelection =
+        clampedAnchor === clampedHead
+          ? TextSelection.near(newDoc.resolve(clampedHead), -1)
+          : TextSelection.between(newDoc.resolve(clampedAnchor), newDoc.resolve(clampedHead));
+    }
+
     const freshState = EditorState.create({
       doc: newDoc,
+      selection: preservedSelection,
       plugins: editor.state.plugins,
     });
     editor.view.updateState(freshState);
@@ -754,7 +1109,7 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
     const shouldScroll = Boolean(scrollKey && scrollKey !== lastFindScrollKeyRef.current);
     lastFindScrollKeyRef.current = scrollKey;
 
-    if (shouldScroll && matches.length > 0) {
+    if (shouldScroll && matches.length > 0 && !editor.isFocused && !editor.view.hasFocus()) {
       const activeIdx = Math.max(0, Math.min(findIndex, matches.length - 1));
       const hit = matches[activeIdx];
       requestAnimationFrame(() => {
@@ -788,9 +1143,34 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
 
   const applyLink = () => {
     if (!editor) return;
-    const normalized = normalizeLinkHref(linkUrl);
+    const raw = linkUrl.trim();
+    const normalized = normalizeLinkHref(raw);
     if (!normalized) {
       editor.chain().focus().extendMarkRange('link').unsetLink().run();
+    } else if (!SAFE_URI_REGEXP.test(normalized)) {
+      setLinkOpen(false);
+      return;
+    } else if (editor.state.selection.empty && !editor.isActive('link')) {
+      editor
+        .chain()
+        .focus()
+        .command(({ tr, dispatch }) => {
+          const linkMarkType = tr.doc.type.schema.marks.link;
+          if (!linkMarkType) return false;
+          const { from, to } = tr.selection;
+          const $from = tr.doc.resolve(from);
+          if (!$from.parent.type.allowsMarkType(linkMarkType)) {
+            return false;
+          }
+          const label = raw || normalized;
+          const linkMark = linkMarkType.create({ href: normalized });
+          tr.replaceWith(from, to, tr.doc.type.schema.text(label, [linkMark]));
+          tr.setSelection(TextSelection.create(tr.doc, from + label.length));
+          tr.removeStoredMark(linkMarkType);
+          if (dispatch) dispatch(tr.scrollIntoView());
+          return true;
+        })
+        .run();
     } else {
       editor.chain().focus().extendMarkRange('link').setLink({ href: normalized }).run();
     }
@@ -899,13 +1279,15 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
               onClick={async () => {
                 if (!editor || editor.isDestroyed) return;
                 const originTabId = lastTabIdRef.current;
+                const insertFrom = editor.state.selection.from;
+                const insertTo = editor.state.selection.to;
                 const saved = await onPickImages();
                 if (saved.length === 0 || editor.isDestroyed || lastTabIdRef.current !== originTabId) return;
                 insertImagesIntoProseMirror(
                   editor.view,
-                  editor.state.selection.from,
+                  insertFrom,
                   saved,
-                  editor.state.selection.to
+                  insertTo
                 );
               }}
               title={msg.editor.insertImage}
@@ -975,7 +1357,8 @@ export const RichEditorPane: React.FC<RichEditorPaneProps> = ({
           </button>
           <button
             type="button"
-            className={`editor-tool-btn ${inTable ? 'active' : ''}`}
+            className="editor-tool-btn"
+            data-action="insert-table"
             onClick={() => editor && applyRichInsertCommand(editor, 'editor.insertTable', insertLabels)}
             title={`${msg.editor.insertTable} (${fmtShortcut('editor.insertTable')})`}
           >

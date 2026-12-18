@@ -2281,6 +2281,7 @@ async function runTests() {
     await require('./test-s1-stability.cjs')({ url, tmpDir });
     await require('./test-s2-live-preview.cjs')({ url, tmpDir });
     await require('./test-s3-preview-export.cjs')({ url, tmpDir });
+    await require('./test-s4-editors.cjs')({ url, tmpDir });
     console.log('\nALL REGRESSION TESTS PASSED!');
   } finally {
     if (win && !win.isDestroyed()) win.destroy();
