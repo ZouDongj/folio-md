@@ -72,10 +72,132 @@ export function resolveLocalPath(baseDir: string, relPath: string): string {
   return baseParts.join('/');
 }
 
+/**
+ * Returns true if `rawSrc` represents a Windows UNC / protocol-relative network path
+ * (including raw `//`, `\\`, mixed `/\` / `\/`, percent-encoded `%5C%5C` / `%2F%2F`,
+ * `file://host/...`, `file:////host/...`, `file:///\\host/...`, or `folio-file://` wrapping UNC).
+ */
+export function isUncUri(rawSrc: string): boolean {
+  const trimmed = rawSrc.trim();
+  if (!trimmed) return false;
+
+  const hasLeadingDoubleSlash = (val: string): boolean => /^[\\/]{2}/.test(val);
+
+  // Check raw and iteratively percent-decoded forms (blocks %5C%5C, %2F%2F, and double-encoding)
+  let candidate = trimmed;
+  for (let pass = 0; pass < 3; pass++) {
+    if (hasLeadingDoubleSlash(candidate)) return true;
+    try {
+      const decoded = decodeURIComponent(candidate);
+      if (decoded === candidate) break;
+      candidate = decoded.trim();
+    } catch {
+      const slashDecoded = candidate.replace(/%5c/gi, '\\').replace(/%2f/gi, '/');
+      if (hasLeadingDoubleSlash(slashDecoded)) return true;
+      break;
+    }
+  }
+  if (hasLeadingDoubleSlash(candidate)) return true;
+
+  // Check folio-file://local?path=... payloads
+  if (/^folio-file:/i.test(trimmed)) {
+    const qIdx = trimmed.indexOf('?');
+    if (qIdx !== -1) {
+      const params = new URLSearchParams(trimmed.slice(qIdx + 1));
+      const innerPath = params.get('path');
+      if (innerPath && isUncUri(innerPath)) return true;
+    }
+  }
+
+  // Check file:// URLs: file://host/share, file:////host/share, file:///\\host, file:///%5C%5C...
+  if (/^file:/i.test(trimmed)) {
+    if (/^file:[\\/]{4,}/i.test(trimmed)) return true;
+    const afterScheme = trimmed.slice('file:'.length);
+    const afterTriple = afterScheme.replace(/^[\\/]{2}(?:localhost)?(?:[\\/])?/i, '');
+    if (isUncUri(afterTriple)) return true;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') {
+        return true;
+      }
+      const pathPart = parsed.pathname || '';
+      if (hasLeadingDoubleSlash(pathPart)) return true;
+      let decodedPath = pathPart;
+      try {
+        decodedPath = decodeURIComponent(pathPart);
+      } catch {
+        decodedPath = pathPart.replace(/%5c/gi, '\\').replace(/%2f/gi, '/');
+      }
+      if (hasLeadingDoubleSlash(decodedPath) || /^\/[\\/]{2}/.test(decodedPath)) {
+        return true;
+      }
+    } catch {
+      const decoded = afterScheme.replace(/%5c/gi, '\\').replace(/%2f/gi, '/');
+      if (/^[\\/]{2}[^\\/]+[\\/]/.test(decoded) && !/^[\\/]{3}[a-zA-Z]:/.test(decoded)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+const UNC_MEDIA_TAG_RE = /<(?:img|source|video|audio|track|image|feimage|use)\b/i;
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+
+/**
+ * Strips blocked UNC `src`, `poster`, `srcset`, `href`, and `xlink:href` attributes from media
+ * and SVG resource elements (without touching `<a href>`) so raw network paths never survive
+ * in rendered DOM or standalone HTML exports under `img-src file:`.
+ */
+export function neutralizeUncMedia(root: ParentNode): void {
+  for (const el of Array.from(root.querySelectorAll('img, source, video, audio, track'))) {
+    const src = el.getAttribute('src');
+    if (src && isUncUri(src)) {
+      el.removeAttribute('src');
+    }
+    const poster = el.getAttribute('poster');
+    if (poster && isUncUri(poster)) {
+      el.removeAttribute('poster');
+    }
+    const srcset = el.getAttribute('srcset');
+    if (srcset) {
+      const hasUnc = srcset
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .some((entry) => {
+          const urlPart = entry.split(/\s+/)[0] || '';
+          return Boolean(urlPart && isUncUri(urlPart));
+        });
+      if (hasUnc) {
+        el.removeAttribute('srcset');
+      }
+    }
+  }
+
+  for (const el of Array.from(root.querySelectorAll('image, feImage, feimage, use'))) {
+    const href = el.getAttribute('href');
+    if (href && isUncUri(href)) {
+      el.removeAttribute('href');
+    }
+    const xlinkHref = el.getAttribute('xlink:href') ?? el.getAttributeNS(XLINK_NS, 'href');
+    if (xlinkHref && isUncUri(xlinkHref)) {
+      el.removeAttribute('xlink:href');
+      el.removeAttributeNS(XLINK_NS, 'href');
+    }
+  }
+}
+
 function resolveDocumentImages(root: ParentNode, dirPath: string | null): void {
+  neutralizeUncMedia(root);
   for (const image of root.querySelectorAll('img[src]')) {
     const src = image.getAttribute('src')!.trim();
-    if (!src || /^[\\/]{2}/.test(src)) continue;
+    if (!src) continue;
+    if (isUncUri(src)) {
+      image.removeAttribute('src');
+      continue;
+    }
     const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(src);
     const hasDrive = /^[a-z]:(?:[/\\]|%5c)/i.test(src);
     const isPosixAbs = /^\/(?!\/)/.test(src);
@@ -86,8 +208,19 @@ function resolveDocumentImages(root: ParentNode, dirPath: string | null): void {
       hasDrive || isPosixAbs
         ? resolveLocalPath('', src)
         : resolveLocalPath(dirPath!, src);
+    if (isUncUri(resolved)) {
+      image.removeAttribute('src');
+      continue;
+    }
     image.setAttribute('src', `folio-file://local?path=${encodeURIComponent(resolved)}`);
   }
+}
+
+const CJK_OR_FULLWIDTH_PUNCT_RE =
+  /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\u2018\u201c]/;
+
+function isSpaceOrNewline(c: number): boolean {
+  return c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
 }
 
 function isAsciiDigit(c: number): boolean {
@@ -138,9 +271,35 @@ export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
     const src = state.src;
     const max = state.posMax;
 
-    // \( ... \)
+    // \( ... \) — scan while skipping CommonMark backtick code spans and rejecting nested `\(`
     if (src.charCodeAt(start) === 0x5c && src.charCodeAt(start + 1) === 0x28) {
-      const end = src.indexOf('\\)', start + 2);
+      let pos = start + 2;
+      let end = -1;
+      while (pos < max) {
+        const ch = src.charCodeAt(pos);
+        if (ch === 0x60) {
+          const afterCodeSpan = findClosingBacktickRun(src, pos, max);
+          if (afterCodeSpan !== -1) {
+            pos = afterCodeSpan;
+            continue;
+          }
+          while (pos < max && src.charCodeAt(pos) === 0x60) pos++;
+          continue;
+        }
+        if (ch === 0x5c && pos + 1 < max) {
+          const nextCh = src.charCodeAt(pos + 1);
+          if (nextCh === 0x29) {
+            end = pos;
+            break;
+          }
+          if (nextCh === 0x28) {
+            return false;
+          }
+          pos += 2;
+          continue;
+        }
+        pos++;
+      }
       if (end > start + 2 && end + 2 <= max) {
         if (!silent) {
           const token = state.push('math_inline', 'math', 0);
@@ -150,6 +309,7 @@ export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
         state.pos = end + 2;
         return true;
       }
+      return false;
     }
 
     // $ ... $ (not $$)
@@ -162,7 +322,7 @@ export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
     }
 
     const afterOpen = src.charCodeAt(start + 1);
-    if (afterOpen === 0x20 || afterOpen === 0x09 || afterOpen === 0x0a) return false;
+    if (isSpaceOrNewline(afterOpen)) return false;
 
     let pos = start + 1;
     let found = -1;
@@ -184,23 +344,56 @@ export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
       if (ch === 0x24) {
         const beforeClose = src.charCodeAt(pos - 1);
         const afterClose = pos + 1 < max ? src.charCodeAt(pos + 1) : 0;
-        // Avoid matching shell path/env chains like "$HOME/$USER", "$DIR\$FILE", or "$PATH:$HOME"
-        // without rejecting ordinal inline math such as "$i$th" or "$n$th".
-        const looksLikeShellVar =
+
+        // Abort candidate immediately on any rejected intermediate `$` so currency (`$100`)
+        // or shell variables (`$HOME/$USER`, `"$HOME" and "$USER"`) never swallow prose
+        // into a real later formula (`$x^2$`).
+        if (isSpaceOrNewline(beforeClose)) return false;
+        if (afterClose === 0x24 || isAsciiDigit(afterClose)) return false;
+
+        const startsNextToken =
+          isAsciiLetterOrUnderscore(afterClose) || afterClose === 0x5c || isAsciiDigit(afterClose);
+
+        // Reject shell path/env chains (`$HOME/$USER`, `$DIR\$FILE`, `$PATH:$HOME`),
+        // quoted env vars (`"$HOME" and "$USER"`), parenthesized currency (`$50 ($USD)`),
+        // and comma/semicolon-separated tokens (`$HOME/$USER,$x^2$`) without breaking `$i$th`.
+        if (
           beforeClose === 0x2f ||
           beforeClose === 0x5c ||
-          (beforeClose === 0x3a && isAsciiLetterOrUnderscore(afterClose));
-        // Avoid matching currency like "$5 and $10" or shell variables like "$HOME/$USER"
-        if (
-          beforeClose !== 0x20 &&
-          beforeClose !== 0x09 &&
-          beforeClose !== 0x0a &&
-          !isAsciiDigit(afterClose) &&
-          !looksLikeShellVar
+          (startsNextToken &&
+            (beforeClose === 0x3a ||
+              beforeClose === 0x2c ||
+              beforeClose === 0x3b ||
+              beforeClose === 0x28 ||
+              beforeClose === 0x5b ||
+              beforeClose === 0x7b ||
+              beforeClose === 0x22))
         ) {
-          found = pos;
-          break;
+          return false;
         }
+
+        // Reject `'$HOME' and '$USER'` without breaking derivative primes like `$f'$th`
+        if (
+          startsNextToken &&
+          beforeClose === 0x27 &&
+          pos - 2 >= start &&
+          isSpaceOrNewline(src.charCodeAt(pos - 2))
+        ) {
+          return false;
+        }
+
+        // Reject currency/prose ending with CJK text or fullwidth punctuation right before
+        // a real formula (`售价$100，公式为$x^2$。` or `售价$100，$x^2$`)
+        if (
+          (startsNextToken || afterClose === 0x28 || afterClose === 0x7b) &&
+          beforeClose >= 0x80 &&
+          CJK_OR_FULLWIDTH_PUNCT_RE.test(src[pos - 1])
+        ) {
+          return false;
+        }
+
+        found = pos;
+        break;
       }
       pos++;
     }
@@ -238,17 +431,19 @@ export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
       }
 
       const afterOpen = firstLine.slice(openDelim.length);
-      const isSingleLineClosed =
-        firstLine.length > openDelim.length + closeDelim.length && firstLine.endsWith(closeDelim);
+      const firstCloseIdx = afterOpen.indexOf(closeDelim);
 
-      // Single-line `$$expr$$ trailing text` is not a display math block; avoid entering multiline mode.
-      if (!isSingleLineClosed && afterOpen.includes(closeDelim)) {
-        return false;
-      }
-
-      if (isSingleLineClosed) {
+      if (firstCloseIdx !== -1) {
+        // Only treat as a single-line display math block when the FIRST closing delimiter
+        // terminates the line (rejects `$$a$$ trailing` and `$$a$$ and $$b$$`).
+        if (firstCloseIdx + closeDelim.length !== afterOpen.length) {
+          return false;
+        }
+        const content = afterOpen.slice(0, firstCloseIdx).trim();
+        if (!content) {
+          return false;
+        }
         if (silent) return true;
-        const content = firstLine.slice(openDelim.length, -closeDelim.length).trim();
         const token = state.push('math_block', 'math', 0);
         token.block = true;
         token.content = content;
@@ -312,7 +507,8 @@ export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
     const lineAttr = Array.isArray(token.map)
       ? ` data-source-line="${token.map[0]}"${typeof token.map[1] === 'number' ? ` data-source-line-end="${token.map[1]}"` : ''}`
       : '';
-    const pinBtn = `<button type="button" class="excerpt-pin-btn excerpt-pin-float" data-pin-kind="math" title="${escapeHtml(msg.preview.pinToDesktopTitle)}">${escapeHtml(msg.preview.pinToDesktop)}</button>`;
+    const pinBtn = `<button type="button" class="excerpt-pin-btn" data-pin-kind="math" title="${escapeHtml(msg.preview.pinToDesktopTitle)}">${escapeHtml(msg.preview.pinToDesktop)}</button>`;
+    const toolbar = `<div class="katex-toolbar">${pinBtn}</div>`;
     const expr = token.content;
     try {
       const rendered = katex.renderToString(expr, {
@@ -320,14 +516,100 @@ export function mathPlugin(md: InstanceType<typeof MarkdownIt>) {
         throwOnError: false,
         strict: 'ignore',
       });
-      return `<div class="katex-block"${lineAttr}>${pinBtn}${rendered}</div>\n`;
+      return `<div class="katex-block"${lineAttr}>${toolbar}${rendered}</div>\n`;
     } catch {
-      return `<div class="katex-block"${lineAttr}>${pinBtn}<span class="katex-error-pill">${escapeHtml(expr)}</span></div>\n`;
+      return `<div class="katex-block"${lineAttr}>${toolbar}<span class="katex-error-pill">${escapeHtml(expr)}</span></div>\n`;
     }
   };
 }
 
 const ALERT_MARKER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+|$)/i;
+
+const YAML_TOP_LEVEL_KEY_RE =
+  /^("[^"\r\n]+"|'[^'\r\n]+'|[\p{L}\p{N}_$][\p{L}\p{N}_$.\- ]*?)[ \t]*:([ \t]+.*|[ \t]*)$/u;
+
+export interface FrontmatterEntry {
+  key: string;
+  value: string;
+}
+
+function stripMatchingYamlQuotes(raw: string): string {
+  if (/^"(?:\\.|[^"\\])*"$/.test(raw)) {
+    return raw.slice(1, -1);
+  }
+  if (/^'(?:''|[^'])*'$/.test(raw)) {
+    return raw.slice(1, -1).replace(/''/g, "'");
+  }
+  return raw;
+}
+
+/**
+ * Validates leading YAML frontmatter inner lines (matching `splitYamlFrontmatter` strictness:
+ * rejects blank first lines, Markdown headings before any YAML key, and non-YAML prose between
+ * `---` rules) and extracts top-level display entries.
+ */
+export function parseYamlFrontmatterEntries(
+  innerLines: readonly string[]
+): FrontmatterEntry[] | null {
+  if (innerLines.length === 0 || innerLines[0].trim() === '') return null;
+
+  let hasKey = false;
+  let expectingListOrBlock = false;
+  const entries: Array<{
+    key: string;
+    inlineValue: string;
+    isBlockScalar: boolean;
+    extra: string[];
+  }> = [];
+
+  for (const line of innerLines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('#')) {
+      if (!hasKey && /^#{1,6}[ \t]+\S/.test(line)) return null;
+      continue;
+    }
+    if (/^[ \t]+/.test(line)) {
+      if (!hasKey) return null;
+      const current = entries[entries.length - 1];
+      if (current) {
+        const listItem = trimmed.match(/^-[ \t]+(.*)$/);
+        current.extra.push(listItem ? listItem[1].trim() : trimmed);
+      }
+      continue;
+    }
+    if (expectingListOrBlock && /^-[ \t]+/.test(line)) {
+      const current = entries[entries.length - 1];
+      if (current) {
+        current.extra.push(trimmed.replace(/^-[ \t]+/, '').trim());
+      }
+      continue;
+    }
+    const keyMatch = line.match(YAML_TOP_LEVEL_KEY_RE);
+    if (!keyMatch) return null;
+
+    hasKey = true;
+    const rawKey = stripMatchingYamlQuotes(keyMatch[1].trim());
+    const rest = (keyMatch[2] || '').trim();
+    const isBlockScalar = /^[|>][+-]?\d*$/.test(rest);
+    expectingListOrBlock = rest === '' || isBlockScalar;
+    entries.push({
+      key: rawKey,
+      inlineValue: isBlockScalar ? '' : stripMatchingYamlQuotes(rest),
+      isBlockScalar,
+      extra: [],
+    });
+  }
+
+  if (!hasKey) return null;
+
+  return entries.map((entry) => ({
+    key: entry.key,
+    value:
+      entry.inlineValue ||
+      (entry.extra.length > 0 ? entry.extra.join(entry.isBlockScalar ? ' ' : ', ') : ''),
+  }));
+}
 
 function extractInlinePlainText(
   inlineToken:
@@ -400,6 +682,55 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
   md.use(taskLists, { enabled: true, label: false });
   md.use(footnote);
 
+  // Leading YAML frontmatter block rule at line 0: consumes valid YAML frontmatter into
+  // a compact editorial card outside TOC while keeping exact 0-based line numbers for the body.
+  md.block.ruler.before('hr', 'yaml_frontmatter', (state, startLine, endLine, silent) => {
+    if (startLine !== 0 || state.blkIndent !== 0 || state.parentType !== 'root') return false;
+    if (endLine < 3) return false;
+    const firstLine = state.src.slice(state.bMarks[0], state.eMarks[0]);
+    if (!/^---[ \t]*$/.test(firstLine)) return false;
+
+    let closeLine = -1;
+    const innerLines: string[] = [];
+    for (let i = 1; i < endLine; i++) {
+      const lineText = state.src.slice(state.bMarks[i], state.eMarks[i]);
+      if (/^(?:---|\.\.\.)[ \t]*$/.test(lineText)) {
+        closeLine = i;
+        break;
+      }
+      innerLines.push(lineText);
+    }
+    if (closeLine <= 1) return false;
+
+    const entries = parseYamlFrontmatterEntries(innerLines);
+    if (!entries || entries.length === 0) return false;
+
+    if (silent) return true;
+    const token = state.push('yaml_frontmatter', 'div', 0);
+    token.block = true;
+    token.map = [0, closeLine + 1];
+    token.meta = { entries };
+    state.line = closeLine + 1;
+    return true;
+  });
+
+  md.renderer.rules.yaml_frontmatter = (tokens, idx, _options, env) => {
+    const renderEnv = env as RenderEnv | undefined;
+    const msg = getMessages(renderEnv?.language || 'zh-CN');
+    const token = tokens[idx];
+    const entries = ((token.meta as { entries?: FrontmatterEntry[] } | undefined)?.entries || []);
+    const lineAttr = Array.isArray(token.map)
+      ? ` data-source-line="${token.map[0]}"${typeof token.map[1] === 'number' ? ` data-source-line-end="${token.map[1]}"` : ''}`
+      : '';
+    const rows = entries
+      .map(
+        (entry) =>
+          `<div class="folio-frontmatter-row"><dt class="folio-frontmatter-key">${escapeHtml(entry.key)}</dt><dd class="folio-frontmatter-val">${escapeHtml(entry.value)}</dd></div>`
+      )
+      .join('');
+    return `<div class="folio-frontmatter"${lineAttr}><div class="folio-frontmatter-header">${escapeHtml(msg.editor.frontmatterLabel)}</div><dl class="folio-frontmatter-list">${rows}</dl></div>\n`;
+  };
+
   md.core.ruler.after('github-task-lists', 'task_source_line', (state) => {
     for (let i = 2; i < state.tokens.length; i++) {
       const inline = state.tokens[i];
@@ -419,6 +750,7 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
     'list_item_open',
     'blockquote_open',
     'heading_open',
+    'code_block',
     'tr_open',
     'hr',
   ]);
@@ -525,21 +857,23 @@ function createMarkdownEngine(): InstanceType<typeof MarkdownIt> {
     const inlineToken = tokens[idx + 1];
     const rawText = extractInlinePlainText(inlineToken);
 
-    const baseSlug = slugifyHeading(rawText);
-    const slugs = renderEnv.slugCounter;
-    let suffix = slugs.get(baseSlug) || 0;
-    let id = baseSlug;
-    while (slugs.has(id)) {
-      id = `${baseSlug}-${++suffix}`;
-    }
-    slugs.set(baseSlug, Math.max(1, suffix));
-    slugs.set(id, 1);
+    if (rawText) {
+      const baseSlug = slugifyHeading(rawText);
+      const slugs = renderEnv.slugCounter;
+      let suffix = slugs.get(baseSlug) || 0;
+      let id = baseSlug;
+      while (slugs.has(id)) {
+        id = `${baseSlug}-${++suffix}`;
+      }
+      slugs.set(baseSlug, Math.max(1, suffix));
+      slugs.set(id, 1);
 
-    token.attrSet('id', id);
-    const line =
-      Array.isArray(token.map) && typeof token.map[0] === 'number' ? token.map[0] : undefined;
-    if (level >= 1 && level <= 4 && rawText) {
-      renderEnv.toc.push({ id, text: rawText, level, line });
+      token.attrSet('id', id);
+      const line =
+        Array.isArray(token.map) && typeof token.map[0] === 'number' ? token.map[0] : undefined;
+      if (level >= 1 && level <= 4) {
+        renderEnv.toc.push({ id, text: rawText, level, line });
+      }
     }
     return defaultHeadingOpen(tokens, idx, options, env, self);
   };
@@ -680,7 +1014,8 @@ const RENDER_SANITIZE_CONFIG = {
  */
 export function sanitizeRenderedHtml(content: string | DocumentFragment): string {
   const sanitized = DOMPurify.sanitize(content, RENDER_SANITIZE_CONFIG);
-  if (!/<input\b/i.test(sanitized)) return sanitized;
+  const needsDomPass = /<input\b/i.test(sanitized) || UNC_MEDIA_TAG_RE.test(sanitized);
+  if (!needsDomPass) return sanitized;
 
   const tpl = document.createElement('template');
   tpl.innerHTML = sanitized;
@@ -689,6 +1024,7 @@ export function sanitizeRenderedHtml(content: string | DocumentFragment): string
       input.remove();
     }
   }
+  neutralizeUncMedia(tpl.content);
   return tpl.innerHTML;
 }
 
@@ -706,10 +1042,7 @@ export function renderMarkdown(
   const rawRendered = mdEngine.render(source, env);
   const toc = env.toc;
   let content: string | DocumentFragment = rawRendered;
-  if (
-    (dirPath || /(?:[a-z]:(?:[/\\]|%5c)|src=["']\/(?!\/))/i.test(rawRendered)) &&
-    /<img\b/i.test(rawRendered)
-  ) {
+  if (UNC_MEDIA_TAG_RE.test(rawRendered)) {
     const template = document.createElement('template');
     template.innerHTML = rawRendered;
     resolveDocumentImages(template.content, dirPath);

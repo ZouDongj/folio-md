@@ -4,7 +4,7 @@ import markdownCss from '../styles/markdown.css?inline';
 import katexCss from 'katex/dist/katex.min.css?inline';
 import { buildCustomThemeExportCss, isBuiltInTheme } from './customThemes';
 import { buildExportFontStyleDeclarations, normalizeFontStyle } from './fonts';
-import { fromBase64 } from './markdown';
+import { fromBase64, isUncUri, neutralizeUncMedia } from './markdown';
 import { renderMermaidSafe } from './mermaidRuntime';
 import type { AppSettings, BuiltInThemeId, InstalledCustomTheme, ThemeId } from '../types';
 
@@ -62,17 +62,18 @@ function sanitizeExportBodyHtml(root: HTMLElement): string {
     ALLOWED_URI_REGEXP: EXPORT_URI_REGEXP,
   });
 
-  if (savedMermaidSvgs.length === 0) return cleanBody;
-
   const container = document.createElement('div');
   container.innerHTML = cleanBody;
-  container.querySelectorAll<HTMLElement>('[data-folio-mermaid-slot]').forEach((slot) => {
-    const idx = Number(slot.getAttribute('data-folio-mermaid-slot'));
-    if (Number.isInteger(idx) && savedMermaidSvgs[idx]) {
-      const parent = slot.parentElement;
-      if (parent) parent.innerHTML = savedMermaidSvgs[idx];
-    }
-  });
+  if (savedMermaidSvgs.length > 0) {
+    container.querySelectorAll<HTMLElement>('[data-folio-mermaid-slot]').forEach((slot) => {
+      const idx = Number(slot.getAttribute('data-folio-mermaid-slot'));
+      if (Number.isInteger(idx) && savedMermaidSvgs[idx]) {
+        const parent = slot.parentElement;
+        if (parent) parent.innerHTML = savedMermaidSvgs[idx];
+      }
+    });
+  }
+  neutralizeUncMedia(container);
   return container.innerHTML;
 }
 
@@ -159,7 +160,9 @@ async function prepareExportRoot(
 
   // Strip interactive copy/zoom/width/pin controls for clean publication export
   workingRoot
-    .querySelectorAll('.code-copy-btn, .mermaid-zoom-btn, .table-toolbar, .table-width-btn, .excerpt-pin-btn')
+    .querySelectorAll(
+      '.code-copy-btn, .mermaid-zoom-btn, .table-toolbar, .table-width-btn, .katex-toolbar, .excerpt-pin-btn'
+    )
     .forEach((el) => el.remove());
 
   // Strip find highlights if any
@@ -170,12 +173,24 @@ async function prepareExportRoot(
     }
   });
 
+  // Always neutralize blocked UNC media sources before export (both HTML and PDF/PNG)
+  neutralizeUncMedia(workingRoot);
+
   if (options.rewriteImagesToFileUrl) {
     workingRoot.querySelectorAll('img').forEach((img) => {
       const src = img.getAttribute('src') || '';
+      if (!src) return;
+      if (isUncUri(src)) {
+        img.removeAttribute('src');
+        return;
+      }
       if (src.startsWith('folio-file://local?path=')) {
         try {
           const decoded = decodeURIComponent(src.slice('folio-file://local?path='.length));
+          if (isUncUri(decoded)) {
+            img.removeAttribute('src');
+            return;
+          }
           img.setAttribute('src', localPathToFileUrl(decoded));
         } catch {
           // Leave malformed image URL unchanged rather than aborting export
@@ -224,27 +239,31 @@ export async function buildStandaloneHtml(
     rewriteImagesToFileUrl: forPdf,
   });
 
-  // Prepare tables for print: strip interactive scroll/sticky state and measure max columns
-  // so wide tables (7+ cols) fit cleanly on paper with zero clipped columns and zero scrollbars.
+  // Always strip live viewport table state (sticky/width overrides & inline column min-widths)
+  // for BOTH standalone HTML and PDF exports; additionally classify wide tables for PDF print.
   let maxTableCols = 0;
-  if (forPdf) {
-    workingRoot.querySelectorAll<HTMLElement>('.table-scroll').forEach((wrap) => {
-      wrap.classList.remove('has-hscroll', 'is-wide-table', 'is-compact-override', 'is-many-cols');
-      const table = wrap.querySelector('table');
-      if (!table) return;
+  workingRoot.querySelectorAll<HTMLElement>('.table-scroll').forEach((wrap) => {
+    wrap.classList.remove('has-hscroll', 'is-wide-table', 'is-compact-override', 'is-many-cols');
+    wrap.removeAttribute('data-user-table-width');
+    const table = wrap.querySelector('table');
+    if (!table) return;
+    table.querySelectorAll<HTMLElement>('th, td').forEach((cell) => {
+      cell.style.minWidth = '';
+      if (cell.getAttribute('style') === '') {
+        cell.removeAttribute('style');
+      }
+    });
+    if (forPdf) {
       const colCount =
         table.querySelectorAll('thead th').length || table.rows[0]?.cells.length || 0;
       if (colCount > maxTableCols) maxTableCols = colCount;
-      table.querySelectorAll<HTMLElement>('th, td').forEach((cell) => {
-        cell.style.minWidth = '';
-      });
       if (colCount >= 11) {
         wrap.classList.add('pdf-ultra-wide-table');
       } else if (colCount >= 7) {
         wrap.classList.add('pdf-wide-table');
       }
-    });
-  }
+    }
+  });
 
   const useLandscapePdf = forPdf && maxTableCols >= 9;
   const bodyHtml = sanitizeExportBodyHtml(workingRoot);
@@ -252,6 +271,30 @@ export async function buildStandaloneHtml(
 
   const pdfTableCss = forPdf
     ? `
+    .md-body .code-block-card {
+      overflow: visible !important;
+      break-inside: auto !important;
+      page-break-inside: auto !important;
+    }
+    .md-body .code-block-card .code-block-header {
+      break-after: avoid !important;
+      page-break-after: avoid !important;
+    }
+    .md-body .code-block-card pre,
+    .md-body pre {
+      overflow: visible !important;
+      break-inside: auto !important;
+      page-break-inside: auto !important;
+    }
+    .md-body .folio-alert,
+    .md-body blockquote {
+      break-inside: auto !important;
+      page-break-inside: auto !important;
+    }
+    .md-body .folio-alert-title {
+      break-after: avoid !important;
+      page-break-after: avoid !important;
+    }
     .md-body pre,
     .md-body pre code {
       white-space: pre-wrap !important;

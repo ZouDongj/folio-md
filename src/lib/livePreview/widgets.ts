@@ -4,6 +4,7 @@ import { getMessages } from '../i18n';
 import {
   SAFE_URI_REGEXP,
   fromBase64,
+  isUncUri,
   renderMarkdown,
   resolveLocalPath,
   sanitizeRenderedHtml,
@@ -64,24 +65,13 @@ function instantiateUniqueMermaidSvg(entry: CachedMermaidEntry): string {
   return entry.svg.split(entry.idPrefix).join(mountId);
 }
 
-function isUncPathLike(raw: string): boolean {
-  if (/^[\\/]{2}/.test(raw)) return true;
-  try {
-    const decoded = decodeURIComponent(raw);
-    if (/^[\\/]{2}/.test(decoded)) return true;
-  } catch {
-    // Keep raw check when percent-encoding is malformed
-  }
-  return false;
-}
-
 /**
  * Resolves a Markdown image destination into a safe renderable URL (`folio-file://` for local paths).
  * Returns null if the URI scheme is unsafe (e.g. `javascript:`) or a UNC path.
  */
 export function resolveLivePreviewImageSrc(rawSrc: string, dirPath: string | null): string | null {
   const trimmed = rawSrc.trim();
-  if (!trimmed || isUncPathLike(trimmed) || !SAFE_URI_REGEXP.test(trimmed)) return null;
+  if (!trimmed || isUncUri(trimmed) || !SAFE_URI_REGEXP.test(trimmed)) return null;
 
   const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed);
   const hasDrive = /^[a-z]:(?:[/\\]|%5c)/i.test(trimmed);
@@ -96,6 +86,7 @@ export function resolveLivePreviewImageSrc(rawSrc: string, dirPath: string | nul
     hasDrive || isPosixAbs
       ? resolveLocalPath('', trimmed)
       : resolveLocalPath(dirPath!, trimmed);
+  if (isUncUri(abs)) return null;
   return `folio-file://local?path=${encodeURIComponent(abs)}`;
 }
 
@@ -367,7 +358,7 @@ export function openLivePreviewLink(
     if (!rawHash) return false;
     return Boolean(callbacks.onJumpToHeading?.(rawHash));
   }
-  if (isUncPathLike(href)) return false;
+  if (isUncUri(href)) return false;
 
   // Block non-file schemes (file:, blob:, data:, etc.) from being treated as relative paths
   const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(href);
@@ -463,8 +454,8 @@ export class RenderedBlockWidget extends WidgetType {
           : this.raw;
       const rendered = renderMarkdown(sourceForRender, this.dirPath, this.language);
       body.innerHTML = rendered.html;
-      // Strip Read-mode floating Pin buttons & .table-toolbar inside Live Preview widgets
-      body.querySelectorAll('.excerpt-pin-btn, .table-toolbar').forEach((el) => el.remove());
+      // Strip Read-mode floating Pin buttons, .table-toolbar, and .katex-toolbar inside Live Preview widgets
+      body.querySelectorAll('.excerpt-pin-btn, .table-toolbar, .katex-toolbar').forEach((el) => el.remove());
 
       // Render any nested Mermaid fences (for example inside a GitHub Callout)
       body.querySelectorAll<HTMLElement>('.mermaid-canvas[data-mermaid-b64]').forEach((canvas) => {

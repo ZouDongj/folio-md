@@ -229,11 +229,23 @@ function resetAndCollectCandidates(article: HTMLElement): TableCandidate[] {
  */
 function evaluateTablesStandardMode(
   candidates: TableCandidate[],
+  article: HTMLElement,
   contentWidth: ContentWidth,
   language: Language
 ): void {
   const msg = getMessages(language);
-  for (const item of candidates) {
+
+  // Measure whether each candidate actually has room to expand before mutating layout classes
+  const canExpandByIdx = candidates.map((item) => {
+    if (contentWidth === 'full' || item.colCount < 4) return false;
+    const compactWidth = item.wrap.getBoundingClientRect().width;
+    if (compactWidth <= 0) return false;
+    const parentWidth = item.wrap.parentElement?.clientWidth || article.clientWidth;
+    const potentialWideWidth = Math.min(parentWidth, WIDE_TABLE_MAX_WIDTH);
+    return potentialWideWidth > compactWidth + EXPAND_MIN_GAIN_PX;
+  });
+
+  candidates.forEach((item, idx) => {
     const { wrap, colCount, btn } = item;
     if (contentWidth === 'full' || colCount < 4) {
       if (contentWidth === 'full' && colCount >= 5) {
@@ -241,10 +253,19 @@ function evaluateTablesStandardMode(
         applyColumnMinWidths(item);
       }
       btn.hidden = true;
-      continue;
+      return;
     }
 
     applyColumnMinWidths(item);
+
+    const canExpand = canExpandByIdx[idx];
+    if (!canExpand) {
+      if (colCount >= 5) {
+        wrap.classList.add('is-many-cols');
+      }
+      btn.hidden = true;
+      return;
+    }
 
     const userPref = wrap.dataset.userTableWidth as 'wide' | 'compact' | undefined;
     const defaultWide = colCount >= 5;
@@ -258,7 +279,7 @@ function evaluateTablesStandardMode(
 
     btn.hidden = false;
     btn.textContent = isWide ? msg.preview.tableCompact : msg.preview.tableExpand;
-  }
+  });
 
   for (const item of candidates) {
     item.wrap.scrollLeft = item.prevScrollLeft;
@@ -377,6 +398,6 @@ export function evaluateAllTables(
   if (contentWidth === 'comfortable') {
     evaluateTablesComfortableMode(candidates, article, language);
   } else {
-    evaluateTablesStandardMode(candidates, contentWidth, language);
+    evaluateTablesStandardMode(candidates, article, contentWidth, language);
   }
 }

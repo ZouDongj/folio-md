@@ -294,6 +294,26 @@
   margin: 0 0 10px 0 !important;
 }
 
+/* Keep pinned wide tables readable in 280-390px PinBoard windows (no sticky 1st column or huge min-width) */
+.pin-md-body .table-scroll {
+  max-width: 100% !important;
+  overflow-x: auto;
+}
+
+.pin-md-body .table-scroll.has-hscroll th:first-child,
+.pin-md-body .table-scroll.has-hscroll td:first-child {
+  position: static !important;
+  left: auto !important;
+  z-index: auto !important;
+  box-shadow: none !important;
+}
+
+.pin-md-body th,
+.pin-md-body td {
+  min-width: 0 !important;
+  padding: 6px 9px;
+}
+
 .pin-empty {
   height: 100%;
   display: flex;

@@ -143,7 +143,14 @@ function addExcerptToState(state, input) {
 
   const existingIdx = state.items.findIndex((item) => {
     const itemPath = item.sourceFilePath ? item.sourceFilePath.replace(/\\/g, '/').toLowerCase() : '';
-    if (hasLine && normalizedPath && itemPath === normalizedPath && item.sourceLine === input.sourceLine && item.kind === input.kind) {
+    if (
+      input.kind !== 'selection' &&
+      hasLine &&
+      normalizedPath &&
+      itemPath === normalizedPath &&
+      item.sourceLine === input.sourceLine &&
+      item.kind === input.kind
+    ) {
       return true;
     }
     return item.kind === input.kind && item.plainText === input.plainText && itemPath === normalizedPath;

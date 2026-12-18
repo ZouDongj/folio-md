@@ -6,7 +6,7 @@ import { applyDocumentFontTokens } from '../lib/fonts';
 import { fromBase64, sanitizeRenderedHtml } from '../lib/markdown';
 import { renderMermaidSafe } from '../lib/mermaidRuntime';
 import { ThemeBackground } from './ThemeBackground';
-import type { PinAppearance, PinBoardState } from '../types';
+import type { PinAppearance, PinBoardState, ThemeId } from '../types';
 import '../styles/pin.css';
 
 const DEFAULT_APPEARANCE: PinAppearance = {
@@ -39,6 +39,8 @@ export default function PinBoardApp() {
   const [state, setState] = useState<PinBoardState>(DEFAULT_STATE);
   const [appearance, setAppearance] = useState<PinAppearance>(DEFAULT_APPEARANCE);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const contentScrollRef = useRef<HTMLElement>(null);
+  const tabsListRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const api = window.folioAPI;
@@ -85,6 +87,13 @@ export default function PinBoardApp() {
     if (!state.items.length) return null;
     return state.items.find((i) => i.id === state.activeId) || state.items[0];
   }, [state.items, state.activeId]);
+  const activeItemId = activeItem?.id ?? null;
+  const activeItemHtml = activeItem?.html ?? '';
+  const effectiveTheme: ThemeId = appearance.customTheme
+    ? appearance.customTheme.mode === 'dark'
+      ? 'claude-dark'
+      : 'claude-light'
+    : appearance.theme;
 
   const collapsed = Boolean(state.bounds?.collapsed);
   const alwaysOnTop = state.bounds?.alwaysOnTop !== false;
@@ -96,16 +105,56 @@ export default function PinBoardApp() {
     window.folioAPI?.pinSetOpacity?.(next);
   };
 
+  // Reset content scrollTop and bring active tab into view when switching active PinBoard tabs
+  useEffect(() => {
+    if (contentScrollRef.current) {
+      contentScrollRef.current.scrollTop = 0;
+    }
+    if (activeItemId && tabsListRef.current) {
+      tabsListRef.current
+        .querySelector<HTMLElement>('.pin-tab-pill.active')
+        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [activeItemId]);
+
+  // Translate vertical mouse wheel into horizontal scrolling on the PinBoard tab strip
+  const hasTabs = !collapsed && state.items.length > 0;
+  useEffect(() => {
+    const list = tabsListRef.current;
+    if (!hasTabs || !list) return;
+    const onWheel = (e: WheelEvent) => {
+      if (list.scrollWidth <= list.clientWidth) return;
+      const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (delta !== 0) {
+        e.preventDefault();
+        list.scrollLeft += delta;
+      }
+    };
+    list.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      list.removeEventListener('wheel', onWheel);
+    };
+  }, [hasTabs]);
+
   useEffect(() => {
     const host = bodyRef.current;
-    if (!host || !activeItem || collapsed) return;
+    if (!host || !activeItemId || collapsed) return;
 
-    host.innerHTML = sanitizeRenderedHtml(activeItem.html);
+    host.innerHTML = sanitizeRenderedHtml(activeItemHtml);
 
-    // Strip preview-only floating buttons so pinned cards stay clean
+    // Strip preview-only floating buttons & toolbars so pinned cards stay clean
     host
-      .querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-toolbar, .table-width-btn')
+      .querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-toolbar, .table-width-btn, .katex-toolbar')
       .forEach((el) => el.remove());
+
+    // Strip wide-table sticky/min-width overrides so pinned tables stay readable in narrow 280-390px windows
+    host.querySelectorAll<HTMLElement>('.table-scroll').forEach((wrap) => {
+      wrap.classList.remove('has-hscroll', 'is-wide-table', 'is-compact-override', 'is-many-cols');
+      wrap.removeAttribute('data-user-table-width');
+    });
+    host.querySelectorAll<HTMLElement>('th, td').forEach((cell) => {
+      cell.style.minWidth = '';
+    });
 
     // Keep task checkboxes strictly read-only in pinned snapshots
     host.querySelectorAll<HTMLInputElement>('input.task-list-item-checkbox').forEach((cb) => {
@@ -126,12 +175,7 @@ export default function PinBoardApp() {
           const canvas = mermaidCanvases[i];
           const b64 = canvas.getAttribute('data-mermaid-b64') || '';
           try {
-            const mermaidTheme = appearance.customTheme
-              ? appearance.customTheme.mode === 'dark'
-                ? 'claude-dark'
-                : 'claude-light'
-              : appearance.theme;
-            const svg = await renderMermaidSafe(`folio-pin-mmd-${runId}-${i}`, fromBase64(b64), mermaidTheme);
+            const svg = await renderMermaidSafe(`folio-pin-mmd-${runId}-${i}`, fromBase64(b64), effectiveTheme);
             if (!cancelled && canvas.isConnected) {
               canvas.innerHTML = svg;
             }
@@ -145,7 +189,7 @@ export default function PinBoardApp() {
     return () => {
       cancelled = true;
     };
-  }, [activeItem, collapsed, appearance.theme, appearance.customTheme]);
+  }, [activeItemId, activeItemHtml, collapsed, effectiveTheme]);
 
   const handleBodyClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
@@ -280,7 +324,7 @@ export default function PinBoardApp() {
         <>
           {state.items.length > 0 && (
             <div className="pin-tabs-bar">
-              <div className="pin-tabs-list" role="tablist" aria-label={msg.pin.title}>
+              <div ref={tabsListRef} className="pin-tabs-list" role="tablist" aria-label={msg.pin.title}>
                 {state.items.map((item) => {
                   const isActive = activeItem?.id === item.id;
                   return (
@@ -326,7 +370,7 @@ export default function PinBoardApp() {
             </div>
           )}
 
-          <main className="pin-content-scroll">
+          <main ref={contentScrollRef} className="pin-content-scroll">
             {activeItem ? (
               <article
                 ref={bodyRef}

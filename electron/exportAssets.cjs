@@ -9,6 +9,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { fileURLToPath } = require('node:url');
 const { MEDIA_MIME_TYPES, isUncPath, resolveContainedPath } = require('./mediaTypes.cjs');
 
 const DEFAULT_REPO_ROOT = path.join(__dirname, '..');
@@ -240,40 +241,142 @@ async function inlineExportFontsInHtml(html, { repoRoot = DEFAULT_REPO_ROOT } = 
 }
 
 /**
+ * Quote-aware HTML scanner that locates local `folio-file://` and `file://` `src` attribute value
+ * spans inside `<img>` tags, safely handling `>` inside quoted attributes (e.g. `alt="A -> B"`).
+ */
+function findLocalImageSrcSpans(html) {
+  const spans = [];
+  const len = html.length;
+  let i = 0;
+
+  while (i < len) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) break;
+
+    // Skip HTML comments
+    if (html.startsWith('<!--', lt)) {
+      const commentEnd = html.indexOf('-->', lt + 4);
+      i = commentEnd === -1 ? len : commentEnd + 3;
+      continue;
+    }
+
+    // Skip <style> blocks
+    if (/^<style(?=[\s>])/i.test(html.slice(lt, lt + 7))) {
+      const closeStyle = html.slice(lt + 6).search(/<\/style\s*>/i);
+      i = closeStyle === -1 ? len : lt + 6 + closeStyle + 8;
+      continue;
+    }
+
+    // Match `<img` followed by ASCII whitespace (not `<image`)
+    if (
+      lt + 4 < len &&
+      (html[lt + 1] === 'i' || html[lt + 1] === 'I') &&
+      (html[lt + 2] === 'm' || html[lt + 2] === 'M') &&
+      (html[lt + 3] === 'g' || html[lt + 3] === 'G') &&
+      /[\s/]/.test(html[lt + 4])
+    ) {
+      let pos = lt + 4;
+      while (pos < len) {
+        while (pos < len && /[\s/]/.test(html[pos])) pos++;
+        if (pos >= len || html[pos] === '>') {
+          pos++;
+          break;
+        }
+        const nameStart = pos;
+        while (pos < len && !/[\s=/>"']/.test(html[pos])) pos++;
+        if (pos === nameStart) {
+          pos++;
+          continue;
+        }
+        const attrName = html.slice(nameStart, pos).toLowerCase();
+        while (pos < len && /\s/.test(html[pos])) pos++;
+        if (pos >= len || html[pos] !== '=') {
+          continue;
+        }
+        pos++; // consume '='
+        while (pos < len && /\s/.test(html[pos])) pos++;
+        if (pos >= len) break;
+
+        let valStart = pos;
+        let valEnd = pos;
+        if (html[pos] === '"' || html[pos] === "'") {
+          const quote = html[pos++];
+          valStart = pos;
+          while (pos < len && html[pos] !== quote) pos++;
+          valEnd = pos;
+          if (pos < len && html[pos] === quote) pos++;
+        } else {
+          valStart = pos;
+          while (pos < len && !/[\s>]/.test(html[pos])) pos++;
+          valEnd = pos;
+        }
+
+        if (attrName === 'src' && valEnd > valStart) {
+          const rawUrl = html.slice(valStart, valEnd);
+          if (/^(?:folio-file:\/\/local\?path=|file:\/\/)/i.test(rawUrl)) {
+            spans.push({ valStart, valEnd, rawUrl });
+          }
+        }
+      }
+      i = pos;
+      continue;
+    }
+
+    i = lt + 1;
+  }
+
+  return spans;
+}
+
+function unescapeHtmlAttrEntities(raw) {
+  return raw
+    .replace(/&amp;/gi, '&')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"');
+}
+
+/**
  * Convert local folio-file:// and file:/// <img src="..."> URLs in exported HTML
  * into self-contained Base64 data URIs so the standalone .html file renders images
- * cleanly on any computer without broken local paths. Handles apostrophes in double-quoted paths,
- * resolves symlinks via realpath, rejects UNC network paths, and enforces optional `isPathAllowed`.
+ * cleanly on any computer without broken local paths. Uses quote-aware tag scanning
+ * (supporting `alt="A -> B"` and apostrophes), unescapes `&amp;` before `fileURLToPath`,
+ * handles `?query`/`#hash`, resolves symlinks via realpath, rejects UNC network paths,
+ * and enforces optional `isPathAllowed`.
  */
 async function inlineLocalImagesInHtml(html, { isPathAllowed } = {}) {
-  const imgSrcRegex =
-    /(<img\b[^>]*?\bsrc=)(?:"((?:folio-file:\/\/local\?path=|file:\/\/\/?)[^"]+)"|'((?:folio-file:\/\/local\?path=|file:\/\/\/?)[^']+)')/gi;
-  const matches = Array.from(html.matchAll(imgSrcRegex));
-  if (matches.length === 0) return html;
+  const spans = findLocalImageSrcSpans(html);
+  if (spans.length === 0) return html;
 
   const replacementCache = new Map();
 
-  for (const m of matches) {
-    const rawUrl = m[2] ?? m[3];
+  for (const span of spans) {
+    const rawUrl = span.rawUrl;
     if (!rawUrl || replacementCache.has(rawUrl)) continue;
 
+    const unescapedUrl = unescapeHtmlAttrEntities(rawUrl);
     let localPath = null;
     try {
-      if (rawUrl.startsWith('folio-file://local?path=')) {
-        const decodedParam = rawUrl.slice('folio-file://local?path='.length).replace(/&amp;/g, '&');
-        const decodedPath = decodeURIComponent(decodedParam);
-        if (!isUncPath(decodedPath)) {
+      if (/^folio-file:\/\/local\?path=/i.test(unescapedUrl)) {
+        const encodedParam = unescapedUrl.slice('folio-file://local?path='.length);
+        const decodedPath = decodeURIComponent(encodedParam);
+        // Reject UNC both before and after iterative percent decoding
+        let checkDecoded = decodedPath;
+        try {
+          checkDecoded = decodeURIComponent(decodedPath);
+        } catch {
+          // keep single-decoded check
+        }
+        if (!isUncPath(decodedPath) && !isUncPath(checkDecoded)) {
           localPath = path.normalize(decodedPath);
         }
-      } else if (/^file:\/\//i.test(rawUrl)) {
-        const parsed = new URL(rawUrl);
+      } else if (/^file:\/\//i.test(unescapedUrl)) {
+        const parsed = new URL(unescapedUrl);
         if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') {
           localPath = null;
         } else {
-          let p = decodeURIComponent(rawUrl.replace(/^file:\/\/(?:localhost)?/i, ''));
-          if (/^\/[a-zA-Z]:/.test(p)) p = p.slice(1);
-          if (!isUncPath(p)) {
-            localPath = path.normalize(p);
+          const candidate = fileURLToPath(parsed);
+          if (!isUncPath(candidate)) {
+            localPath = path.normalize(candidate);
           }
         }
       }
@@ -302,16 +405,21 @@ async function inlineLocalImagesInHtml(html, { isPathAllowed } = {}) {
   }
 
   if (replacementCache.size === 0) return html;
-  return html.replace(imgSrcRegex, (full, prefix, dblUrl, sglUrl) => {
-    const rawUrl = dblUrl ?? sglUrl;
-    const quote = dblUrl !== undefined ? '"' : "'";
-    const dataUri = replacementCache.get(rawUrl);
-    return dataUri ? `${prefix}${quote}${dataUri}${quote}` : full;
-  });
+  const parts = [];
+  let cursor = 0;
+  for (const span of spans) {
+    const dataUri = replacementCache.get(span.rawUrl);
+    if (!dataUri) continue;
+    parts.push(html.slice(cursor, span.valStart), dataUri);
+    cursor = span.valEnd;
+  }
+  parts.push(html.slice(cursor));
+  return parts.join('');
 }
 
 module.exports = {
   findLocalFontFile,
+  findLocalImageSrcSpans,
   inlineExportFontsInHtml,
   inlineLocalImagesInHtml,
 };

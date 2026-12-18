@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Pin } from 'lucide-react';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../lib/escapeStack';
 import { getMessages } from '../lib/i18n';
-import { fromBase64, resolveLocalPath } from '../lib/markdown';
+import { fromBase64, isUncUri, resolveLocalPath } from '../lib/markdown';
 import { renderMermaidSafe } from '../lib/mermaidRuntime';
 import { clearManualTableOverrides, evaluateAllTables } from '../lib/tableLayout';
 import { scrollPreviewContainerToSourceLine } from '../lib/scrollSync';
@@ -64,35 +64,43 @@ let mermaidRenderCounter = 0;
 
 function clearFindMarks(root: HTMLElement) {
   const marks = root.querySelectorAll('mark.folio-find-hit');
+  if (marks.length === 0) return;
+  const dirtyParents = new Set<Node>();
   marks.forEach((mark) => {
     const parent = mark.parentNode;
     if (parent) {
       parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
-      parent.normalize();
+      dirtyParents.add(parent);
     }
   });
+  dirtyParents.forEach((parent) => parent.normalize());
 }
 
 const FIND_BLOCK_SELECTOR =
-  'p, h1, h2, h3, h4, h5, h6, li, td, th, pre, dt, dd, figcaption';
+  'p, h1, h2, h3, h4, h5, h6, li, td, th, pre, dt, dd, figcaption, .folio-alert-title, div, blockquote, section, summary';
+
+function escapeFindRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 /**
  * Highlights all case-insensitive phrase matches including phrases spanning inline formatting
- * (e.g. `alpha **beta**` matching `"alpha beta"`). Returns one representative <mark> per logical hit.
+ * (e.g. `alpha **beta**` matching `"alpha beta"`). Runs in linear O(S + M) over text segments
+ * and match intervals and returns one representative <mark> per logical hit.
  */
 function applyFindMarks(root: HTMLElement, query: string): HTMLElement[] {
   clearFindMarks(root);
   const trimmed = query.trim();
   if (!trimmed) return [];
 
-  const lowerQ = trimmed.toLowerCase();
+  const queryRe = new RegExp(escapeFindRegex(trimmed), 'gi');
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       const parent = node.parentElement;
       if (!parent) return NodeFilter.FILTER_REJECT;
       if (
         parent.closest(
-          'svg, math, style, script, .katex, .code-block-header, .mermaid-card-header, .katex-mathml, .table-toolbar, .table-width-btn, .excerpt-pin-btn'
+          'svg, math, style, script, .katex, .code-block-header, .mermaid-card-header, .katex-mathml, .katex-toolbar, .table-toolbar, .table-width-btn, .excerpt-pin-btn'
         )
       ) {
         return NodeFilter.FILTER_REJECT;
@@ -104,7 +112,7 @@ function applyFindMarks(root: HTMLElement, query: string): HTMLElement[] {
     },
   });
 
-  // Group text nodes by nearest block container so phrases never bridge unrelated paragraphs/cells
+  // Group text nodes by nearest block container so phrases never bridge unrelated paragraphs/cells/callouts
   const groups = new Map<Element, Text[]>();
   let current = walker.nextNode();
   while (current) {
@@ -128,28 +136,42 @@ function applyFindMarks(root: HTMLElement, query: string): HTMLElement[] {
       segments.push({ node, start, end: combined.length });
     }
 
-    const lowerCombined = combined.toLowerCase();
     const matchRanges: Array<{ start: number; end: number; matchId: number }> = [];
-    let idx = lowerCombined.indexOf(lowerQ);
+    queryRe.lastIndex = 0;
     let localMatchId = 0;
-    while (idx !== -1) {
-      matchRanges.push({ start: idx, end: idx + trimmed.length, matchId: localMatchId++ });
-      idx = lowerCombined.indexOf(lowerQ, idx + trimmed.length);
+    let match: RegExpExecArray | null;
+    while ((match = queryRe.exec(combined)) !== null) {
+      if (match[0].length === 0) {
+        queryRe.lastIndex += 1;
+        continue;
+      }
+      matchRanges.push({
+        start: match.index,
+        end: match.index + match[0].length,
+        matchId: localMatchId++,
+      });
     }
     if (matchRanges.length === 0) continue;
 
     const firstMarkByMatch = new Map<number, HTMLElement>();
 
-    // Slice and wrap each participating Text node in DOM order
+    // Linear two-pointer traversal over sorted segments and sorted non-overlapping matches
+    let matchPtr = 0;
     for (const seg of segments) {
-      const overlapping = matchRanges.filter((m) => m.start < seg.end && m.end > seg.start);
-      if (overlapping.length === 0) continue;
+      while (matchPtr < matchRanges.length && matchRanges[matchPtr].end <= seg.start) {
+        matchPtr++;
+      }
+      if (matchPtr >= matchRanges.length || matchRanges[matchPtr].start >= seg.end) {
+        continue;
+      }
 
       const text = seg.node.nodeValue || '';
       const frag = document.createDocumentFragment();
       let cursor = 0;
+      let scanIdx = matchPtr;
 
-      for (const m of overlapping) {
+      while (scanIdx < matchRanges.length && matchRanges[scanIdx].start < seg.end) {
+        const m = matchRanges[scanIdx];
         const localStart = Math.max(0, m.start - seg.start);
         const localEnd = Math.min(text.length, m.end - seg.start);
         if (localStart > cursor) {
@@ -164,6 +186,10 @@ function applyFindMarks(root: HTMLElement, query: string): HTMLElement[] {
           firstMarkByMatch.set(m.matchId, mark);
         }
         cursor = localEnd;
+        if (m.end <= seg.end) {
+          matchPtr = scanIdx + 1;
+        }
+        scanIdx++;
       }
 
       if (cursor < text.length) {
@@ -179,6 +205,36 @@ function applyFindMarks(root: HTMLElement, query: string): HTMLElement[] {
   }
 
   return hits;
+}
+
+function findAnchorTargetById(article: HTMLElement, rawId: string): HTMLElement | null {
+  if (!rawId) return null;
+  const exact = article.querySelector<HTMLElement>(`[id="${CSS.escape(rawId)}"]`);
+  if (exact) return exact;
+  const lower = rawId.toLowerCase();
+  const lowerExact = article.querySelector<HTMLElement>(`[id="${CSS.escape(lower)}"]`);
+  if (lowerExact) return lowerExact;
+  const allWithId = article.querySelectorAll<HTMLElement>('[id]');
+  for (const el of allWithId) {
+    if (el.id.toLowerCase() === lower) return el;
+  }
+  return null;
+}
+
+function sanitizeTableForPin(rootEl: HTMLElement): void {
+  const wraps: HTMLElement[] = [];
+  if (rootEl.classList.contains('table-scroll')) wraps.push(rootEl);
+  wraps.push(...Array.from(rootEl.querySelectorAll<HTMLElement>('.table-scroll')));
+  for (const wrap of wraps) {
+    wrap.classList.remove('has-hscroll', 'is-wide-table', 'is-compact-override', 'is-many-cols');
+    wrap.removeAttribute('data-user-table-width');
+  }
+  rootEl.querySelectorAll<HTMLElement>('th, td').forEach((cell) => {
+    cell.style.minWidth = '';
+    if (cell.getAttribute('style') === '') {
+      cell.removeAttribute('style');
+    }
+  });
 }
 
 function truncateLabel(text: string, maxLen = 22): string {
@@ -209,7 +265,10 @@ function extractBlockExcerpt(
 ): PinExcerptPayload {
   const msg = getMessages(language);
   const clone = blockEl.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-toolbar, .table-width-btn').forEach((el) => el.remove());
+  clone
+    .querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-toolbar, .table-width-btn, .katex-toolbar')
+    .forEach((el) => el.remove());
+  sanitizeTableForPin(clone);
   clearFindMarks(clone);
 
   const lineAttr = blockEl.getAttribute('data-source-line');
@@ -421,7 +480,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     const container = scrollContainerRef.current;
     if (!article || !container) return;
 
-    const target = article.querySelector<HTMLElement>(`[id="${CSS.escape(scrollToHeadingRequest.id)}"]`);
+    const target = findAnchorTargetById(article, scrollToHeadingRequest.id);
     if (!target) {
       lastHandledHeadingTokenRef.current = scrollToHeadingRequest.token;
       onConsumePreviewScrollRef.current?.(scrollToHeadingRequest.token);
@@ -485,7 +544,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         const container = scrollContainerRef.current;
         const currArticle = articleRef.current;
         const target = pendingSyncTargetRef.current;
-        clearPendingSync();
+        const hasPendingImages = Boolean(
+          currArticle &&
+            Array.from(currArticle.querySelectorAll<HTMLImageElement>('img')).some((img) => !img.complete)
+        );
+        if (!hasPendingImages) {
+          clearPendingSync();
+        }
         if (container && currArticle) {
           const settled = scrollPreviewContainerToSourceLine(container, currArticle, target.line, {
             viewportOffsetY: target.viewportOffsetY,
@@ -600,7 +665,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
     const headings =
       toc.length > 0
-        ? Array.from(article.querySelectorAll<HTMLElement>('h1[id], h2[id], h3[id], h4[id]'))
+        ? toc
+            .map((item) => article.querySelector<HTMLElement>(`[id="${CSS.escape(item.id)}"]`))
+            .filter((el): el is HTMLElement => el !== null)
         : [];
     if (headings.length === 0) {
       onActiveHeadingChange(null);
@@ -618,13 +685,19 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       }
 
       if (headings.length === 0) return;
-      const containerTop = container.getBoundingClientRect().top;
+      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+      const isAtBottom = container.scrollTop > 0 && maxScroll > 0 && container.scrollTop >= maxScroll - 4;
       let currentId = headings[0].id;
-      for (let i = 0; i < headings.length; i++) {
-        if (headings[i].getBoundingClientRect().top - containerTop <= 88) {
-          currentId = headings[i].id;
-        } else {
-          break;
+      if (isAtBottom) {
+        currentId = headings[headings.length - 1].id;
+      } else {
+        const containerTop = container.getBoundingClientRect().top;
+        for (let i = 0; i < headings.length; i++) {
+          if (headings[i].getBoundingClientRect().top - containerTop <= 88) {
+            currentId = headings[i].id;
+          } else {
+            break;
+          }
         }
       }
       if (currentId !== lastHeadingId) {
@@ -710,7 +783,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       }, 1800);
     }
 
-    // Re-stabilize once after layout/Mermaid settles, canceling immediately on any user interaction or expiry.
+    // Re-stabilize after layout/Mermaid/async images settle, canceling immediately on user interaction or expiry.
     // Managed via refs (not effect cleanup) so consuming `sourceJumpRequest -> null` does not abort the RAF or listeners.
     pendingSyncTargetRef.current = {
       html,
@@ -720,25 +793,14 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       trackModeSync,
       expiresAt: Date.now() + 800,
     };
-    const cancelSync = () => {
-      clearPendingSync();
-    };
-    container.addEventListener('wheel', cancelSync, { passive: true, once: true });
-    container.addEventListener('touchstart', cancelSync, { passive: true, once: true });
-    container.addEventListener('pointerdown', cancelSync, { passive: true, once: true });
-    window.addEventListener('keydown', cancelSync, { passive: true, once: true });
-    syncCancelCleanupRef.current = () => {
-      container.removeEventListener('wheel', cancelSync);
-      container.removeEventListener('touchstart', cancelSync);
-      container.removeEventListener('pointerdown', cancelSync);
-      window.removeEventListener('keydown', cancelSync);
-    };
-    syncExpireTimerRef.current = window.setTimeout(() => {
-      clearPendingSync();
-    }, 820);
-
-    syncRafRef.current = requestAnimationFrame(() => {
-      syncRafRef.current = null;
+    const pendingImages = new Set(
+      Array.from(article.querySelectorAll<HTMLImageElement>('img')).filter((img) => !img.complete)
+    );
+    const hasPendingMermaid = () =>
+      Array.from(article.querySelectorAll<HTMLElement>('.mermaid-canvas[data-mermaid-b64]')).some(
+        (el) => !el.querySelector('svg, .mermaid-error')
+      );
+    const realignPendingSync = () => {
       const pending = pendingSyncTargetRef.current;
       if (!pending || pending.html !== html || Date.now() > pending.expiresAt) {
         clearPendingSync();
@@ -751,8 +813,62 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       if (settled && pending.trackModeSync) {
         onSourceJumpSettledRef.current?.(settled.scrollTop);
       }
-      // If there are no pending Mermaid diagrams to expand height later, tear down listeners immediately
-      if (!article.querySelector('.mermaid-canvas[data-mermaid-b64]')) {
+    };
+
+    const imgCleanupList: Array<{ img: HTMLImageElement; onLoad: () => void; onError: () => void }> = [];
+    for (const img of pendingImages) {
+      const handleImgDone = (didLoad: boolean) => {
+        pendingImages.delete(img);
+        const pending = pendingSyncTargetRef.current;
+        if (!pending || pending.html !== html || Date.now() > pending.expiresAt) {
+          clearPendingSync();
+          return;
+        }
+        if (didLoad) {
+          realignPendingSync();
+        }
+        if (pendingImages.size === 0 && !hasPendingMermaid()) {
+          clearPendingSync();
+        }
+      };
+      const onLoad = () => handleImgDone(true);
+      const onError = () => handleImgDone(false);
+      img.addEventListener('load', onLoad, { once: true });
+      img.addEventListener('error', onError, { once: true });
+      imgCleanupList.push({ img, onLoad, onError });
+    }
+
+    const cancelSync = () => {
+      clearPendingSync();
+    };
+    container.addEventListener('wheel', cancelSync, { passive: true, once: true });
+    container.addEventListener('touchstart', cancelSync, { passive: true, once: true });
+    container.addEventListener('pointerdown', cancelSync, { passive: true, once: true });
+    window.addEventListener('keydown', cancelSync, { passive: true, once: true });
+    syncCancelCleanupRef.current = () => {
+      container.removeEventListener('wheel', cancelSync);
+      container.removeEventListener('touchstart', cancelSync);
+      container.removeEventListener('pointerdown', cancelSync);
+      window.removeEventListener('keydown', cancelSync);
+      for (const entry of imgCleanupList) {
+        entry.img.removeEventListener('load', entry.onLoad);
+        entry.img.removeEventListener('error', entry.onError);
+      }
+    };
+    syncExpireTimerRef.current = window.setTimeout(() => {
+      clearPendingSync();
+    }, 820);
+
+    syncRafRef.current = requestAnimationFrame(() => {
+      syncRafRef.current = null;
+      const pending = pendingSyncTargetRef.current;
+      if (!pending || pending.html !== html || Date.now() > pending.expiresAt) {
+        clearPendingSync();
+        return;
+      }
+      realignPendingSync();
+      // If neither Mermaid diagrams nor incomplete images remain to shift layout height, tear down immediately
+      if (pendingImages.size === 0 && !hasPendingMermaid()) {
         clearPendingSync();
       }
     });
@@ -879,7 +995,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       if (href.startsWith('#')) {
         try {
           const targetId = decodeURIComponent(href.slice(1));
-          const dest = articleRef.current?.querySelector(`[id="${CSS.escape(targetId)}"]`);
+          const dest = articleRef.current ? findAnchorTargetById(articleRef.current, targetId) : null;
           dest?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         } catch {
           // Ignore malformed percent-encoding in hash anchors
@@ -890,17 +1006,19 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         } else {
           window.open(href, '_blank', 'noopener');
         }
-      } else {
+      } else if (!isUncUri(href)) {
         const isWinDrive = /^[a-zA-Z]:(?:[/\\]|%5c)/i.test(href);
+        const isPosixAbs = href.startsWith('/') && !href.startsWith('//');
         const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href);
-        if (onOpenRelativeLink && (isWinDrive || (dirPath && !hasScheme))) {
+        if (onOpenRelativeLink && (isWinDrive || isPosixAbs || (dirPath && !hasScheme))) {
           const hashIdx = href.indexOf('#');
           const pathPart = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
           const hashPart = hashIdx >= 0 ? href.slice(hashIdx + 1) : undefined;
           if (pathPart) {
-            const resolved = isWinDrive
-              ? resolveLocalPath('', pathPart)
-              : resolveLocalPath(dirPath!, pathPart);
+            const resolved =
+              isWinDrive || isPosixAbs
+                ? resolveLocalPath('', pathPart)
+                : resolveLocalPath(dirPath!, pathPart);
             onOpenRelativeLink(resolved, hashPart);
           }
         }
@@ -931,19 +1049,83 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (!plainText) return;
 
     const range = sel.getRangeAt(0);
-    const containerEl =
-      range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
-        ? (range.commonAncestorContainer as HTMLElement)
-        : range.commonAncestorContainer.parentElement;
-    const lineHost = containerEl?.closest<HTMLElement>('[data-source-line]') || null;
+    const toElement = (node: Node | null): HTMLElement | null => {
+      if (!node) return null;
+      return node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+    };
+    const containerEl = toElement(range.commonAncestorContainer);
+    const startEl = toElement(range.startContainer);
+    let lineHost =
+      containerEl?.closest<HTMLElement>('[data-source-line]') ||
+      startEl?.closest<HTMLElement>('[data-source-line]') ||
+      null;
+    if (!lineHost && containerEl && article.contains(containerEl)) {
+      const candidates = Array.from(containerEl.querySelectorAll<HTMLElement>('[data-source-line]'));
+      lineHost =
+        candidates.find((el) => {
+          try {
+            return range.intersectsNode(el);
+          } catch {
+            return false;
+          }
+        }) || null;
+    }
     const parsedLine = lineHost ? Number(lineHost.getAttribute('data-source-line')) : NaN;
     const sourceLine = Number.isFinite(parsedLine) ? parsedLine : null;
-    const sourceHeading = lineHost ? findNearestHeadingBefore(article, lineHost) : null;
+    const headingAnchor = lineHost || startEl;
+    const sourceHeading = headingAnchor ? findNearestHeadingBefore(article, headingAnchor) : null;
 
     const wrapper = document.createElement('div');
     wrapper.appendChild(range.cloneContents());
-    wrapper.querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-toolbar, .table-width-btn').forEach((el) => el.remove());
+    wrapper
+      .querySelectorAll('.excerpt-pin-btn, .mermaid-zoom-btn, .table-toolbar, .table-width-btn, .katex-toolbar')
+      .forEach((el) => el.remove());
+    sanitizeTableForPin(wrapper);
     clearFindMarks(wrapper);
+
+    // Preserve semantic wrappers when the selection lies strictly inside <pre><code> or <table>
+    const ancestorPre = containerEl?.closest('pre') || null;
+    const ancestorTable = containerEl?.closest('table') || null;
+    if (ancestorPre && article.contains(ancestorPre) && !wrapper.querySelector('pre')) {
+      const pre = document.createElement('pre');
+      const ancestorCode = containerEl?.closest('code') || ancestorPre.querySelector('code');
+      if (!wrapper.querySelector('code') && ancestorCode) {
+        const code = document.createElement('code');
+        if (ancestorCode.className) code.className = ancestorCode.className;
+        while (wrapper.firstChild) code.appendChild(wrapper.firstChild);
+        pre.appendChild(code);
+      } else {
+        while (wrapper.firstChild) pre.appendChild(wrapper.firstChild);
+      }
+      wrapper.appendChild(pre);
+    } else if (ancestorTable && article.contains(ancestorTable) && !wrapper.querySelector('table')) {
+      const scrollWrap = document.createElement('div');
+      scrollWrap.className = 'table-scroll';
+      const table = document.createElement('table');
+      if (wrapper.querySelector('thead, tbody, tfoot')) {
+        while (wrapper.firstChild) table.appendChild(wrapper.firstChild);
+      } else if (wrapper.querySelector('tr')) {
+        const tbody = document.createElement('tbody');
+        while (wrapper.firstChild) tbody.appendChild(wrapper.firstChild);
+        table.appendChild(tbody);
+      } else if (wrapper.querySelector('td, th')) {
+        const tbody = document.createElement('tbody');
+        const tr = document.createElement('tr');
+        while (wrapper.firstChild) tr.appendChild(wrapper.firstChild);
+        tbody.appendChild(tr);
+        table.appendChild(tbody);
+      } else {
+        const tbody = document.createElement('tbody');
+        const tr = document.createElement('tr');
+        const cell = document.createElement(containerEl?.closest('th') ? 'th' : 'td');
+        while (wrapper.firstChild) cell.appendChild(wrapper.firstChild);
+        tr.appendChild(cell);
+        tbody.appendChild(tr);
+        table.appendChild(tbody);
+      }
+      scrollWrap.appendChild(table);
+      wrapper.appendChild(scrollWrap);
+    }
 
     const htmlOut = wrapper.innerHTML.trim() || `<p>${plainText}</p>`;
     const firstLine = plainText.split(/\r?\n/)[0] || plainText;
